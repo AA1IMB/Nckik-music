@@ -220,6 +220,9 @@ const wavSize = (secs, rate = 8000) => 44 + secs * rate * 2;
 
   /* ---------------- 5. 切到标准：换流、保进度、继续播 ---------------- */
   log('\n=== 5. 切到「标准」 ===');
+  /* 上一步截屏耗时可能已将播放头推进至 2s 附近，而 standard 档 mock 流全长 2s，
+   * 真正换流后超过 2s 会立即自然播完；先拉回 0.6s 再切档，验证换流后继续播放且保进度。 */
+  await js(`audio.currentTime = 0.6; 0`);
   const before = await st();
   mock.state.audioGets.length = 0;
   await js(`document.querySelector('#qualList .qopt[data-q="standard"]').click()`);

@@ -599,6 +599,23 @@ body.no-tr .ln .tr { display: none; }
 .qopt.on .qs { color: var(--fg2); }
 .qopt.on .qk { opacity: 1; }
 .qopt[data-q="lossless"] .qs { font-variant-numeric: normal; }
+#fmtFallbackSec:not([hidden]) { max-width: 380px; margin: 4px 4px 0; padding: 8px 4px 2px; border-top: .5px solid var(--line); }
+.fmt-fallback-row { display: flex; align-items: center; gap: 6px; }
+#fmtFallbackSec .ghost { flex: none; height: 26px; padding: 0 7px; font-size: 11px; white-space: nowrap; }
+#fmtFallbackState { flex: 1; min-width: 0; color: var(--fg2); font-size: 11px; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#fmtFallbackBox { margin-top: 7px; }
+#fmtFallbackBox .lin { height: 26px; padding: 0 8px; font-size: 11px; }
+#fmtFallbackBox .lin:focus-visible { outline: 1px solid var(--ctl); outline-offset: -1px; }
+#fmtFallbackMsg { margin: 5px 0; color: var(--fg3); font-size: 11px; }
+#fmtFallbackList { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; max-height: 148px;
+  overflow-y: auto; overscroll-behavior: contain; }
+.fmt-fallback-item { display: grid; gap: 2px; min-width: 0; padding: 5px 7px; border: 0; border-radius: 7px;
+  background: var(--card); color: var(--fg); text-align: left; cursor: pointer; }
+.fmt-fallback-item:hover, .fmt-fallback-item:focus-visible { background: var(--cardHover); }
+.fmt-fallback-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fmt-fallback-item .tag { margin: 0 5px 0 0; }
+.fmt-fallback-item small { color: var(--fg3); }
 .volrow { padding: 2px 8px 8px; }
 input[type=range] {
   -webkit-appearance: none; width: 100%; height: 4px; border-radius: 3px;
@@ -674,6 +691,32 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .lib-quick button:focus-visible, .lib-action:focus-visible, .row-fav:focus-visible {
   outline: 1px solid var(--ctl); outline-offset: 2px;
 }
+.lib-custom { display: grid; gap: 6px; margin: 0 0 10px; }
+.lib-custom-chips, #libCustomList { display: flex; align-items: center; gap: 6px; }
+#libCustomList { min-width: 0; overflow-x: auto; scrollbar-width: thin; padding: 3px; }
+.lib-custom .sleep-chip {
+  flex: none; display: inline-flex; align-items: center; max-width: 174px;
+  padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+}
+.lib-custom .sleep-chip span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.pl-name-form { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pl-name-form[hidden], .lib-pl-confirm[hidden], .backup-confirm[hidden] { display: none; }
+.pl-name-form .lin { height: 28px; padding: 0 8px; }
+.lib-pl-name { margin: 0 0 6px; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.lib-pl-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--fg2); font-size: 11px; }
+.pl-picker { z-index: 41; width: 276px; min-width: 0; max-width: calc(100vw - 24px); }
+.pl-picker .pop-head { padding-bottom: 1px; }
+.pl-picker-track { padding: 2px 10px 6px; color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+.pl-picker-list { max-height: min(34vh, 204px); overflow-y: auto; scrollbar-width: thin; }
+.pl-picker .pl-name-form { padding: 6px 2px 2px; border-top: 1px solid var(--line); }
+.pl-picker-option {
+  display: flex; align-items: center; gap: 7px; padding: 6px 8px;
+  color: var(--fg); font-size: 12px; border-radius: 7px; cursor: pointer;
+}
+.pl-picker-option:hover { background: var(--card); }
+.pl-picker-option input { margin: 0; accent-color: var(--ctl); }
+.pl-picker-option span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-picker-option small { flex: none; color: var(--fg3); font-variant-numeric: tabular-nums; }
 .linkrow { display: none; gap: 8px; margin-bottom: 10px; }
 .lin {
   flex: 1; min-width: 0; height: 36px; border: 0; border-radius: 10px; outline: none;
@@ -826,7 +869,7 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .item .d { font-size: 11px; color: var(--fg3); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .r { font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
 .row-actions { display: flex; flex: none; gap: 2px; }
-.row-fav, .row-next {
+.row-fav, .row-next, .row-addpl, .row-pl-remove {
   display: grid; place-items: center; flex: none; width: 22px; height: 22px;
   padding: 0; border: 0; border-radius: 6px; background: transparent;
   color: var(--fg3); font-size: 15px; line-height: 1; cursor: pointer;
@@ -834,9 +877,12 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 }
 .row-fav::before { content: '♡'; }
 .row-next::before { content: '⇥'; font-size: 13px; }
-.item:hover :is(.row-fav, .row-next), .pl-row:hover .row-fav,
-:is(.row-fav, .row-next):focus-visible { opacity: 1; }
-:is(.row-fav, .row-next):hover { background: var(--line); color: var(--fg); }
+.row-addpl::before { content: '+'; }
+.row-pl-remove::before { content: '−'; }
+.item:hover .row-actions button, .pl-row:hover :is(.row-fav, .row-addpl),
+:is(.row-fav, .row-next, .row-addpl, .row-pl-remove):focus-visible,
+.row-addpl[aria-expanded="true"] { opacity: 1; }
+:is(.row-fav, .row-next, .row-addpl, .row-pl-remove):hover { background: var(--line); color: var(--fg); }
 .row-fav[aria-pressed="true"] { opacity: 1; color: var(--ac, var(--fg2)); }
 .row-fav[aria-pressed="true"]::before { content: '♥'; font-size: 12px; }
 
@@ -942,6 +988,7 @@ button.keychip.recording {
 }
 .sw.on { background: var(--ctl); }
 .sw.on i { transform: translateX(17px); background: var(--base); }
+#swAutoFallback { border: 0; padding: 0; }
 
 .toast {
   position: fixed; left: 50%; bottom: 172px; transform: translate(-50%, 8px);
@@ -1221,6 +1268,11 @@ button.keychip.recording {
 .watch-dirs .cache-path { flex: 1; min-width: 0; }
 .watch-actions { flex-wrap: wrap; }
 .watch-actions .ghost { padding-inline: 10px; }
+.backup-actions { flex-wrap: wrap; }
+.backup-actions .ghost { padding-inline: 9px; }
+.backup-confirm { margin: 0; font-size: 12px; line-height: 1.6; }
+.backup-confirm .authrow { margin-top: 6px; }
+#backupStatus:empty { display: none; }
 
 /* ---------------- P2: 焦点可访问性、省电低动效、睡眠定时、迷你模式 ---------------- */
 button:focus-visible,

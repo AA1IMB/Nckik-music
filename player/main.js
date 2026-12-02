@@ -3,7 +3,7 @@ const { app, BrowserWindow, ipcMain, dialog, protocol, globalShortcut, shell, ne
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const { execFile } = require('node:child_process');
 const { Readable } = require('node:stream');
@@ -14,7 +14,7 @@ const upstream = require('./upstream-library');
 const streams = require('./stream-resolve');
 const upmeta = require('./upstream-meta');
 const { createUpdater } = require('./updater');
-const { readJSON, writeJSON, writeJSONAsync, calcDirStats, cleanDirContents } = require('./storage');
+const { readJSON, writeJSON, writeJSONAsync, waitForJSONWrites, writeJSONBatch, calcDirStats, cleanDirContents } = require('./storage');
 const { createThumbar } = require('./thumbar');
 const { createAppTray } = require('./tray');
 const { createDesktopLyric } = require('./desktop-lyric');
@@ -311,9 +311,11 @@ function proxyBody(res, ctrl, id) {
 function registerNeProtocol() {
   protocol.handle('neaudio', async (request) => {
     let id = 0;
+    let wantQuality = '';
     try {
       const u = new URL(request.url);
       id = Number((u.pathname || '').replace(/^\/+/, '')) || Number(u.searchParams.get('id')) || 0;
+      wantQuality = String(u.searchParams.get('q') || '').trim();
     } catch {}
     if (!id) return new Response('bad id', { status: 400 });
 
@@ -326,7 +328,7 @@ function registerNeProtocol() {
       let info;
       try {
         const t0 = Date.now();
-        info = await ne.songUrl(id);
+        info = await ne.songUrl(id, wantQuality || undefined);
         neTrace('songUrl ok', 'id=' + id, (Date.now() - t0) + 'ms', 'attempt=' + attempt);
       } catch (e) {
         // 需要会员 / 无版权：返回 404，渲染层按 mediaErr 走「跳过并提示」
@@ -378,6 +380,7 @@ function registerNeProtocol() {
         if (v) h.set(k, v);
       }
       if (!h.has('accept-ranges')) h.set('accept-ranges', 'bytes');
+      h.set('cache-control', 'no-store');
       neTrace('return', 'id=' + id, (Date.now() - tIn) + 'ms 总计', 'ct=' + h.get('content-type'));
       return new Response(proxyBody(res, ctrl, id), { status: res.status, headers: h });
     }
@@ -439,8 +442,16 @@ function setGlobalQuality(q) {
 }
 
 function parseUpId(url) {
-  const m = /^upaudio:\/\/s\/([a-z]+)\/(.+)$/.exec(String(url || ''));
-  return m ? { provider: m[1], id: decodeURIComponent(m[2]) } : { provider: '', id: '' };
+  const raw = String(url || '');
+  const qIdx = raw.indexOf('?');
+  const base = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  const m = /^upaudio:\/\/s\/([a-z]+)\/(.+)$/.exec(base);
+  if (!m) return { provider: '', id: '', quality: '' };
+  let quality = '';
+  if (qIdx >= 0) {
+    try { quality = String(new URL(raw).searchParams.get('q') || '').trim(); } catch {}
+  }
+  return { provider: m[1], id: decodeURIComponent(m[2]), quality };
 }
 
 /* 合规上游地址：优先用设置里的（可随时改），其次环境变量。
@@ -522,7 +533,8 @@ registerQualityProvider({
       lossless: !!r.lossless,
       level: r.level || quality,
       requested: r.requested || quality,
-      downgraded: !!r.downgraded
+      downgraded: !!r.downgraded,
+      ...trialInfo(r)
     };
   }
 });
@@ -543,7 +555,8 @@ registerQualityProvider({
       lossless: !!info.lossless,
       level: info.level || (info.lossless ? 'lossless' : (info.quality === '320k' ? 'exhigh' : 'standard')),
       requested: info.requested || quality,
-      downgraded: !!info.downgraded
+      downgraded: !!info.downgraded,
+      ...trialInfo(info)
     };
   }
 });
@@ -566,20 +579,21 @@ registerQualityProvider({
       lossless: !!info.lossless,
       level: lvl,
       requested: quality,
-      downgraded: quality === 'lossless' || ((quality === 'exhigh' || quality === 'higher') && lvl === 'standard')
+      downgraded: quality === 'lossless' || ((quality === 'exhigh' || quality === 'higher') && lvl === 'standard'),
+      ...trialInfo(info)
     };
   }
 });
 
 function registerUpProtocol() {
   protocol.handle('upaudio', async (request) => {
-    const { provider, id } = parseUpId(request.url);
+    const { provider, id, quality } = parseUpId(request.url);
     if (!/^(kugou|qqapp)$/.test(provider) || !id) {
       return new Response('bad id', { status: 400, headers: { 'x-up-reason': 'UP_BAD_ID' } });
     }
     let info;
     try {
-      info = await upResolve(provider, id);
+      info = await upResolve(provider, id, quality || undefined);
     } catch (e) {
       return new Response(String((e && e.message) || e), {
         status: 404,
@@ -618,6 +632,7 @@ function registerUpProtocol() {
       if (v) h.set(k, v);
     }
     if (!h.has('accept-ranges')) h.set('accept-ranges', 'bytes');
+    h.set('cache-control', 'no-store');
     const ct = String(h.get('content-type') || '').toLowerCase();
     if (!/^audio\//i.test(ct) && !/^video\//i.test(ct)) {
       const isFlac = info.lossless || info.ext === '.flac' || /\.flac(?:$|\?)/i.test(String(info.url || ''));
@@ -821,8 +836,16 @@ const DEFAULT_SETTINGS = {
   exclusiveDeviceId: '',       // WASAPI 独占输出目标端点 ID（空串=默认输出端点）
   gapless: false,              // Phase 3：原生双解码缓冲无缝播放开关（同采样率零间隙衔接）
   replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true,
-  watchDirs: [], autoSyncDirs: true
+  watchDirs: [], autoSyncDirs: true,
+  autoSourceFallback: false
 };
+
+const BACKUP_SETTINGS_ALLOWLIST = [
+  'theme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
+  'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
+  'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
+  'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback'
+];
 
 let isQuitting = false;
 let isMini = false;
@@ -1723,6 +1746,7 @@ function normalizeSettings(s) {
   st.watchDirs = normalizeWatchDirs(st.watchDirs);
   st.keyMap = normalizeKeyMap(st.keyMap);
   st.dlyrStyle = normalizeDlyrStyle(st.dlyrStyle);
+  st.autoSourceFallback = Boolean(st.autoSourceFallback);
   return st;
 }
 
@@ -1780,51 +1804,177 @@ ipcMain.on('library:set-sync', (e, list) => {
   e.returnValue = true;
 });
 
-function normalizeUserLists(raw) {
-  const data = raw && typeof raw === 'object' ? raw : {};
-  const cleanText = (v, limit) => typeof v === 'string' ? v.slice(0, limit) : '';
-  const cleanNumber = v => Number.isFinite(v) && v >= 0 ? v : 0;
-  const sources = ['local', 'netease', 'bilibili', 'qqapp', 'kugou'];
-  const sourceByPrefix = new Map([['ne', 'netease'], ['bil', 'bilibili'], ['qq', 'qqapp'], ['kg', 'kugou']]);
-  const cleanList = (list, timestamp, limit) => {
-    if (!Array.isArray(list)) return [];
-    const seen = new Set();
-    const items = [];
-    for (const row of list) {
-      if (!row || typeof row !== 'object') continue;
-      const { id } = row;
-      if (typeof id !== 'string' || !id.trim() || seen.has(id)) continue;
-      seen.add(id);
-      const prefix = id.slice(0, Math.max(0, id.indexOf(':')));
-      const item = {
-        id,
-        title: cleanText(row.title, 120) || '未知曲目',
-        artist: cleanText(row.artist, 80),
-        duration: cleanNumber(row.duration),
-        source: sourceByPrefix.get(prefix) || (sources.includes(row.source) ? row.source : 'local')
-      };
-      for (const [field, max] of [['album', 120], ['albumMid', 40]]) {
-        const value = cleanText(row[field], max);
-        if (value) item[field] = value;
-      }
-      if (typeof row.coverUrl === 'string' && /^(?:https?:)?\/\//i.test(row.coverUrl)) {
-        item.coverUrl = row.coverUrl.slice(0, 2048);
-      }
-      if (Number.isFinite(row[timestamp]) && row[timestamp] >= 0) item[timestamp] = row[timestamp];
-      items.push(item);
-      if (items.length >= limit) break;
-    }
-    return items;
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const cleanNumber = value => Number.isFinite(value) && value >= 0 ? value : 0;
+const trialInfo = info => ({ freeTrial: info.freeTrial === true, durationMs: cleanNumber(Number(info.durationMs)) });
+const dataImageRef = /data(?::|%3a)image(?:\/|%2f)/i;
+const cleanText = (value, limit) => typeof value === 'string' && !/^\s*data:/i.test(value) && !dataImageRef.test(value)
+  ? value.slice(0, limit) : '';
+const validListId = id => typeof id === 'string' && !!id.trim() && !/[\x00-\x1f]|^\s*data:/i.test(id);
+const listSources = new Map([['ne', 'netease'], ['bil', 'bilibili'], ['qq', 'qqapp'], ['kg', 'kugou']]);
+
+function cleanTrackRef(row, id) {
+  const prefix = id.includes(':') ? id.split(':', 1)[0] : '';
+  const item = {
+    id,
+    title: cleanText(row.title, 120) || '未知曲目',
+    artist: cleanText(row.artist, 80),
+    duration: cleanNumber(row.duration),
+    source: listSources.get(prefix) || (['netease', 'bilibili', 'qqapp', 'kugou'].includes(row.source) ? row.source : 'local')
   };
+  for (const [field, max] of [['album', 120], ['albumMid', 40]]) {
+    const value = cleanText(row[field], max);
+    if (value) item[field] = value;
+  }
+  if (typeof row.coverUrl === 'string' && /^(?:https?:)?\/\//i.test(row.coverUrl) && !dataImageRef.test(row.coverUrl)) {
+    try {
+      const url = new URL(row.coverUrl.startsWith('//') ? 'https:' + row.coverUrl : row.coverUrl);
+      if (!url.username && !url.password && url.href.length <= 2048) item.coverUrl = url.href;
+    } catch {}
+  }
+  return item;
+}
+
+const fallbackTrackId = /^(?:ne:[1-9]\d*|bil:BV[0-9A-Za-z]{10}(?::\d+)?|qq:[0-9A-Za-z]{8,24}|kg:[0-9A-Fa-f]{32})$/;
+const normalizeMatchText = value => String(value || '').normalize('NFKC').toLowerCase().trim();
+const matchTitle = value => normalizeMatchText(value)
+  .replace(/(?:\s*(?:\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】|（[^（）]*）))+$/, '')
+  .replace(/\s+/g, '');
+const matchArtists = value => normalizeMatchText(value).split(/[\/、,;&]/)
+  .map(name => name.replace(/\s+/g, '')).filter(name => name && name !== '未知艺人');
+
+function rankFallbackCandidates(candidates, orig) {
+  const title = matchTitle(orig.title);
+  const artists = matchArtists(orig.artist);
+  const duration = Number(orig.duration) || 0;
+  const ranked = new Map();
+  for (const row of candidates) {
+    const id = row?.targetId || row?.path || row?.id;
+    if (typeof id !== 'string' || !fallbackTrackId.test(id) || id === orig.id) continue;
+    const { id: targetId, ...item } = cleanTrackRef(row, id);
+    const name = matchTitle(item.title);
+    const names = matchArtists(item.artist);
+    const sameTitle = !!title && name === title;
+    let score = sameTitle ? 38 : (title && name && (name.includes(title) || title.includes(name)) ? 12 : 0);
+    if (artists.length && names.length) score += names.some(artist => artists.includes(artist)) ? 24 : -16;
+    if (duration > 0 && item.duration > 0) {
+      const diff = Math.abs(item.duration - duration);
+      score += diff <= 3 ? 18 : diff <= 10 ? 10 : diff > 45 ? -25 : 0;
+    }
+    const paidNe = item.source === 'netease' && (row.fee === 1 || row.fee === 4);
+    if (paidNe) score -= 18;
+    // 标题只部分命中的结果可供手选，分数保持在自动换源阈值以下。
+    if (!sameTitle) score = Math.min(score, 34);
+    const previous = ranked.get(targetId);
+    if (!previous || score > previous.score) {
+      ranked.set(targetId, { targetId, ...item, score, ...(paidNe || row.vip === true ? { vip: true } : {}) });
+    }
+  }
+  return [...ranked.values()].sort((a, b) => b.score - a.score).slice(0, 8);
+}
+
+async function searchFallbackSource(search) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('跨源搜索超时')), 12_000);
+  });
+  try { return await Promise.race([search(), timeout]); }
+  finally { clearTimeout(timer); }
+}
+
+ipcMain.handle('track:findFallback', async (_e, arg) => {
+  const orig = isRecord(arg) ? arg : {};
+  const query = typeof orig.query === 'string' ? orig.query.trim() : '';
+  const title = typeof orig.title === 'string' ? orig.title.trim() : '';
+  const artist = typeof orig.artist === 'string' ? orig.artist.trim() : '';
+  const q = (query || [title, artist === '未知艺人' ? '' : artist].filter(Boolean).join(' ')).slice(0, 240);
+  if (!q) return { ok: true, items: [] };
+
+  const excluded = new Set(Array.isArray(orig.excludeSources) ? orig.excludeSources : []);
+  excluded.add(orig.source);
+  excluded.add(listSources.get(String(orig.id || '').split(':', 1)[0]));
+  const searches = [];
+  if (!excluded.has('netease') && !excluded.has('ne')) searches.push(() => ne.searchSongs(q, 6));
+  if (!excluded.has('bilibili') && !excluded.has('bil')) searches.push(async () => {
+    const { items } = await bil.searchVideos(q, { page: 1 });
+    return items.slice(0, 6).filter(row => row.duration > 15 && row.duration < 900);
+  });
+  for (const [source, prefix, search] of [['qqapp', 'qq', upstream.qqSearch], ['kugou', 'kg', upstream.kgSearch]]) {
+    if (excluded.has(source) || excluded.has(prefix)) continue;
+    const cred = credOf(source);
+    if (cred) searches.push(() => search(cred, q, 1));
+  }
+  const results = await Promise.allSettled(searches.map(searchFallbackSource));
+  const available = results.filter(result => result.status === 'fulfilled');
+  if (!available.length && searches.length) {
+    return { ok: false, items: [], error: { message: '可用音源搜索失败，请稍后重试' } };
+  }
+  return { ok: true, items: rankFallbackCandidates(available.flatMap(result => result.value), orig) };
+});
+
+function cleanList(list, timestamp, limit) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const items = [];
+  for (const row of list) {
+    if (!isRecord(row) || !validListId(row.id) || seen.has(row.id)) continue;
+    seen.add(row.id);
+    const item = cleanTrackRef(row, row.id);
+    if (Number.isFinite(row[timestamp]) && row[timestamp] >= 0) item[timestamp] = row[timestamp];
+    items.push(item);
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+function cleanPlaylists(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const playlists = [];
+  for (const row of list) {
+    if (!isRecord(row) || !validListId(row.id)) continue;
+    const id = row.id.trim();
+    const name = typeof row.name === 'string' ? cleanText(row.name.trim(), 60).trimEnd() : '';
+    if (!name || seen.has(id)) continue;
+    seen.add(id);
+    playlists.push({
+      id, name, createdAt: cleanNumber(row.createdAt), updatedAt: cleanNumber(row.updatedAt),
+      tracks: cleanList(row.tracks, 'addedAt', 2000)
+    });
+    if (playlists.length >= 100) break;
+  }
+  return playlists;
+}
+
+function cleanSourceFallbacks(value) {
+  const mappings = new Map();
+  for (const [id, row] of Object.entries(isRecord(value) ? value : {})) {
+    if (!validListId(id) || !isRecord(row) || !validListId(row.targetId)) continue;
+    const { id: targetId, ...track } = cleanTrackRef(row, row.targetId.trim());
+    mappings.set(id.trim(), { targetId, ...track, updatedAt: cleanNumber(row.updatedAt) });
+    if (mappings.size >= 500) break;
+  }
+  return Object.fromEntries(mappings);
+}
+
+function normalizeUserLists(raw) {
+  const data = isRecord(raw) ? raw : {};
   return {
-    version: 1,
+    version: 2,
     updatedAt: cleanNumber(data.updatedAt),
     favorites: cleanList(data.favorites, 'addedAt', Infinity),
-    history: cleanList(data.history, 'playedAt', 200)
+    history: cleanList(data.history, 'playedAt', 200),
+    playlists: cleanPlaylists(data.playlists),
+    sourceFallbacks: cleanSourceFallbacks(data.sourceFallbacks)
   };
 }
 
-ipcMain.handle('lists:get', () => normalizeUserLists(readJSON(userListsPath, null)));
+ipcMain.handle('lists:get', () => {
+  const raw = readJSON(userListsPath, null);
+  const lists = normalizeUserLists(raw);
+  if (raw?.version === 1) writeJSON(userListsPath, lists, false);
+  return lists;
+});
 ipcMain.handle('lists:set', async (_e, data) => {
   await writeJSONAsync(userListsPath, normalizeUserLists(data), false);
   return true;
@@ -1834,17 +1984,310 @@ ipcMain.on('lists:set-sync', (e, data) => {
   e.returnValue = true;
 });
 
+/* ---------------- 脱敏备份与跨设备迁移 ---------------- */
+const backupFilters = [{ name: 'Nckik 备份', extensions: ['nckik-backup.json'] }, { name: 'JSON', extensions: ['json'] }];
+const onlineTrackId = /^(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*$/i;
+const pathLikeId = /[\\/]|^(?:[a-z]:|file:)/i;
+const portableLocalId = /^local:[a-f0-9]{64}$/;
+const backupSettingEnums = {
+  theme: ['auto', 'dark', 'light'], repeat: ['off', 'one', 'all'],
+  quality: ['standard', 'higher', 'exhigh', 'lossless'], closeAction: ['exit', 'tray'],
+  replayGain: ['off', 'track', 'album']
+};
+const backupSettingRanges = { volume: [0, 1], lat: [-89.9, 89.9], lon: [-180, 180], rgPreamp: [-6, 6] };
+const shortcutModifiers = /^(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|AltGr|Shift|Super|Meta)$/i;
+const shortcutKey = /^(?:[!-~]|F(?:[1-9]|1\d|2[0-4])|Left|Right|Up|Down|Space|Plus|Backspace|Delete|Insert|Enter|Return|Tab|Escape|Esc|Home|End|PageUp|PageDown|Capslock|Numlock|Scrolllock|PrintScreen|Pause|VolumeUp|VolumeDown|VolumeMute|MediaPlayPause|MediaStop|MediaNextTrack|MediaPreviousTrack|num(?:\d|dec|add|sub|mult|div))$/i;
+
+function isBackupAccelerator(value) {
+  if (typeof value !== 'string' || value.length > 80) return false;
+  const text = value.trim();
+  if (!text) return true;
+  const parts = text.split('+');
+  return shortcutKey.test(parts.pop()) && parts.every(part => shortcutModifiers.test(part));
+}
+
+function backupSettings(raw) {
+  const settings = {};
+  for (const key of BACKUP_SETTINGS_ALLOWLIST) {
+    if (!Object.hasOwn(raw, key)) continue;
+    const value = raw[key];
+    if (Object.hasOwn(backupSettingEnums, key)) {
+      if (backupSettingEnums[key].includes(value)) settings[key] = value;
+    } else if (Object.hasOwn(backupSettingRanges, key)) {
+      const [min, max] = backupSettingRanges[key];
+      if (Number.isFinite(value)) settings[key] = Math.max(min, Math.min(max, value));
+    } else if (key === 'city') {
+      if (typeof value === 'string' && /^[\p{L}\p{M}\p{N} .,'’·()\-]*$/u.test(value)) settings.city = value.slice(0, 80);
+    } else if (key === 'lyricOffsets' && isRecord(value)) {
+      settings.lyricOffsets = Object.fromEntries(Object.entries(value)
+        .filter(([id, offset]) => onlineTrackId.test(id) && Number.isFinite(offset))
+        .map(([id, offset]) => [id, Math.max(-15, Math.min(15, offset))]));
+    } else if (key === 'dlyrStyle' && isRecord(value)) {
+      settings.dlyrStyle = normalizeDlyrStyle(value);
+    } else if (key === 'keyMap' && isRecord(value)) {
+      settings.keyMap = normalizeKeyMap(Object.fromEntries(Object.entries(value).filter(([, accel]) => isBackupAccelerator(accel))));
+    } else if (typeof DEFAULT_SETTINGS[key] === 'boolean' && typeof value === 'boolean') {
+      settings[key] = value;
+    }
+  }
+  return settings;
+}
+
+/* 备份保留本地曲目的元数据和顺序。目标设备有唯一匹配时，才换回实际文件路径。 */
+function localBackupId(track) {
+  const { title, artist, album, duration } = cleanTrackRef(track, 'local:');
+  const fields = [title, artist, album || ''].map(text => text.trim().normalize('NFC').toLowerCase());
+  return 'local:' + createHash('sha256').update(JSON.stringify([...fields, Math.round(duration)])).digest('hex');
+}
+
+function portableUserLists(raw, library = []) {
+  const lists = normalizeUserLists(raw);
+  const localIds = new Map();
+  for (const track of Array.isArray(library) ? library : []) {
+    if (isRecord(track) && pathLikeId.test(track.path || '')) localIds.set(track.path, localBackupId(track));
+  }
+  const portableTrack = track => {
+    const item = { ...track };
+    if (pathLikeId.test(item.id)) {
+      item.id = localIds.get(item.id) || localBackupId(item);
+      item.source = 'local';
+      localIds.set(track.id, item.id);
+    }
+    // 封面地址中的查询参数可能携带签名或凭据。
+    if (item.coverUrl) item.coverUrl = item.coverUrl.split(/[?#]/, 1)[0];
+    if (item.albumMid && pathLikeId.test(item.albumMid)) delete item.albumMid;
+    return item;
+  };
+  lists.favorites = lists.favorites.map(portableTrack);
+  lists.history = lists.history.map(portableTrack);
+  lists.playlists = lists.playlists.map(row => ({
+    ...row, id: pathLikeId.test(row.id) ? 'pl_' + createHash('sha256').update(row.id).digest('hex') : row.id,
+    tracks: row.tracks.map(portableTrack)
+  }));
+  const mappings = new Map();
+  for (const [id, row] of Object.entries(lists.sourceFallbacks)) {
+    const origId = pathLikeId.test(id) ? localIds.get(id) : id;
+    if (!origId) continue;
+    const { id: targetId, ...track } = portableTrack({ ...row, id: row.targetId });
+    mappings.set(origId, { ...track, targetId });
+  }
+  lists.sourceFallbacks = Object.fromEntries(mappings);
+  return normalizeUserLists(lists);
+}
+
+function bindBackupLocalTracks(lists, library) {
+  if (!Array.isArray(library)) return lists;
+  const known = new Map();
+  for (const track of library) {
+    if (!isRecord(track) || !pathLikeId.test(track.path || '')) continue;
+    const id = localBackupId(track);
+    if (!known.has(id)) known.set(id, track.path);
+    else if (known.get(id) !== track.path) known.set(id, '');
+  }
+  const resolve = id => portableLocalId.test(id) ? known.get(id) || id : id;
+  const bindTrack = row => ({ ...row, id: resolve(row.id) });
+  return normalizeUserLists({
+    ...lists,
+    favorites: lists.favorites.map(bindTrack),
+    history: lists.history.map(bindTrack),
+    playlists: lists.playlists.map(row => ({ ...row, tracks: row.tracks.map(bindTrack) })),
+    sourceFallbacks: Object.fromEntries(Object.entries(lists.sourceFallbacks)
+      .map(([id, row]) => [resolve(id), { ...row, targetId: resolve(row.targetId) }]))
+  });
+}
+
+function backupSummary(data) {
+  const { appVersion, exportedAt, settings, userLists: lists } = data;
+  return {
+    appVersion, exportedAt, favorites: lists.favorites.length, history: lists.history.length,
+    playlists: lists.playlists.length, playlistTracks: lists.playlists.reduce((n, row) => n + row.tracks.length, 0),
+    fallbacks: Object.keys(lists.sourceFallbacks).length, settingsKeys: Object.keys(settings).length
+  };
+}
+
+async function readBackup(filePath) {
+  const data = JSON.parse((await fsp.readFile(filePath, 'utf8')).replace(/^\uFEFF/, ''));
+  if (!isRecord(data) || data.schema !== 'nckik-backup' || data.version !== 1) {
+    throw new Error('备份格式或版本不受支持');
+  }
+  const { appVersion, exportedAt, settings, userLists: lists } = data;
+  const validTime = (row, key) => !Object.hasOwn(row, key) || (Number.isFinite(row[key]) && row[key] >= 0);
+  const trackList = (list, timestamp) => Array.isArray(list)
+    && list.every(row => isRecord(row) && validListId(row.id) && validTime(row, timestamp));
+  if (typeof appVersion !== 'string' || !appVersion.trim() || !Number.isFinite(exportedAt)
+    || exportedAt < 0 || exportedAt > 8.64e15
+    || !isRecord(settings) || !isRecord(lists) || lists.version !== 2
+    || !validTime(lists, 'updatedAt') || !trackList(lists.favorites, 'addedAt')
+    || !trackList(lists.history, 'playedAt') || !Array.isArray(lists.playlists)
+    || !lists.playlists.every(row => isRecord(row) && validListId(row.id) && typeof row.name === 'string'
+      && row.name.trim() && validTime(row, 'createdAt') && validTime(row, 'updatedAt') && trackList(row.tracks, 'addedAt'))
+    || !isRecord(lists.sourceFallbacks) || !Object.entries(lists.sourceFallbacks)
+      .every(([id, row]) => validListId(id) && isRecord(row) && validListId(row.targetId) && validTime(row, 'updatedAt'))) {
+    throw new Error('备份数据结构不完整或无效');
+  }
+  const safeSettings = backupSettings(settings);
+  if (BACKUP_SETTINGS_ALLOWLIST.some(key => Object.hasOwn(settings, key) && !Object.hasOwn(safeSettings, key))) {
+    throw new Error('备份中的设置值无效');
+  }
+  return { appVersion, exportedAt, settings: safeSettings, userLists: portableUserLists(lists) };
+}
+
+function mergeUserLists(current, incoming) {
+  const mergeTracks = (local, imported, timestamp, limit = Infinity) => {
+    const byId = new Map(local.map(row => [row.id, row]));
+    for (const row of imported) {
+      const old = byId.get(row.id);
+      if (!old || (row[timestamp] || 0) > (old[timestamp] || 0)) byId.set(row.id, row);
+    }
+    return [...byId.values()].sort((a, b) => (b[timestamp] || 0) - (a[timestamp] || 0)).slice(0, limit);
+  };
+  const playlists = current.playlists.slice();
+  const ids = new Map(playlists.map((row, i) => [row.id, i]));
+  const names = new Map();
+  playlists.forEach((row, i) => { if (!names.has(row.name)) names.set(row.name, i); });
+  for (const row of incoming.playlists) {
+    const index = ids.get(row.id) ?? names.get(row.name);
+    if (index === undefined) {
+      if (playlists.length >= 100) continue;
+      ids.set(row.id, playlists.push(row) - 1);
+      continue;
+    }
+    const old = playlists[index];
+    const known = new Set(old.tracks.map(track => track.id));
+    const tracks = [...old.tracks, ...row.tracks.filter(track => !known.has(track.id))].slice(0, 2000);
+    playlists[index] = {
+      ...old, name: old.id === row.id && row.updatedAt > old.updatedAt ? row.name : old.name,
+      tracks, updatedAt: Math.max(old.updatedAt, row.updatedAt, tracks.length > old.tracks.length ? Date.now() : 0)
+    };
+  }
+  const fallbacks = new Map(Object.entries(current.sourceFallbacks));
+  for (const [id, row] of Object.entries(incoming.sourceFallbacks)) {
+    if (!fallbacks.has(id) || row.updatedAt > fallbacks.get(id).updatedAt) fallbacks.set(id, row);
+  }
+  return normalizeUserLists({
+    updatedAt: Math.max(Date.now(), current.updatedAt, incoming.updatedAt),
+    favorites: mergeTracks(current.favorites, incoming.favorites, 'addedAt'),
+    history: mergeTracks(current.history, incoming.history, 'playedAt', 200),
+    playlists, sourceFallbacks: Object.fromEntries(fallbacks)
+  });
+}
+
+function readBackupProfile(filePath, fallback) {
+  try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
+}
+
+function readBackupLibrary() {
+  try { return readBackupProfile(libraryPath, []); }
+  catch { return []; }
+}
+
+const backupError = error => ({ ok: false, error: error instanceof SyntaxError ? 'JSON 格式无效' : error.message });
+const backupProfilePaths = [settingsPath, userListsPath];
+const explicitBackupPath = opts => typeof opts?.filePath === 'string' && path.isAbsolute(opts.filePath) ? opts.filePath : '';
+
+ipcMain.handle('backup:export', async (_e, opts) => {
+  try {
+    let filePath = explicitBackupPath(opts);
+    if (!filePath) {
+      const stamp = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+      const result = await dialog.showSaveDialog(win, {
+        title: '导出备份', defaultPath: 'nckik-backup-' + stamp + '.nckik-backup.json', filters: backupFilters
+      });
+      if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+      filePath = result.filePath;
+    }
+    if ([...backupProfilePaths, libraryPath, playPosPath, cacheConfigPath]
+      .some(file => localPathKey(file) === localPathKey(path.resolve(filePath)))) {
+      throw new Error('请选择其他备份文件位置');
+    }
+    await waitForJSONWrites(backupProfilePaths);
+    const current = normalizeSettings(readBackupProfile(settingsPath, {}));
+    if (['seq', 'one', 'shuffle'].includes(current.playMode)) {
+      current.shuffle = current.playMode === 'shuffle';
+      current.repeat = current.playMode === 'one' ? 'one' : 'off';
+    }
+    const data = {
+      schema: 'nckik-backup', version: 1, appVersion: APP_VERSION, exportedAt: Date.now(),
+      settings: backupSettings(current),
+      userLists: portableUserLists(readBackupProfile(userListsPath, null), readBackupLibrary())
+    };
+    writeJSONBatch([{ path: filePath, value: data, pretty: true }]);
+    return { ok: true, filePath, summary: backupSummary(data) };
+  } catch (error) { return backupError(error); }
+});
+
+ipcMain.handle('backup:inspect', async (_e, opts) => {
+  try {
+    let filePath = explicitBackupPath(opts);
+    if (!filePath) {
+      const result = await dialog.showOpenDialog(win, { title: '导入备份', properties: ['openFile'], filters: backupFilters });
+      if (result.canceled || !result.filePaths?.length) return { ok: false, canceled: true };
+      [filePath] = result.filePaths;
+    }
+    const data = await readBackup(filePath);
+    return { ok: true, filePath, summary: backupSummary(data) };
+  } catch (error) { return backupError(error); }
+});
+
+ipcMain.handle('backup:import', async (_e, opts) => {
+  try {
+    const filePath = explicitBackupPath(opts);
+    const mode = opts?.mode ?? 'merge';
+    if (!filePath || !['merge', 'overwrite'].includes(mode)) throw new Error('备份文件路径或导入模式无效');
+    const data = await readBackup(filePath);
+    await waitForJSONWrites(backupProfilePaths);
+    const current = normalizeSettings(readBackupProfile(settingsPath, {}));
+    const lists = normalizeUserLists(readBackupProfile(userListsPath, null));
+    const settings = { ...current };
+    if (mode === 'overwrite') {
+      for (const key of BACKUP_SETTINGS_ALLOWLIST) settings[key] = DEFAULT_SETTINGS[key];
+    }
+    Object.assign(settings, data.settings);
+    if (mode === 'merge' && Object.hasOwn(data.settings, 'lyricOffsets')) {
+      settings.lyricOffsets = { ...current.lyricOffsets, ...data.settings.lyricOffsets };
+    }
+    if (mode === 'overwrite' || Object.hasOwn(data.settings, 'shuffle') || Object.hasOwn(data.settings, 'repeat')) {
+      const shuffle = data.settings.shuffle ?? (mode === 'merge' && current.playMode
+        ? current.playMode === 'shuffle' : settings.shuffle);
+      const repeat = data.settings.repeat ?? (mode === 'merge' && current.playMode
+        ? (current.playMode === 'one' ? 'one' : 'off') : settings.repeat);
+      settings.playMode = shuffle ? 'shuffle' : repeat === 'one' ? 'one' : 'seq';
+      Object.assign(settings, { shuffle, repeat });
+    }
+    const playPos = readPlayPosFile();
+    if (playPos && (playPos.at || 0) >= (settings.playPos?.at || 0)) settings.playPos = playPos;
+    const nextSettings = normalizeSettings(settings);
+    const imported = bindBackupLocalTracks(data.userLists, readBackupLibrary());
+    const nextLists = mode === 'merge' ? mergeUserLists(lists, imported) : imported;
+    writeJSONBatch([
+      { path: settingsPath, value: nextSettings, pretty: true },
+      { path: userListsPath, value: nextLists }
+    ]);
+    applySavedSettings(nextSettings);
+    if (current.dlyrLocked !== nextSettings.dlyrLocked) desktopLyric.applyLock(nextSettings.dlyrLocked);
+    const keysChanged = current.globalKeys !== nextSettings.globalKeys
+      || Object.keys(DEFAULT_KEY_MAP).some(id => current.keyMap[id] !== nextSettings.keyMap[id]);
+    const keyRegistration = keysChanged ? registerKeys(nextSettings.globalKeys
+      ? Object.entries(nextSettings.keyMap).filter(([, accel]) => accel).map(([id, accel]) => ({ id, accel })) : [], true) : null;
+    const result = { ok: true, mode, settings: nextSettings, userLists: nextLists, summary: backupSummary(data) };
+    send('backup:imported', { ...result, keyRegistration });
+    return result;
+  } catch (error) { return backupError(error); }
+});
+
 ipcMain.handle('media:url', (_e, file) => {
   const s = String(file || '');
-  if (isNeKey(s)) return 'neaudio://s/' + s.slice(3);
+  const qSuffix = '?q=' + encodeURIComponent(currentQuality);
+  if (isNeKey(s)) return 'neaudio://s/' + s.slice(3) + qSuffix;
   if (isBilKey(s)) {
     const { bvid, cid } = bilParts(s);
     return 'bilaudio://s/' + bvid + ':' + cid;
   }
   /* 上游音源（酷狗 / QQ 音乐）的曲目在列表里用前缀 id 存：
    * 播放时映射到 upaudio 协议，由主进程解析直链并带 Referer 代理。 */
-  if (/^kg:[0-9A-Fa-f]{32}$/.test(s)) return 'upaudio://s/kugou/' + s.slice(3).toUpperCase();
-  if (/^qq:[0-9A-Za-z]{8,24}$/.test(s)) return 'upaudio://s/qqapp/' + s.slice(3);
+  if (/^kg:[0-9A-Fa-f]{32}$/.test(s)) return 'upaudio://s/kugou/' + s.slice(3).toUpperCase() + qSuffix;
+  if (/^qq:[0-9A-Za-z]{8,24}$/.test(s)) return 'upaudio://s/qqapp/' + s.slice(3) + qSuffix;
   return `media://f/?p=${encodeURIComponent(s)}`;
 });
 
@@ -1890,7 +2333,8 @@ ipcMain.handle('ne:url', (_e, id, quality) =>
       level: i.level,
       requested: i.requested,
       downgraded: !!i.downgraded,
-      size: i.size
+      size: i.size,
+      ...trialInfo(i)
     };
   }));
 
@@ -2053,6 +2497,7 @@ ipcMain.handle('bil:url', (_e, bvid, cid) =>
       bitrate: info.br,
       trackId: info.trackId,
       duration: info.duration,
+      ...trialInfo({ durationMs: Number(info.duration) * 1000 }),
       lossless: false
     };
   }));
@@ -2747,7 +3192,7 @@ ipcMain.handle('cache:clear', async () => {
 });
 
 let keyTable = [];
-ipcMain.handle('keys:register', (_e, list, report = false) => {
+function registerKeys(list, report = false) {
   const prev = keyTable;
   globalShortcut.unregisterAll();
   const res = [];
@@ -2778,7 +3223,8 @@ ipcMain.handle('keys:register', (_e, list, report = false) => {
     return { ok: failed.length === 0, count: res.length - failed.length, total: res.length, failed, results: res, restored };
   }
   return restored ? next.map(p => ({ ...p, ok: true, restored: true })) : res;
-});
+}
+ipcMain.handle('keys:register', (_e, list, report = false) => registerKeys(list, report));
 ipcMain.handle('keys:clear', () => { globalShortcut.unregisterAll(); keyTable = []; return true; });
 
 /* ---------------- 生命周期 ---------------- */

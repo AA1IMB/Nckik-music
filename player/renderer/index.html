@@ -162,6 +162,21 @@
   <div class="pop-head">当前播放 · 实测</div>
   <div class="pop-kv" id="fmtList"></div>
   <div class="pop-note" id="fmtNote">本地曲目读文件本身；网易云曲目读实际返回的码率与格式，都不是宣传参数。</div>
+  <section id="fmtFallbackSec" aria-label="跨源匹配" hidden>
+    <div class="fmt-fallback-row">
+      <span id="fmtFallbackState" role="status"></span>
+      <button type="button" class="ghost" id="btnFmtFallback" aria-controls="fmtFallbackBox" aria-expanded="false">换源匹配</button>
+      <button type="button" class="ghost" id="btnFmtFallbackClear" hidden>还原原源</button>
+    </div>
+    <div id="fmtFallbackBox" hidden>
+      <form class="fmt-fallback-row" id="fmtFallbackForm">
+        <input class="lin" id="inpFmtFallbackQ" aria-label="换源搜索词" autocomplete="off" maxlength="240">
+        <button type="submit" class="ghost" id="btnFmtFallbackSearch">重搜</button>
+      </form>
+      <div id="fmtFallbackMsg" role="status"></div>
+      <div id="fmtFallbackList"></div>
+    </div>
+  </section>
 </div>
 
 <!-- 输出设备 -->
@@ -184,6 +199,16 @@
   <div id="plAsk"></div>
   <div class="pl-body" id="plBody"></div>
   <div class="pop-note" id="plNote">点条目播放 · × 只从本列表移除，不改动源歌单</div>
+</div>
+
+<div class="pop pl-picker" id="popPlPicker" role="dialog" aria-labelledby="plPickerTitle">
+  <div class="pop-head" id="plPickerTitle">加入歌单</div>
+  <div class="pl-picker-track" id="plPickerTrack"></div>
+  <div class="pl-picker-list" id="plPickerList"></div>
+  <form class="pl-name-form" id="plPickerForm">
+    <input class="lin" id="plPickerName" placeholder="新建歌单并加入" aria-label="新建歌单并加入" maxlength="60" autocomplete="off" required>
+    <button type="submit" class="ghost lib-action">创建</button>
+  </form>
 </div>
 
 <!-- 本地曲目配词 -->
@@ -213,6 +238,17 @@
     <div class="lib-quick" id="libQuick" role="group" aria-label="跨源曲库">
       <button type="button" class="sleep-chip" data-qsrc="fav" aria-pressed="false" title="按 F 收藏当前曲目"><span aria-hidden="true">♥</span> 红心收藏 <span class="lib-quick-count">0</span></button>
       <button type="button" class="sleep-chip" data-qsrc="recent" aria-pressed="false">最近播放 <span class="lib-quick-count">0</span></button>
+    </div>
+    <div class="lib-custom" id="libCustomBar">
+      <div class="lib-custom-chips">
+        <button type="button" class="sleep-chip" id="btnNewPl" aria-controls="plCreateForm" aria-expanded="false">+ 新建歌单</button>
+        <div id="libCustomList" aria-label="自建歌单"></div>
+      </div>
+      <form class="pl-name-form" id="plCreateForm" hidden>
+        <input class="lin" id="plCreateName" placeholder="歌单名称" aria-label="歌单名称" maxlength="60" autocomplete="off" required>
+        <button type="submit" class="ghost lib-action">确定</button>
+        <button type="button" class="ghost lib-action" id="btnCancelNewPl">取消</button>
+      </form>
     </div>
     <div class="search">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6L20 20"/></svg>
@@ -358,6 +394,8 @@
       </label>
     </div>
     <div class="group">
+      <div class="line"><div class="k" id="autoFallbackLabel">灰歌 / 试听自动跨源匹配<small id="autoFallbackHint">遇到无版权、需会员或 30 秒试听时，自动在其他可用音源寻找完整版并记住换源</small></div>
+        <button type="button" class="sw" id="swAutoFallback" role="switch" aria-labelledby="autoFallbackLabel" aria-describedby="autoFallbackHint" aria-checked="false"><i></i></button></div>
       <div class="line"><div class="k">歌词翻译<small>有译文的外文歌词在原句下方显示中文；没有译文时保持原样</small></div>
         <div class="sw on" id="swTr"><i></i></div></div>
       <div class="line"><div class="k">歌词时间轴<small>LRC 逐行时间戳；点击任意歌词可跳转，悬停歌词区可 ±0.5s 微调</small></div><div class="v">LRC</div></div>
@@ -440,6 +478,26 @@
           <button type="button" class="ghost" id="btnWatchPrune">清理失效曲目</button>
         </div>
         <div class="v dim" id="watchStatus" role="status">尚未同步</div>
+      </div>
+    </div>
+
+    <div class="lbl" id="secBackup">数据备份与迁移</div>
+    <div class="group">
+      <div class="line col">
+        <div class="v dim">导出/导入偏好设置、红心、历史、自建歌单与换源映射；自动排除账号凭据与本机路径</div>
+        <div class="authrow backup-actions">
+          <button type="button" class="ghost" id="btnBackupExport">导出备份</button>
+          <button type="button" class="ghost" id="btnBackupImport">导入备份</button>
+        </div>
+        <div class="pl-ask backup-confirm" id="backupImportBox" hidden>
+          <div id="backupSummary"></div>
+          <div class="authrow backup-actions">
+            <button type="button" class="ghost" id="btnBackupMerge">合并导入</button>
+            <button type="button" class="ghost" id="btnBackupOverwrite">覆盖导入</button>
+            <button type="button" class="ghost" id="btnBackupCancel">取消</button>
+          </div>
+        </div>
+        <div class="v dim" id="backupStatus" role="status"></div>
       </div>
     </div>
 

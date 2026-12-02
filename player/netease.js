@@ -426,6 +426,8 @@ async function songUrl(id, want) {
     // 请求「无损」却拿到 320k 是无权限降级，界面要说清楚，而不是继续写「无损」
     downgraded: (QUALITY_RANK[actual] ?? 3) < QUALITY_RANK[lv.level],
     size: num(d.size),
+    freeTrial: Boolean(d.freeTrialInfo),
+    durationMs: num(d.time),
     expi: num(d.expi) || 1200,
     at: Date.now()
   };

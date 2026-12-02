@@ -60,6 +60,57 @@ function writeJSONAsync(p, v, pretty = false) {
   return next;
 }
 
+async function waitForJSONWrites(paths) {
+  let pending;
+  while ((pending = paths.map(p => writeQueues.get(p)?.tail).filter(Boolean)).length) {
+    await Promise.all(pending);
+  }
+}
+
+/* 先准备全部文件，再同步提交。若提交中途失败，恢复已替换的文件。 */
+function writeJSONBatch(writes) {
+  const staged = [];
+  const committed = [];
+  try {
+    for (const { path: file, value, pretty } of writes) {
+      const tmp = file + '.' + process.pid + '.' + (++writeSeq) + '.tmp';
+      const rollback = writes.length > 1 ? tmp + '.prev' : '';
+      const entry = { file, tmp, rollback, existed: false };
+      staged.push(entry);
+      if (rollback) {
+        try { fs.copyFileSync(file, rollback); entry.existed = true; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      fs.writeFileSync(tmp, JSON.stringify(value, null, pretty ? 2 : 0), { flag: 'wx' });
+    }
+    for (const entry of staged) {
+      fs.renameSync(entry.tmp, entry.file);
+      committed.push(entry);
+    }
+    for (const { file } of committed) {
+      const queue = writeQueues.get(file);
+      if (queue) queue.revision++;
+    }
+  } catch (error) {
+    for (const entry of committed.reverse()) {
+      try {
+        if (entry.existed) fs.renameSync(entry.rollback, entry.file);
+        else fs.unlinkSync(entry.file);
+      } catch (restoreError) {
+        console.error('恢复备份导入前的文件失败', entry.file, restoreError);
+        entry.rollback = ''; // 恢复失败时保留原始副本
+      }
+    }
+    throw error;
+  } finally {
+    for (const { tmp, rollback } of staged) {
+      for (const file of [tmp, rollback]) {
+        if (file) { try { fs.unlinkSync(file); } catch {} }
+      }
+    }
+  }
+}
+
 async function calcDirStats(rootDir, maxDepth = 6) {
   let bytes = 0;
   let files = 0;
@@ -98,6 +149,8 @@ module.exports = {
   readJSON,
   writeJSON,
   writeJSONAsync,
+  waitForJSONWrites,
+  writeJSONBatch,
   calcDirStats,
   cleanDirContents
 };

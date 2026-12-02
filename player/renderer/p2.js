@@ -107,7 +107,7 @@
     }
     if (miniCov && miniImg) {
       const path = k ? k.path : '';
-      const art = k ? getCover(path) : null;
+      const art = k ? playbackCover(k) : null;
       if (path !== lastMiniCoverPath || art !== lastMiniCoverArt) {
         lastMiniCoverPath = path;
         lastMiniCoverArt = art;
@@ -516,6 +516,17 @@
   }
 
   let initialized = false;
+  function syncSettings() {
+    P2.dlyrLocked = !!S.settings.dlyrLocked;
+    applyLowMotion();
+    syncCloseActionUI();
+    const swTb = el('#swTaskbarProg');
+    if (swTb) swTb.classList.toggle('on', S.settings.taskbarProgress !== false);
+    syncDlyrControls();
+    syncDlyrStyleControls(getDlyrStyle());
+    syncDlyr();
+  }
+
   function init() {
     if (initialized || !S.settings) return;
     initialized = true;
@@ -523,15 +534,9 @@
     if (typeof S.settings.taskbarProgress !== 'boolean') S.settings.taskbarProgress = true;
     if (typeof S.settings.lowMotion !== 'boolean') S.settings.lowMotion = false;
     if (typeof S.settings.dlyrLocked !== 'boolean') S.settings.dlyrLocked = false;
-    P2.dlyrLocked = S.settings.dlyrLocked;
     S.settings.dlyrStyle = getDlyrStyle();
 
-    applyLowMotion();
-    syncCloseActionUI();
-    const swTb = el('#swTaskbarProg');
-    if (swTb) swTb.classList.toggle('on', S.settings.taskbarProgress !== false);
-    syncDlyrControls();
-    syncDlyrStyleControls(S.settings.dlyrStyle);
+    syncSettings();
     syncSleepUI();
     bindUI();
 
@@ -559,6 +564,7 @@
   window.P2 = {
     state: P2,
     init,
+    syncSettings,
     onFrame,
     onTrackEnded,
     onWinState,

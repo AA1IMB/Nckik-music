@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('api', {
   neCover: (url, size) => ipcRenderer.invoke('ne:cover', url, size),
   neUrl: (id, quality) => ipcRenderer.invoke('ne:url', id, quality),
   resolveQuality: (key, quality) => ipcRenderer.invoke('quality:resolve', { key, quality }),
+  findFallback: (arg) => ipcRenderer.invoke('track:findFallback', arg),
   /* 账号：扫码登录（二维码 SVG + 状态轮询），凭证不回传渲染层 */
   neStatus: () => ipcRenderer.invoke('ne:status'),
   neQr: () => ipcRenderer.invoke('ne:qr'),
@@ -87,6 +88,10 @@ contextBridge.exposeInMainWorld('api', {
   getUserLists: () => ipcRenderer.invoke('lists:get'),
   setUserLists: (lists) => ipcRenderer.invoke('lists:set', lists),
   setUserListsSync: (lists) => ipcRenderer.sendSync('lists:set-sync', lists),
+  exportBackup: (opts) => ipcRenderer.invoke('backup:export', opts),
+  inspectBackup: (opts) => ipcRenderer.invoke('backup:inspect', opts),
+  importBackup: (opts) => ipcRenderer.invoke('backup:import', opts),
+  onBackupImported: (cb) => ipcRenderer.on('backup:imported', (_e, result) => cb(result)),
   winMin: () => ipcRenderer.invoke('win:min'),
   winMax: () => ipcRenderer.invoke('win:max'),
   winClose: () => ipcRenderer.invoke('win:close'),
