@@ -111,6 +111,12 @@ const clickLib = i => js(`(() => {
   el.click(); return 'ok';
 })()`);
 
+// 先等播放请求完成，再跳到末尾，避免 ended 与尚未完成的 play() 竞争。
+const seekNearEnd = () => js(`(async () => {
+  await audio.play();
+  audio.currentTime = Math.max(0, audio.duration - 0.3);
+})()`);
+
 (async () => {
   require(path.join(root, 'main.js'));
   await waitForWin();
@@ -152,7 +158,7 @@ const clickLib = i => js(`(() => {
   ok('顺序模式到末尾不回绕', s.i === N - 1 && s.cur === 'pm-06.wav', `i=${s.i}`);
   ok('到末尾给提示', /最后一首/.test(s.toast), s.toast);
   // 播完自动停：把播放头放到最后一个字附近
-  await js(`(async () => { audio.currentTime = Math.max(0, audio.duration - 0.08); await audio.play(); })()`);
+  await seekNearEnd();
   await waitFor(async () => await js('audio.ended || audio.paused'), 6000);
   s = await js(snap);
   ok('顺序模式播完自动停下', s.playing === false && s.paused === true, `playing=${s.playing}`);
@@ -164,7 +170,7 @@ const clickLib = i => js(`(() => {
   ok('一键切到单曲循环', s.mode === 'one' && s.icons[1] === 1 && s.icons[0] === 0);
   ok('提示与设置页文案同步', /单曲循环/.test(s.toast) && s.setMode === '单曲循环', `${s.toast} / ${s.setMode}`);
   const beforeOne = await js('S.i');
-  await js(`(async () => { audio.currentTime = Math.max(0, audio.duration - 0.08); await audio.play(); })()`);
+  await seekNearEnd();
   await waitFor(async () => (await js('audio.currentTime')) < 1.2, 6000);
   s = await js(snap);
   ok('播完重播同一首（不切歌）', s.i === beforeOne, `i ${beforeOne}→${s.i}`);
@@ -325,6 +331,22 @@ const clickLib = i => js(`(() => {
   s = await js(snap);
   ok('空列表点播放给提示而不是静默', /播放列表是空的|都不在曲库/.test(s.toast), s.toast);
 
+  /* 两个入口补齐 cid 后可以指向同一首，随机池里还可能有失效的本地行。
+   * 直接验证选中的下标，这组数据不需要向在线音源发请求。 */
+  const collision = await js(`(() => {
+    const prefix = 'bil:BV1234567890:';
+    S.settings.playlist = [prefix + '0', prefix + '7', 'missing-file', 'ne:42'].map(id => ({ id }));
+    rebuildQueue();
+    patchBilCid(0, qTrack(0), 7);
+    markShufFail('ne:42');
+    markShufFail('ne:42');
+    const picked = shufNext();
+    S.tracks.push({ path: 'missing-file', title: '首项' }, { path: 'missing-file', title: '重复项' });
+    return { picked, restored: shufNext(), title: qTrack(2)?.title };
+  })()`);
+  ok('补齐 cid 后随机仍取重名首行，跳过失效行和已失败两次的曲目', collision.picked === 0);
+  ok('下一次抽取能发现后来补入曲库的首个匹配项', collision.restored === 2 && collision.title === '首项');
+
   /* ---------- 汇总 ---------- */
   log('');
   log('=== 渲染层报错 ===');
@@ -332,8 +354,8 @@ const clickLib = i => js(`(() => {
   log('');
   log('----------------------------------------');
   log(`通过 ${pass} 项，失败 ${fail} 项`);
-  setTimeout(() => app.quit(), 200);
+  setTimeout(() => app.exit(fail ? 1 : 0), 200);
 })().catch(e => {
-  log('PROBE CRASH ' + ((e && e.stack) || e));
-  setTimeout(() => app.quit(), 200);
+  log('PROBE CRASH', (e && (e.stack || e.message)) || e);
+  setTimeout(() => app.exit(2), 200);
 });

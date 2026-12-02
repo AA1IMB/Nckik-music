@@ -388,17 +388,24 @@ function parseBilId(url) {
  */
 const UP_HEAD_TIMEOUT = 15000;
 const upCache = new Map();
+let upRevision = 0;
 const VALID_QUALITIES = new Set(['standard', 'higher', 'exhigh', 'lossless']);
 let currentQuality = 'exhigh';
 function normalizeQuality(q) {
   const s = String(q || '').toLowerCase();
   return VALID_QUALITIES.has(s) ? s : 'exhigh';
 }
+function invalidateUpstreamAudio() {
+  upRevision++;
+  upCache.clear();
+  exclusiveProxy.invalidateHeadCache();
+}
+
 function setGlobalQuality(q) {
   const next = normalizeQuality(q);
   if (next !== currentQuality) {
     currentQuality = next;
-    upCache.clear();
+    invalidateUpstreamAudio();
   }
   ne.setQuality(next);
   return next;
@@ -435,6 +442,7 @@ async function upResolve(provider, id, qualityOverride) {
   const hit = upCache.get(key);
   if (hit && now - hit.at < 90_000) return hit.info;
 
+  const revision = upRevision;
   const cred = credOf(provider);
   if (!cred) throw Object.assign(new Error('还没有登录该音源'), { code: 'E_AUTH_REQUIRED' });
   const extra = cred.extra || {};
@@ -452,7 +460,7 @@ async function upResolve(provider, id, qualityOverride) {
       'https://ws.stream.qqmusic.qq.com/' + path
     ];
   }
-  upCache.set(key, { at: now, info });
+  if (revision === upRevision) upCache.set(key, { at: now, info });
   return info;
 }
 
@@ -828,8 +836,9 @@ async function readImage(dir, name) {
 async function sidecarCover(file) {
   const dir = path.dirname(file);
   let files;
-  try { files = fs.readdirSync(dir); } catch { return null; }
-  const lower = new Map(files.map(f => [f.toLowerCase(), f]));
+  try { files = await fsp.readdir(dir); } catch { return null; }
+  const lower = new Map();
+  for (const name of files) lower.set(name.toLowerCase(), name);
   const base = path.basename(file, path.extname(file)).toLowerCase();
 
   // 1) 与曲目同名的封面：每首不同，不缓存
@@ -854,18 +863,21 @@ async function sidecarCover(file) {
 }
 
 /* 内嵌歌词与封面互不影响：歌词无论 withCover 与否都要取，否则"内嵌兜底"永远为空 */
-function pickLyrics(common) {
+function pickLyrics(common, withTranslation = false) {
   const list = (common && common.lyrics) || [];
-  return list.map(l => (typeof l === 'string' ? l : l && l.text)).filter(Boolean)[0] || '';
-}
-
-/* 内嵌歌词里可能存了不止一份：第二份带有时间轴时按翻译处理（有些抓轨工具
- * 会把原文和译文都塞进同一条 tag）。只取第二份，不做更多猜测。 */
-function pickLyricsTr(common) {
-  const list = (common && common.lyrics) || [];
-  const all = list.map(l => (typeof l === 'string' ? l : l && l.text)).filter(Boolean);
-  const second = all[1] || '';
-  return /\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(second) ? second : '';
+  let text = '', tr = '';
+  for (const entry of list) {
+    const value = typeof entry === 'string' ? entry : entry && entry.text;
+    if (!value) continue;
+    if (text) {
+      // 只检查第二份非空歌词，即使第三份有时间轴也不替代它。
+      if (/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(value)) tr = value;
+      break;
+    }
+    text = value;
+    if (!withTranslation) break;
+  }
+  return { text, tr };
 }
 
 async function readTrack(file, withCover = false) {
@@ -888,8 +900,8 @@ async function readTrack(file, withCover = false) {
     out.bitrate = meta.format?.bitrate || 0;
     out.lossless = !!meta.format?.lossless;
 
-    const lyr = pickLyrics(c);
-    if (lyr) out.embeddedLyrics = lyr;
+    const { text } = pickLyrics(c);
+    if (text) out.embeddedLyrics = text;
 
     if (withCover) {
       const pic = (c.picture || [])[0];
@@ -903,38 +915,35 @@ async function readTrack(file, withCover = false) {
   return out;
 }
 
-function findSidecarLrc(file) {
-  const dir = path.dirname(file);
-  const base = path.basename(file, path.extname(file));
-  const candidates = [`${base}.lrc`];
-  try {
-    for (const name of fs.readdirSync(dir)) {
-      if (name.toLowerCase() === `${base.toLowerCase()}.lrc`) { candidates.unshift(path.join(dir, name)); break; }
-    }
-  } catch {}
-  for (const c of candidates) {
-    const p = path.isAbsolute(c) ? c : path.join(dir, c);
-    try { if (fs.statSync(p).isFile()) return p; } catch {}
-  }
-  return null;
-}
-
-/* 翻译歌词的旁挂文件：`同名.zh.lrc` / `.trans.lrc` / `.tlyric.lrc` / `.zh-CN.lrc`。
- * 顺序即优先级，和主歌词一样大小写不敏感。 */
 const TR_SIDECAR = ['.zh.lrc', '.zh-CN.lrc', '.trans.lrc', '.tlyric.lrc'];
-function findSidecarTrans(file) {
+async function findLyricSidecars(file) {
   const dir = path.dirname(file);
   const base = path.basename(file, path.extname(file));
   let names = [];
-  try { names = fs.readdirSync(dir); } catch { return null; }
-  const lower = new Map(names.map(n => [n.toLowerCase(), n]));
+  try { names = await fsp.readdir(dir); } catch {}
+  const lower = new Map();
+  const mainKey = base.toLowerCase() + '.lrc';
+  let mainName;
+  for (const name of names) {
+    const key = name.toLowerCase();
+    if (!mainName && key === mainKey) mainName = name;
+    lower.set(key, name);
+  }
+  // 原词优先目录中首个同名文件，目录枚举失败时仍尝试精确文件名。
+  let side = null, trSide = null;
+  const candidates = [base + '.lrc'];
+  if (mainName) candidates.unshift(path.join(dir, mainName));
+  for (const candidate of candidates) {
+    const p = path.isAbsolute(candidate) ? candidate : path.join(dir, candidate);
+    try { if ((await fsp.stat(p)).isFile()) { side = p; break; } } catch {}
+  }
   for (const suf of TR_SIDECAR) {
     const hit = lower.get((base + suf).toLowerCase());
     if (!hit) continue;
     const p = path.join(dir, hit);
-    try { if (fs.statSync(p).isFile()) return p; } catch {}
+    try { if ((await fsp.stat(p)).isFile()) { trSide = p; break; } } catch {}
   }
-  return null;
+  return { side, trSide };
 }
 
 async function scanFolder(dir, acc = []) {
@@ -1305,8 +1314,7 @@ ipcMain.handle('track:lyric', async (_e, file) => {
     // 视频没有歌词接口：明确说「没有」，别让界面一直转圈等一个不会来的结果
     return { text: '', source: '', note: '哔哩哔哩视频没有歌词' };
   }
-  const side = findSidecarLrc(file);
-  const trSide = findSidecarTrans(file);
+  const { side, trSide } = await findLyricSidecars(file);
   const readTr = async () => {
     if (!trSide) return '';
     try { return await fsp.readFile(trSide, 'utf8'); } catch { return ''; }
@@ -1320,8 +1328,8 @@ ipcMain.handle('track:lyric', async (_e, file) => {
   try {
     const mm = await getMM();
     const meta = await mm.parseFile(file, { duration: false, skipCovers: true });
-    const lyr = pickLyrics(meta.common);
-    return { text: lyr, tr: pickLyricsTr(meta.common), source: lyr ? '内嵌' : '' };
+    const { text, tr } = pickLyrics(meta.common, true);
+    return { text, tr, source: text ? '内嵌' : '' };
   } catch { return { text: '', source: '' }; }
 });
 
@@ -1335,11 +1343,14 @@ ipcMain.handle('settings:get', () => {
   }
   return st;
 });
-ipcMain.handle('settings:set', async (_e, s) => {
-  await writeJSONAsync(settingsPath, { ...DEFAULT_SETTINGS, ...s }, true);
+function applySavedSettings(s) {
   // 音质档位不只是界面开关：neaudio / upaudio / 回环微代理在解析地址时共用主进程这一份。
   if (s && s.quality) setGlobalQuality(s.quality);
   if (s && (s.closeAction === 'tray' || s.closeAction === 'exit')) cachedCloseAction = s.closeAction;
+}
+ipcMain.handle('settings:set', async (_e, s) => {
+  applySavedSettings(s);
+  await writeJSONAsync(settingsPath, { ...DEFAULT_SETTINGS, ...s }, true);
   return true;
 });
 
@@ -1357,8 +1368,8 @@ ipcMain.handle('library:set', async (_e, list) => {
   return true;
 });
 
-/* 关窗前的最后一笔：renderer 用 send 发来，主进程保证落盘（200ms 防抖窗口内的改动不会丢） */
-ipcMain.on('settings:set-sync', (_e, s) => {
+/* 关窗前等待主进程提交最后的快照，覆盖 200ms 防抖窗口内的改动。 */
+ipcMain.on('settings:set-sync', (e, s) => {
   if (s && typeof s === 'object') {
     writeJSON(settingsPath, { ...DEFAULT_SETTINGS, ...s }, true);
     if (s.playPos && typeof s.playPos === 'object' && s.playPos.id) {
@@ -1366,12 +1377,13 @@ ipcMain.on('settings:set-sync', (_e, s) => {
     } else if (s.playPos === null) {
       writeJSON(playPosPath, null, false);
     }
-    if (s.quality) ne.setQuality(s.quality);
-    if (s.closeAction === 'tray' || s.closeAction === 'exit') cachedCloseAction = s.closeAction;
+    applySavedSettings(s);
   }
+  e.returnValue = true;
 });
-ipcMain.on('library:set-sync', (_e, list) => {
+ipcMain.on('library:set-sync', (e, list) => {
   if (Array.isArray(list)) writeJSON(libraryPath, list.map(({ cover, ...rest }) => rest), false);
+  e.returnValue = true;
 });
 
 ipcMain.handle('media:url', (_e, file) => {
@@ -1420,7 +1432,7 @@ ipcMain.handle('ne:cover', (_e, url, size) =>
  * 档位由渲染层传入（设置项），这里同步给音源层以保证地址缓存与档位一致。 */
 ipcMain.handle('ne:url', (_e, id, quality) =>
   neCall(async () => {
-    if (quality) ne.setQuality(quality);
+    if (quality) setGlobalQuality(quality);
     const i = await ne.songUrl(Number(id), quality);
     const type = String(i.type || '');
     return {
@@ -1535,6 +1547,7 @@ ipcMain.handle('ne:qrPoll', async () => {
   try {
     const r = await ne.qrPoll();
     if (r.code !== 803) return { ok: true, code: r.code, message: r.message, loggedIn: false };
+    exclusiveProxy.invalidateHeadCache();
 
     let saved = false, saveErr = '';
     try { saved = writeNeCookie(r.cookie); } catch (e) { saveErr = e.message; }
@@ -1551,6 +1564,7 @@ ipcMain.handle('ne:qrPoll', async () => {
 ipcMain.handle('ne:logout', () => {
   try { writeNeCookie(''); } catch {}
   ne.setCookie('');
+  exclusiveProxy.invalidateHeadCache();
   return { hasCookie: false, loggedIn: false };
 });
 
@@ -1669,6 +1683,7 @@ ipcMain.handle('bil:qrPoll', () =>
       return { loggedIn: false, state: r.state, img: r.img || '', code: r.state === 'expired' ? 86038 : 86101 };
     }
     bil.applyAuth(r.cookie);
+    exclusiveProxy.invalidateHeadCache();
     let saved = false, warn = '';
     try { saved = writeBilCookie(r.cookie); }
     catch (e) { warn = String(e.message || e); }
@@ -1694,6 +1709,7 @@ ipcMain.handle('bil:login', (_e, cookie) =>
     const raw = String(cookie || '').trim();
     if (!raw) throw new bil.BilError('没有填写 Cookie', 'BIL_AUTH_EMPTY');
     bil.applyAuth(raw);
+    exclusiveProxy.invalidateHeadCache();
     if (!bil.loggedIn()) throw new bil.BilError('这份 Cookie 里没有 SESSDATA，可能复制的是未登录页面', 'BIL_AUTH_NO_IDENTITY');
     writeBilCookie(raw);
     const v = await bil.verify();
@@ -1703,6 +1719,7 @@ ipcMain.handle('bil:login', (_e, cookie) =>
 ipcMain.handle('bil:logout', () => {
   try { writeBilCookie(''); } catch {}
   bil.logout();
+  exclusiveProxy.invalidateHeadCache();
   return { ok: true, status: bil.status() };
 });
 
@@ -2146,7 +2163,7 @@ ipcMain.handle('cache:clear', async () => {
   try { await session.defaultSession.clearCache(); } catch {}
   try { thumbCache.clear(); } catch {}
   try { dirCoverCache.clear(); } catch {}
-  try { upCache.clear(); } catch {}
+  invalidateUpstreamAudio();
   const dirs = new Set([path.resolve(getConfiguredCacheDir()), path.resolve(startupCacheDir)]);
   for (const d of dirs) {
     await cleanDirContents(path.join(d, 'updates'));
@@ -2231,6 +2248,7 @@ function setupAccounts() {
        * QQ 音乐与酷狗的歌单/收藏接口还没接（要合规上游），所以这一版做的是「清干净」：
        * 作废封面缓存与取流缓存，并把实际情况如实回报，避免界面假装刷新成功。 */
       refreshLibrary: async (provider) => {
+        invalidateUpstreamAudio();
         thumbCache.clear();
         dirCoverCache.clear();
         try { accAccounts.manager.invalidateStreams(provider); } catch (e) { /* 忽略 */ }

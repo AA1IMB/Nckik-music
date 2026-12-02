@@ -130,9 +130,24 @@ const mockWavBuf = fs.readFileSync(wav48);
 let mockUrlSeq = 0;
 let mock403Hits = 0;
 let mockRangeHits = 0;
+let finishOldRange;
 const mockNeSrv = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   if (u.pathname === '/api/song/enhance/player/url' || u.pathname === '/api/song/enhance/player/url/v1') {
+    const [id] = JSON.parse(u.searchParams.get('ids') || '[]');
+    if (id === 102 || id === 103) {
+      const requested = u.searchParams.get('level');
+      const mockVip = (req.headers.cookie || '').includes('MUSIC_U=probe-vip');
+      const actual = id === 103 && !mockVip ? 'standard' : requested;
+      const variant = { standard: [1000, 'mp3', 128000], higher: [2000, 'mp3', 192000],
+        lossless: [4000, 'flac', 999000] }[actual];
+      if (!variant) { res.writeHead(400); res.end(); return; }
+      const [size, type, br] = variant;
+      const url = `http://127.0.0.1:${mockNeSrv.address().port}/audio/quality?size=${size}&type=${type}`;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ code: 200, data: [{ id, code: 200, url, br, type, level: actual, size }] }));
+      return;
+    }
     mockUrlSeq++;
     const pathUrl = mockUrlSeq === 1 ? '/audio/expired.wav' : '/audio/ok48.wav';
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -161,6 +176,18 @@ const mockNeSrv = http.createServer((req, res) => {
     mock403Hits++;
     res.writeHead(403);
     res.end('expired');
+    return;
+  }
+  if (u.pathname === '/audio/quality') {
+    const size = Number(u.searchParams.get('size'));
+    const contentType = u.searchParams.get('type') === 'flac' ? 'audio/flac' : 'audio/mpeg';
+    const range = req.headers.range === 'bytes=100-100' ? 100 : 0;
+    const send = () => {
+      res.writeHead(206, { 'Content-Type': contentType, 'Content-Range': `bytes ${range}-${range}/${size}`, 'Content-Length': 1 });
+      res.end(Buffer.from([size / 1000]));
+    };
+    if (size === 1000 && range === 100) finishOldRange = send;
+    else send();
     return;
   }
   if (u.pathname === '/audio/ok48.wav') {
@@ -375,6 +402,47 @@ const mockNeSrv = http.createServer((req, res) => {
   ok('整个探测流程渲染层零 JS 报错', errors.length === 0, errors.join(' | '));
   if (sawExclActive) log('  (注：本机成功打开真实 WASAPI 独占硬件会话)');
   else log('  (注：本机音频端点当前独占打开被拒/无端点，已验证自动降级回退链路)');
+
+  log('\n=== 7. 音质与账号切换后的 HEAD / Range 一致性 ===');
+  const resolve = (id, q) => js(`window.api.resolveQuality('ne:${id}', '${q}')`);
+  const stream = async (id, codec) => (await js(`window.api.exclStreamUrl('ne:${id}', '${codec}')`)).url;
+  const head = url => fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+  const range = url => fetch(url, { headers: { Range: 'bytes=100-100' }, signal: AbortSignal.timeout(5000) });
+  const matches = (r, size, mime) => r.status === 200 && r.headers.get('content-length') === String(size)
+    && r.headers.get('content-type') === mime;
+  await resolve(102, 'standard');
+  const mp3 = await stream(102, 'MP3');
+  ok('标准档 HEAD 缓存记录 1000 字节 MP3', matches(await head(mp3), 1000, 'audio/mpeg'));
+  const old = range(mp3).catch(() => null);
+  if (!await waitFor(() => !!finishOldRange, 2000)) throw new Error('旧 Range 请求未到达模拟服务器');
+  try {
+    await resolve(102, 'higher');
+    const higher = await stream(102, 'MP3');
+    ok('扩展名相同的两档 MP3 切换后，HEAD 返回新长度', matches(await head(higher), 2000, 'audio/mpeg'));
+    finishOldRange();
+    finishOldRange = null;
+    const late = await old;
+    await late?.arrayBuffer();
+    ok('旧 Range 响应晚到后，新档的 HEAD 缓存仍为 2000 字节', late?.status === 206
+      && late.headers.get('content-range') === 'bytes 100-100/1000' && matches(await head(higher), 2000, 'audio/mpeg'));
+    await resolve(102, 'lossless');
+    const flac = await stream(102, 'FLAC');
+    const bytes = await range(flac);
+    ok('切到 FLAC 后 HEAD 的 MIME、总长度与 Range 响应一致', matches(await head(flac), 4000, 'audio/flac')
+      && bytes.status === 206 && bytes.headers.get('content-range') === 'bytes 100-100/4000'
+      && Buffer.from(await bytes.arrayBuffer())[0] === 4);
+  } finally {
+    finishOldRange?.();
+  }
+
+  require('../netease').setCookie('MUSIC_U=probe-vip');
+  const entitled = await resolve(103, 'lossless');
+  const accountStream = await stream(103, 'FLAC');
+  ok('模拟有权益账号的无损 HEAD 返回 4000 字节', entitled.ok && !entitled.downgraded && matches(await head(accountStream), 4000, 'audio/flac'));
+  await js('window.api.neLogout()');
+  const downgraded = await resolve(103, 'lossless');
+  ok('退出账号后相同地址的 HEAD 按实际降级音流返回 1000 字节 MP3', downgraded.ok && downgraded.downgraded
+    && matches(await head(accountStream), 1000, 'audio/mpeg'));
 
   log(`\n----------------------------------------\n通过 ${pass} 项，失败 ${fail} 项`);
   const code = fail === 0 ? 0 : 1;

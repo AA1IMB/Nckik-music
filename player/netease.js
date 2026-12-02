@@ -65,6 +65,7 @@ function setQuality(q) {
   const next = qualityOf(q);
   if (next === quality) return quality;
   quality = next;
+  urlRevision++;
   urlCache.clear();
   return quality;
 }
@@ -356,6 +357,7 @@ async function lyric(id) {
 }
 
 const urlCache = new Map();   // `${id}|${level}` -> { url, br, type, level, size, expi, at }
+let urlRevision = 0;
 
 /* v1 的 code 常见取值：200 正常、404 无版权/已下架；旧接口用 -110 表示无版权。
  * 两者都要能翻成一句用户看得懂的话。 */
@@ -390,6 +392,7 @@ async function songUrl(id, want) {
   const hit = urlCache.get(key);
   if (hit && Date.now() - hit.at < URL_TTL) return hit;
 
+  const revision = urlRevision;
   let d = null;
   let via = 'v1';
   try {
@@ -426,7 +429,7 @@ async function songUrl(id, want) {
     expi: num(d.expi) || 1200,
     at: Date.now()
   };
-  urlCache.set(key, out);
+  if (revision === urlRevision) urlCache.set(key, out);
   return out;
 }
 
@@ -961,6 +964,7 @@ function setCookie(cookie) {
   accountCache = { at: 0, value: null };   // 换账号，昵称/权限缓存都要作废
   mineCache = { uid: 0, at: 0, value: null };   // 上一个账号的歌单绝不能留给下一个账号
   dailyCache = { day: '', at: 0, value: null };
+  urlRevision++;
   urlCache.clear();          // 换账号后可用音质会变，旧地址不能复用
   coverCache.clear();
 }

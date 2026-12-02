@@ -57,6 +57,7 @@ const S = {
   tracks: [],                       // 曲库（素材库）：导入/搜索得到的曲目，不决定播放顺序
   libIndex: new Map(),              // path -> track，队列解析用 O(1) 定位
   q: [],                            // 播放队列：settings.playlist 的运行时投影，等长同序
+  qIndex: new Map(),                // 曲目 id → 第一次出现的队列下标
   shufPool: new Set(),              // 随机播放「本轮还没播过」的 id 池（存 id 不存下标）
   shufDone: new Set(),              // 本轮已经播过的 id：列表增删重排时重建池也不许把它们放回来
   shufFail: new Map(),              // id -> 本轮失败次数：连着放不出来的歌暂时别抽（避免两首坏歌来回跳）
@@ -125,8 +126,7 @@ const bilCidOf = k => (isBil(k) ? Number(k.bilCid || String(k.path).split(':')[2
  * 曲库 S.tracks 只是素材库，负责提供曲目对象；顺序完全由列表决定。
  * S.i 是「队列下标」——所有取当前曲目的地方都走 curTrack()，别再写 S.tracks[S.i]。
  *
- * 队列行里不预先塞 track 对象：列表可以上万首，全量 map 一遍纯属白占内存，
- * 第 k 行第一次被用到时再查 S.libIndex（见 qTrack）。
+ * 队列行复用已有曲目对象，未入库的在线曲目由 qTrack 按需合成。
  */
 function trackSearchKey(t) {
   if (!t) return '';
@@ -157,13 +157,39 @@ function resolveTrack(id) {
   return t;
 }
 
+/* 一批同步查询中，首次未命中才补齐曲库索引。直接追加的重复路径沿用
+ * resolveTrack 的首项规则，下一批查询仍能发现后来补入的曲目。 */
+function batchTrackLookup() {
+  let checked = false;
+  return id => {
+    if (!checked && !S.libIndex.has(id)) {
+      for (const t of S.tracks) {
+        if (t && t.path && !S.libIndex.has(t.path)) S.libIndex.set(t.path, t);
+      }
+      checked = true;
+    }
+    return S.libIndex.get(id) || null;
+  };
+}
+
+function indexQueue() {
+  S.qIndex.clear();
+  S.q.forEach(({ id }, i) => {
+    if (!S.qIndex.has(id)) S.qIndex.set(id, i);
+  });
+}
+
+const queueIndexOf = id => S.qIndex.get(id) ?? -1;
+
 /* 队列重建。keep='id' 表示按 id 保住当前曲目（重排、插歌都走这条）；
  * 不传就只把下标夹回合法范围。历史栈一律清空——它的下标已经失效了。
  * 返回当前曲是否还在新队列里：调用方（尤其是「覆盖导入」）要据此决定播放头怎么摆。 */
 function rebuildQueue(keep) {
   const cur = keep === 'id' ? curTrack() : null;
-  S.q = plItems().map(item => ({ id: item.id, item, t: resolveTrack(item.id) }));
-  const at = cur ? S.q.findIndex(x => x.id === cur.path) : -1;
+  const lookup = batchTrackLookup();
+  S.q = plItems().map(item => ({ id: item.id, item, t: lookup(item.id) }));
+  indexQueue();
+  const at = cur ? queueIndexOf(cur.path) : -1;
   if (at >= 0) S.i = at;
   /* 当前曲已经不在新列表里：游标必须清空。
    * 之前这里只是「不越界就保留旧下标」，于是导入之后游标会落在新列表的第 N 首上，
@@ -238,11 +264,11 @@ function synthUpTrack(item) {
   };
 }
 
-function qTrack(qi) {
+function qTrack(qi, lookup = resolveTrack) {
   const row = S.q[qi];
   if (!row) return null;
   if (!row.t) {
-    row.t = resolveTrack(row.id) || synthNetTrack(row.item) || synthBilTrack(row.item) || synthUpTrack(row.item);
+    row.t = lookup(row.id) || synthNetTrack(row.item) || synthBilTrack(row.item) || synthUpTrack(row.item);
   }
   return row.t;
 }
@@ -278,14 +304,16 @@ const curItem = () => (S.i >= 0 && S.q[S.i] ? S.q[S.i].item : null);
  * 播过的歌就会重新进池，用户就会听到「随机又切回刚才那首」。 */
 function resetShufPool(soft) {
   if (!soft || !S.shufDone) S.shufDone = new Set();
-  S.shufPool = new Set(S.q.map(x => x.id).filter(id => !S.shufDone.has(id)));
+  S.shufPool = new Set();
+  for (const id of S.qIndex.keys()) {
+    if (!S.shufDone.has(id)) S.shufPool.add(id);
+  }
   const k = curTrack();
   if (k) S.shufPool.delete(k.path);       // 当前曲不进池，避免一抽就抽回自己
 }
 
 function shufNext() {
   if (!S.shufPool.size) {                 // 一轮播完 → 开新一轮（清空已播记录再洗）
-    S.shufDone = new Set();
     S.shufFail = new Map();               // 新一轮给坏歌一次机会
     resetShufPool(false);
   }
@@ -293,16 +321,18 @@ function shufNext() {
   /* 只从「真的能播」的行里抽：本地文件被删掉之后那一行不该占掉本轮的名额，
    * 否则一次随机可能连着跳好几次，听感就是卡顿、乱跳。
    * 本轮已经失败过两次的歌也先别抽（网易云偶发 5xx 时，两首坏歌会互相弹回去）。 */
-  const live = [...S.shufPool].filter(id => {
-    if ((S.shufFail.get(id) || 0) >= 2) return false;
-    const qi = S.q.findIndex(x => x.id === id);
-    return qi >= 0 && !!qTrack(qi);
-  });
+  const lookup = batchTrackLookup();
+  const live = [];
+  for (const id of S.shufPool) {
+    if ((S.shufFail.get(id) || 0) >= 2) continue;
+    const qi = queueIndexOf(id);
+    if (qi >= 0 && qTrack(qi, lookup)) live.push(id);
+  }
   const ids = live.length ? live : [...S.shufPool];
   const pick = ids[Math.floor(Math.random() * ids.length)];
   S.shufPool.delete(pick);
   S.shufDone.add(pick);
-  const qi = S.q.findIndex(x => x.id === pick);
+  const qi = queueIndexOf(pick);
   if (qi < 0) return -1;
   if (S.i >= 0) { S.hist.push(S.i); if (S.hist.length > 500) S.hist.shift(); }
   return qi;
@@ -1804,7 +1834,7 @@ function upPlay(provider, idx) {
   plSave();
   rebuildQueue('id');
   const want = st.tracks[idx] && st.tracks[idx].path;
-  const qi = S.q.findIndex(x => x.id === want);
+  const qi = queueIndexOf(want);
   playAt(qi >= 0 ? qi : 0);
   plSyncBadge();
 }
@@ -1845,7 +1875,7 @@ function upPlaySearch(provider, idx) {
   S.settings.playlist = list;
   plSave();
   rebuildQueue('id');
-  const qi = S.q.findIndex(x => x.id === it.path);
+  const qi = queueIndexOf(it.path);
   playAt(qi >= 0 ? qi : 0);
   plSyncBadge();
 }
@@ -2947,7 +2977,11 @@ function patchBilCid(qi, k, cid) {
     S.libIndex.set(k.path, k);
   }
   const row = S.q[qi];
-  if (row) { row.id = k.path; row.t = k; }
+  if (row) {
+    row.id = k.path;
+    row.t = k;
+    indexQueue();  // 补齐 cid 后可能与另一行同名，仍以第一行为准
+  }
   const list = plItems();
   const at = list.findIndex(x => x.id === oldPath);
   if (at >= 0) { list[at] = plToItem(k); S.settings.playlist = list; plSave(); }
@@ -4534,7 +4568,7 @@ async function playIndex(libIdx) { return playLibRow(libIdx); }
 async function playLibRow(libIdx) {
   const t = S.tracks[libIdx];
   if (!t) return;
-  const at = S.q.findIndex(x => x.id === t.path);
+  const at = queueIndexOf(t.path);
   if (at >= 0) return playAt(at);
   const qi = plInsertAfterCurrent(t);
   if (qi >= 0) return playAt(qi);
@@ -4553,7 +4587,7 @@ function plInsertAfterCurrent(t) {
     plSave();
     rebuildQueue('id');
   }
-  return S.q.findIndex(x => x.id === item.id);
+  return queueIndexOf(item.id);
 }
 
 function next() {
@@ -4635,7 +4669,7 @@ function migratePlayMode(saved) {
 function restorePos() {
   if (!S.q.length) { S.i = -1; return; }
   const pos = S.settings.playPos;
-  let qi = pos && pos.id ? S.q.findIndex(x => x.id === pos.id) : -1;
+  let qi = pos && pos.id ? queueIndexOf(pos.id) : -1;
   const seekTo = qi >= 0 ? (Number(pos.t) || 0) : 0;
   if (qi < 0) qi = 0;
   return playAt(qi, { autoplay: false, seekTo });
@@ -4921,7 +4955,10 @@ const stripHeavy = t => {
   const { cover, coverError, unavailable, _searchKey, ...rest } = t;
   return rest;
 };
-const persistLibrary = () => window.api.setLibrary(S.tracks.map(stripHeavy));
+function persistLibrary() {
+  S.libDirty = true; // 异步写盘尚未提交时，关窗仍能补交当前曲库。
+  return window.api.setLibrary(S.tracks.map(stripHeavy));
+}
 
 /**
  * 合并到曲库。

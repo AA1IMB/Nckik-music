@@ -19,7 +19,14 @@ function get(key) {
   return null;
 }
 function put(key, value) {
-  cache.set(key, { at: Date.now(), value });
+  const now = Date.now();
+  // 按写入时间排列，写新曲目时顺手释放过期的封面与歌词。
+  for (const [oldKey, entry] of cache) {
+    if (now - entry.at < TTL) break;
+    cache.delete(oldKey);
+  }
+  cache.delete(key);
+  cache.set(key, { at: now, value });
   return value;
 }
 

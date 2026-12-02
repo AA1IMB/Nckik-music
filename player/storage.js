@@ -21,31 +21,42 @@ function readJSON(p, fb) {
   }
 }
 
+const writeQueues = new Map();
+let writeSeq = 0;
+
 function writeJSON(p, v, pretty = true) {
   try {
     const tmp = `${p}.tmp`;
     fs.writeFileSync(tmp, pretty ? JSON.stringify(v, null, 2) : JSON.stringify(v));
     fs.renameSync(tmp, p);
+    const queue = writeQueues.get(p);
+    if (queue) queue.revision++;
   } catch (e) { console.error('writeJSON', p, e); }
 }
 
-const writeQueues = new Map();
-let writeSeq = 0;
 function writeJSONAsync(p, v, pretty = false) {
   const payload = pretty ? JSON.stringify(v, null, 2) : JSON.stringify(v);
-  const prev = writeQueues.get(p) || Promise.resolve();
-  const next = prev.catch(() => {}).then(async () => {
+  let queue = writeQueues.get(p);
+  if (!queue) {
+    queue = { tail: Promise.resolve(), revision: 0 };
+    writeQueues.set(p, queue);
+  }
+  const revision = queue.revision;
+  const next = queue.tail.then(async () => {
+    if (revision !== queue.revision) return;
     const tmp = `${p}.${process.pid}.${++writeSeq}.tmp`;
     try {
       await fsp.writeFile(tmp, payload);
-      await fsp.rename(tmp, p);
+      // 校验与替换在同一轮主线程内完成，关窗写入无法插在两者之间。
+      if (revision === queue.revision) fs.renameSync(tmp, p);
+      else await fsp.unlink(tmp);
     } catch (e) {
       try { await fsp.unlink(tmp); } catch {}
       console.error('writeJSONAsync', p, e);
     }
   });
-  writeQueues.set(p, next);
-  next.finally(() => { if (writeQueues.get(p) === next) writeQueues.delete(p); });
+  queue.tail = next;
+  next.finally(() => { if (queue.tail === next) writeQueues.delete(p); });
   return next;
 }
 

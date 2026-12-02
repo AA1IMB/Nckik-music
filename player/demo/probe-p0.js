@@ -173,12 +173,61 @@ app.on('browser-window-created', (_e, w) => {
   })`);
   ok('停止清空后常驻时间复位为 0:00 且 rAF 停止', resetSt.rafId === 0 && resetSt.tCur === '0:00' && resetSt.tDur === '0:00', JSON.stringify(resetSt));
 
-  log('\n=== 5. 渲染层报错 ===');
+  log('\n=== 5. 关窗快照优先于正在写入和排队的旧数据 ===');
+  const libPath = path.join(tmp, 'library.json');
+  const writeFile = fs.promises.writeFile;
+  const started = new Set();
+  const gate = Promise.withResolvers();
+  fs.promises.writeFile = async (file, ...args) => {
+    const match = /^(settings|library|playpos)\.json\.\d+\.\d+\.tmp$/.exec(path.basename(file));
+    if (!match || path.dirname(file) !== tmp) return writeFile(file, ...args);
+    await writeFile(file, ...args);
+    started.add(match[1]);
+    await gate.promise;
+  };
+  try {
+    await js(`(() => {
+      for (const t of [3, 4]) {
+        S.settings.volume = t / 10;
+        S.settings.playPos = { id: S.tracks[0].path, t, at: Date.now() };
+        void window.api.setSettings(S.settings);
+        S.tracks[0].title = '旧曲名 ' + t;
+        void persistLibrary();
+        window.api.setPlayPos(S.settings.playPos);
+      }
+      S.settings.volume = 0.7;
+      S.settings.playPos = { id: S.tracks[0].path, t: 9, at: Date.now() };
+      S.tracks[0].title = '最新曲名';
+    })()`);
+    if (!await waitFor(() => started.size === 3, 3000)) throw new Error('旧写入未全部到达临时文件阶段');
+    win.webContents.reload();
+    ok('旧任务尚未退出时，重载已从磁盘恢复最新设置、曲库和进度', await waitFor(async () => {
+      if (win.webContents.isLoading()) return false;
+      return js(`S.settings?.volume === 0.7 && S.tracks[0]?.title === '最新曲名' && Math.abs(audio.currentTime - 9) < 0.1`);
+    }, 6000));
+  } finally {
+    fs.promises.writeFile = writeFile;
+    gate.resolve();
+  }
+  ok('旧任务完成后仍保留最新快照且临时文件已清理', await waitFor(() => {
+    if (fs.readdirSync(tmp).some(name => /\.(\d+)\.(\d+)\.tmp$/.test(name))) return false;
+    return JSON.parse(fs.readFileSync(setPath, 'utf8')).volume === 0.7
+      && JSON.parse(fs.readFileSync(libPath, 'utf8'))[0].title === '最新曲名'
+      && JSON.parse(fs.readFileSync(posPath, 'utf8')).t === 9;
+  }, 3000));
+
+  log('\n=== 6. 渲染层报错与实际退出 ===');
   ok('渲染层无 JS 报错', errors.length === 0, errors.slice(0, 3).join(' | '));
 
-  log('\n----------------------------------------');
-  log(`通过 ${pass} 项，失败 ${fail} 项`);
-  app.exit(fail ? 1 : 0);
+  await js(`S.settings.volume = 0.8; 0`);
+  app.once('will-quit', e => {
+    e.preventDefault();
+    ok('实际退出时，主进程已保存关窗前的最后一个设置值', JSON.parse(fs.readFileSync(setPath, 'utf8')).volume === 0.8);
+    log('\n----------------------------------------');
+    log(`通过 ${pass} 项，失败 ${fail} 项`);
+    setImmediate(() => app.exit(fail ? 1 : 0));
+  });
+  win.close();
 })().catch(e => {
   log('FAIL ' + (e && e.stack || e));
   app.exit(1);

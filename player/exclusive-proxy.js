@@ -76,6 +76,12 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
   let starting = null;
   const activeControllers = new Set();
   const headCache = new Map(); // cacheKey -> { total, contentType, at }
+  let headRevision = 0;
+
+  function invalidateHeadCache() {
+    headRevision++;
+    headCache.clear();
+  }
 
   function note(...a) {
     if (typeof log === 'function') {
@@ -122,7 +128,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     }
   }
 
-  async function openUpstreamNe(id, range, signal) {
+  async function openUpstreamNe(id, range, signal, revision) {
     let lastStatus = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
       let info;
@@ -140,6 +146,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
       }
       lastStatus = handle.res.status;
       if ((lastStatus === 401 || lastStatus === 403) && attempt === 0) {
+        if (revision !== headRevision) { handle.abort(); break; }
         note('ne expired, refresh url id=' + id);
         handle.abort();
         if (typeof ne.invalidateUrl === 'function') ne.invalidateUrl(id);
@@ -181,7 +188,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     return { status: last ? 502 : 504, err: 'bilibili upstream ' + last };
   }
 
-  async function openUpstreamUp(provider, id, range, signal) {
+  async function openUpstreamUp(provider, id, range, signal, revision) {
     let lastStatus = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
       let info;
@@ -206,6 +213,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
         }
         return { ok: true, handle, extHint: info.ext || extFromUrlOrMime(target, handle.res.headers.get('content-type'), info.lossless ? '.flac' : '.mp3') };
       }
+      if (revision !== headRevision) break;
       if (attempt === 0 && upCache) {
         const prefix = provider + ':' + id + ':';
         for (const ck of upCache.keys()) { if (ck.startsWith(prefix)) upCache.delete(ck); }
@@ -267,6 +275,8 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
       return;
     }
 
+    const revision = headRevision;
+    cacheKey += ':' + urlExt;
     const reqAbort = new AbortController();
     req.on('close', () => {
       if (!res.writableEnded) {
@@ -288,9 +298,9 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
 
     const wantRange = req.method === 'HEAD' ? 'bytes=0-0' : (req.headers.range || '');
     let opened;
-    if (kind === 'ne') opened = await openUpstreamNe(neId, wantRange, reqAbort.signal);
+    if (kind === 'ne') opened = await openUpstreamNe(neId, wantRange, reqAbort.signal, revision);
     else if (kind === 'bil') opened = await openUpstreamBil(bilBvid, bilCid, wantRange, reqAbort.signal);
-    else opened = await openUpstreamUp(upProvider, upId, wantRange, reqAbort.signal);
+    else opened = await openUpstreamUp(upProvider, upId, wantRange, reqAbort.signal, revision);
 
     if (!opened || !opened.ok) {
       if (!res.headersSent) {
@@ -312,8 +322,10 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
       ? 'video/mp4'
       : normalizeMime(outHeaders['content-type'], extHint || urlExt);
 
-    const totalLen = parseTotalFromRange(outHeaders['content-range']) || Number(outHeaders['content-length'] || 0);
-    if (totalLen > 0) {
+    // 206 的 Content-Length 只是本段字节数。没有已知总长时让解码器继续探测。
+    const totalLen = upRes.ok && (parseTotalFromRange(outHeaders['content-range'])
+      || (upRes.status === 200 ? Number(outHeaders['content-length'] || 0) : 0));
+    if (totalLen > 0 && revision === headRevision) {
       headCache.set(cacheKey, { total: totalLen, contentType: outHeaders['content-type'], at: Date.now() });
       if (headCache.size > 80) headCache.delete(headCache.keys().next().value);
     }
@@ -419,7 +431,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
       try { c.abort(); } catch {}
     }
     activeControllers.clear();
-    headCache.clear();
+    invalidateHeadCache();
     const srv = server;
     server = null;
     port = 0;
@@ -429,7 +441,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     }
   }
 
-  return { createStreamUrl, status, dispose };
+  return { createStreamUrl, status, dispose, invalidateHeadCache };
 }
 
 module.exports = { createExclusiveStreamProxy };

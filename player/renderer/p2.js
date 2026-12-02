@@ -86,16 +86,19 @@
 
   function toggleMini() { return setMini(!P2.mini); }
 
-  function syncMiniUI(curLineText) {
+  function syncMiniUI(showLyric = false) {
     const k = curTrack();
+    const title = k ? (k.title || '未知曲目') : '未载入';
     const tEl = el('#miniT');
     const sEl = el('#miniS');
     const cov = el('#miniCov');
     const img = el('#miniImg');
     const ph = el('#miniPh');
-    if (tEl) tEl.textContent = k ? (k.title || '未知曲目') : '未载入';
+    if (tEl && tEl.textContent !== title) tEl.textContent = title;
     if (sEl) {
-      const sub = curLineText || (k ? ([k.artist, k.album].filter(Boolean).join(' · ') || '未知艺人') : 'Nckik′s music');
+      const sub = showLyric && S.lyrics.length
+        ? (S.lyrics[Math.max(0, S.lastLy)]?.text || (k ? title : 'Nckik′s music'))
+        : (k ? ([k.artist, k.album].filter(Boolean).join(' · ') || '未知艺人') : 'Nckik′s music');
       if (sEl.textContent !== sub) sEl.textContent = sub;
     }
     if (cov && img) {
@@ -190,12 +193,12 @@
   function pushDlyr(t, force = false) {
     if (!P2.dlyrOpen || !window.api || !window.api.dlyrPush) return;
     const now = Date.now();
+    if (!force && (now - P2.lastDlyrAt) < 70) return;
     const snap = calcLineSnapshot(t);
     const k = curTrack();
     const accent = getComputedStyle(document.body).getPropertyValue('--acInk').trim() || S.accent || '#8ab4ff';
     const key = `${snap.text}|${snap.tr}|${Math.round(snap.progress)}|${S.playing ? 1 : 0}|${accent}`;
     if (!force && key === P2.lastDlyrKey) return;
-    if (!force && (now - P2.lastDlyrAt) < 70) return;
     P2.lastDlyrAt = now;
     P2.lastDlyrKey = key;
     window.api.dlyrPush({
@@ -305,12 +308,11 @@
 
   /* ---------------- 生命周期与事件接线 ---------------- */
   function onFrame(t) {
-    const dur = typeof pbDuration === 'function' ? pbDuration() : (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0);
     if (P2.mini) {
+      const dur = typeof pbDuration === 'function' ? pbDuration() : (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0);
       const mf = el('#miniFill');
       if (mf) mf.style.transform = 'scaleX(' + (dur ? clamp((t || 0) / dur, 0, 1).toFixed(4) : '0') + ')';
-      const snap = S.lyrics.length ? calcLineSnapshot(t) : null;
-      syncMiniUI(snap && snap.text ? snap.text : '');
+      syncMiniUI(true);
     }
     if (P2.dlyrOpen) pushDlyr(t, false);
     syncTaskbarProgress(t, false);

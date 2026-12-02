@@ -354,6 +354,7 @@ async function favList(mediaId, { page = 1, size = 20 } = {}) {
 
 /* ---------------- 取流 ---------------- */
 const urlCache = new Map();     // "bvid:cid" -> { info, at }
+let urlRevision = 0;
 
 /* mcdn 是 P2P 节点：同一份文件在部分网络会连不上（实测 20 秒超时），
  * 备份地址反而是常规 CDN。这里把 mcdn 排到最后，主进程再按顺序重试。 */
@@ -373,6 +374,7 @@ async function playUrl(bvid, cid) {
   const hit = urlCache.get(key);
   if (hit && Date.now() - hit.at < URL_TTL) return hit.info;
 
+  const revision = urlRevision;
   const { json } = await signedGet('/x/player/wbi/playurl', {
     bvid, cid, fnval: 16, fnver: 0, fourk: 1
   });
@@ -406,7 +408,7 @@ async function playUrl(bvid, cid) {
     throw new BilError('这个视频没有可用的音轨（可能需要登录或大会员）', 'BIL_NO_AUDIO');
   }
 
-  urlCache.set(key, { info, at: Date.now() });
+  if (revision === urlRevision) urlCache.set(key, { info, at: Date.now() });
   while (urlCache.size > 200) urlCache.delete(urlCache.keys().next().value);
   return info;
 }
@@ -576,6 +578,7 @@ function applyAuth(rawCookie) {
   state.nickname = '';
   state.verified = false;
   state.expired = false;
+  urlRevision++;
   urlCache.clear();          // 身份变了，缓存的地址可能对应不同权限，别复用
   return loggedIn();
 }
