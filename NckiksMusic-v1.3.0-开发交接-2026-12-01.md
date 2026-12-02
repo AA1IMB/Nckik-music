@@ -93,4 +93,4 @@ foreach ($probe in $probes) {
 
 - 原生缓冲可先测 `writeRenderBuffer()` 中 PCM 向量的分配次数、回调耗时和欠载，再决定是否让渲染线程复用缓冲。基准覆盖 WAV、Media Foundation、24-in-32、seek、软件静音及无缝衔接，保留 100% 旁路直通。
 - 音频引擎继续使用 `_read` 读取 Windows stdin 管道、无缓冲 stdout 发送事件。独占播放由软件增益控制，设备主音量保持用户设定。独占时钟使用已写入帧数、QPC 与渲染端软 PLL。原生改动后按相同设备对照时钟、样本和退出后的子进程数。
-- 修改原生代码时，用目标机器的 Visual Studio x64 工具链调整 `native-audio/build.ps1` 内的 `vcvars64.bat` 路径再重编。若只修改 Electron 侧，可用随源码提供的 x64 引擎复测。待需要制作新安装包时，先编译账号模块。已有图标可从 `player/` 直接用 `npx electron-builder --win --x64` 打包到 `dist/`。用 `npm run dist` 会先通过 Python 和 Pillow 重生成图标。[原生构建脚本](player/native-audio/build.ps1)、[打包配置](player/package.json)
+- 修改原生代码时，从 Visual Studio 的 x64 开发者 PowerShell 运行 `native-audio/build.ps1` 重编。若只修改 Electron 侧，可用随源码提供的 x64 引擎复测。待需要制作新安装包时，先编译账号模块。已有图标可从 `player/` 直接用 `npx electron-builder --win --x64` 打包到 `dist/`。用 `npm run dist` 会先通过 Python 和 Pillow 重生成图标。[原生构建脚本](player/native-audio/build.ps1)、[打包配置](player/package.json)

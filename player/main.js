@@ -21,6 +21,14 @@ const { createDesktopLyric } = require('./desktop-lyric');
 const { DEFAULT_KEY_MAP, DEFAULT_DLYR_STYLE, normalizeKeyMap, normalizeDlyrStyle } = require('./renderer/settings-m7');
 const { createAudioExclusive } = require('./audio-exclusive');
 const { createExclusiveStreamProxy } = require('./exclusive-proxy');
+const { upstreamLyricLrc, yrcToLrc } = require('./core/lyrics.js');
+const { parseReplayGain } = require('./core/replaygain.js');
+const {
+  PLAYLIST_JSON_EXT, textField, durationSeconds, isRecord, normalizePlaylistFileItems, encodePlaylist, decodePlaylist,
+  normalizeUserLists, normalizeFallbackCandidates, excludedFallbackSources, createBackup, decodeBackup, backupSummary,
+  bindBackupLocalTracks, mergeUserLists, mergeBackupSettings
+} = require('./core/playlist-codec.js');
+const { rankFallbackCandidates, trialInfo } = require('./core/queue.js');
 
 const ASSOCIATED_AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.wav', '.ogg', '.opus']);
 const AUDIO_EXT = new Set([...ASSOCIATED_AUDIO_EXT, '.wma', '.aiff', '.aif']);
@@ -840,12 +848,10 @@ const DEFAULT_SETTINGS = {
   autoSourceFallback: false
 };
 
-const BACKUP_SETTINGS_ALLOWLIST = [
-  'theme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
-  'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
-  'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
-  'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback'
-];
+const backupOptions = {
+  defaultSettings: DEFAULT_SETTINGS, normalizeDlyrStyle, normalizeKeyMap,
+  hashFn: text => createHash('sha256').update(text).digest('hex')
+};
 
 let isQuitting = false;
 let isMini = false;
@@ -970,37 +976,6 @@ function pickLyrics(common, withTranslation = false) {
     if (!withTranslation) break;
   }
   return { text, tr };
-}
-
-const REPLAYGAIN_FIELDS = {
-  replaygain_track_gain: 'tg', replaygain_track_peak: 'tp',
-  replaygain_album_gain: 'ag', replaygain_album_peak: 'ap'
-};
-
-function parseReplayGain(meta) {
-  function readValue(value, isPeak) {
-    if (value && typeof value === 'object') value = isPeak ? value.ratio : value.dB;
-    if (typeof value === 'string') {
-      const number = value.trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(dB)?$/i);
-      value = number && !(isPeak && number[2]) ? Number(number[1]) : null;
-    }
-    return Number.isFinite(value) && (!isPeak || value > 0) ? value : null;
-  }
-
-  const rg = {};
-  for (const [tag, key] of Object.entries(REPLAYGAIN_FIELDS)) {
-    rg[key] = readValue(meta.common?.[tag], key[1] === 'p');
-  }
-  if (Object.values(rg).includes(null)) {
-    for (const tags of Object.values(meta.native || {})) {
-      for (const { id, value } of tags) {
-        const tag = String(id).replace(/^TXXX[:/]/i, '').toLowerCase();
-        const key = Object.hasOwn(REPLAYGAIN_FIELDS, tag) && REPLAYGAIN_FIELDS[tag];
-        if (key && rg[key] === null) rg[key] = readValue(value, key[1] === 'p');
-      }
-    }
-  }
-  return Object.values(rg).some(value => value !== null) ? rg : null;
 }
 
 async function readTrack(file, withCover = false, stat = null) {
@@ -1427,93 +1402,18 @@ ipcMain.handle('dialog:folder', async () => {
 });
 
 /* ---------------- 歌单文件 ---------------- */
-const PLAYLIST_JSON_EXT = '.nckik-pl.json';
 const PLAYLIST_FILTERS = [
   { name: 'Nckik 跨源歌单', extensions: ['nckik-pl.json'] },
   { name: 'M3U8 播放列表', extensions: ['m3u8'] }
 ];
-const PLAYLIST_ONLINE_ID = /^(?:ne:\d+|bil:BV[0-9A-Za-z]{10}(?::\d+)?|qq:[0-9A-Za-z]{8,24}|kg:[0-9A-Fa-f]{32})$/;
-const textField = value => typeof value === 'string' ? value : '';
-const durationSeconds = value => {
-  const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+const playlistPaths = {
+  fileURLToPath: id => fileURLToPath(id),
+  resolveRelative: (filePath, id) => path.resolve(path.dirname(filePath), id),
+  basename: id => path.win32.parse(path.basename(id)).name
 };
 const ipcResultError = (e, code) => ({
   ok: false, error: { code: e?.code || code, message: e?.message || String(e) }
 });
-
-function normalizePlaylistFileItems(list) {
-  const seen = new Set();
-  const items = [];
-  for (const row of list) {
-    const id = textField(row?.id);
-    if (!id || /[\0\r\n]/.test(id) || seen.has(id)) continue;
-    seen.add(id);
-    const item = {
-      id, title: textField(row.title) || '未知曲目', artist: textField(row.artist),
-      album: textField(row.album), albumMid: textField(row.albumMid), duration: durationSeconds(row.duration)
-    };
-    if (/^(?:https?:)?\/\//i.test(textField(row.coverUrl))) item.coverUrl = row.coverUrl;
-    items.push(item);
-  }
-  return items;
-}
-
-function encodePlaylist(items, format) {
-  if (format === 'json') {
-    return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), items }, null, 2) + '\n';
-  }
-  const oneLine = value => value.replace(/[\r\n]+/g, ' ');
-  const lines = ['#EXTM3U'];
-  for (const { id, title, artist, duration } of items) {
-    lines.push('#EXTINF:' + duration + ',' + oneLine(artist) + ' - ' + oneLine(title), id);
-  }
-  return lines.join('\n') + '\n';
-}
-
-function decodePlaylist(text, format, filePath) {
-  const body = text.replace(/^\uFEFF/, '');
-  if (format === 'json') {
-    const document = JSON.parse(body);
-    if (document?.version !== 1 || !Array.isArray(document.items)) throw new Error('无效的 Nckik 歌单');
-    return normalizePlaylistFileItems(document.items);
-  }
-  const rows = [];
-  let info = null;
-  for (const raw of body.split(/\r\n|[\r\n]/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('#')) {
-      const match = /^#EXTINF\s*:\s*(-?\d+(?:\.\d+)?)\s*,(.*)$/i.exec(line);
-      if (match) {
-        const label = match[2];
-        const cut = label.indexOf(' - ');
-        info = {
-          title: (cut < 0 ? label : label.slice(cut + 3)).trim(),
-          artist: cut < 0 ? '' : label.slice(0, cut).trim(),
-          duration: durationSeconds(match[1])
-        };
-      }
-      continue;
-    }
-    const meta = info;
-    info = null;
-    if (line.includes('\0')) continue;
-    let id = line;
-    if (!PLAYLIST_ONLINE_ID.test(id)) {
-      try {
-        if (/^file:\/\//i.test(id)) id = fileURLToPath(id);
-        else if (/^[a-z][a-z\d+.-]*:\/\//i.test(id) && !/^[a-z]:/i.test(id)) continue;
-        else if (!/^(?:[a-z]:[\\/]|\\\\)/i.test(id)) id = path.resolve(path.dirname(filePath), id);
-      } catch { continue; }
-    }
-    rows.push({
-      ...meta, id,
-      title: meta?.title || (PLAYLIST_ONLINE_ID.test(id) ? id : path.win32.parse(path.basename(id)).name)
-    });
-  }
-  return normalizePlaylistFileItems(rows);
-}
 
 /* 先写完所有临时文件，再用同目录重命名发布，读取方始终只看到完整的文件。 */
 async function writeTextFiles(files) {
@@ -1576,7 +1476,7 @@ ipcMain.handle('playlist:import', async () => {
     const [filePath] = r.filePaths;
     const format = filePath.toLowerCase().endsWith(PLAYLIST_JSON_EXT) ? 'json' : 'm3u8';
     if (format === 'm3u8' && !/\.m3u8?$/i.test(filePath)) throw new Error('不支持这种歌单格式');
-    const items = decodePlaylist(await fsp.readFile(filePath, 'utf8'), format, filePath);
+    const items = decodePlaylist(await fsp.readFile(filePath, 'utf8'), format, filePath, playlistPaths);
     return { ok: true, items, format, filePath };
   } catch (e) { return ipcResultError(e, 'E_PLAYLIST_IMPORT'); }
 });
@@ -1690,16 +1590,6 @@ ipcMain.handle('up:check', async (_e, key) => {
   }
 });
 
-function upstreamLyricLrc(lines) {
-  return (lines || []).map(l => {
-    const ticks = Math.round(l.t * 100);
-    const minute = String(Math.floor(ticks / 6000)).padStart(2, '0');
-    const second = String(Math.floor(ticks / 100) % 60).padStart(2, '0');
-    const fraction = String(ticks % 100).padStart(2, '0');
-    return `[${minute}:${second}.${fraction}]${l.text}`;
-  }).join('\n');
-}
-
 ipcMain.handle('track:lyric', async (_e, file) => {
   /* 上游曲目（kg:<hash> / qq:<mid>）的歌词同样在这里返回，
    * 渲染层不用为「歌词从哪来」分叉。 */
@@ -1804,75 +1694,6 @@ ipcMain.on('library:set-sync', (e, list) => {
   e.returnValue = true;
 });
 
-const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const cleanNumber = value => Number.isFinite(value) && value >= 0 ? value : 0;
-const trialInfo = info => ({ freeTrial: info.freeTrial === true, durationMs: cleanNumber(Number(info.durationMs)) });
-const dataImageRef = /data(?::|%3a)image(?:\/|%2f)/i;
-const cleanText = (value, limit) => typeof value === 'string' && !/^\s*data:/i.test(value) && !dataImageRef.test(value)
-  ? value.slice(0, limit) : '';
-const validListId = id => typeof id === 'string' && !!id.trim() && !/[\x00-\x1f]|^\s*data:/i.test(id);
-const listSources = new Map([['ne', 'netease'], ['bil', 'bilibili'], ['qq', 'qqapp'], ['kg', 'kugou']]);
-
-function cleanTrackRef(row, id) {
-  const prefix = id.includes(':') ? id.split(':', 1)[0] : '';
-  const item = {
-    id,
-    title: cleanText(row.title, 120) || '未知曲目',
-    artist: cleanText(row.artist, 80),
-    duration: cleanNumber(row.duration),
-    source: listSources.get(prefix) || (['netease', 'bilibili', 'qqapp', 'kugou'].includes(row.source) ? row.source : 'local')
-  };
-  for (const [field, max] of [['album', 120], ['albumMid', 40]]) {
-    const value = cleanText(row[field], max);
-    if (value) item[field] = value;
-  }
-  if (typeof row.coverUrl === 'string' && /^(?:https?:)?\/\//i.test(row.coverUrl) && !dataImageRef.test(row.coverUrl)) {
-    try {
-      const url = new URL(row.coverUrl.startsWith('//') ? 'https:' + row.coverUrl : row.coverUrl);
-      if (!url.username && !url.password && url.href.length <= 2048) item.coverUrl = url.href;
-    } catch {}
-  }
-  return item;
-}
-
-const fallbackTrackId = /^(?:ne:[1-9]\d*|bil:BV[0-9A-Za-z]{10}(?::\d+)?|qq:[0-9A-Za-z]{8,24}|kg:[0-9A-Fa-f]{32})$/;
-const normalizeMatchText = value => String(value || '').normalize('NFKC').toLowerCase().trim();
-const matchTitle = value => normalizeMatchText(value)
-  .replace(/(?:\s*(?:\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】|（[^（）]*）))+$/, '')
-  .replace(/\s+/g, '');
-const matchArtists = value => normalizeMatchText(value).split(/[\/、,;&]/)
-  .map(name => name.replace(/\s+/g, '')).filter(name => name && name !== '未知艺人');
-
-function rankFallbackCandidates(candidates, orig) {
-  const title = matchTitle(orig.title);
-  const artists = matchArtists(orig.artist);
-  const duration = Number(orig.duration) || 0;
-  const ranked = new Map();
-  for (const row of candidates) {
-    const id = row?.targetId || row?.path || row?.id;
-    if (typeof id !== 'string' || !fallbackTrackId.test(id) || id === orig.id) continue;
-    const { id: targetId, ...item } = cleanTrackRef(row, id);
-    const name = matchTitle(item.title);
-    const names = matchArtists(item.artist);
-    const sameTitle = !!title && name === title;
-    let score = sameTitle ? 38 : (title && name && (name.includes(title) || title.includes(name)) ? 12 : 0);
-    if (artists.length && names.length) score += names.some(artist => artists.includes(artist)) ? 24 : -16;
-    if (duration > 0 && item.duration > 0) {
-      const diff = Math.abs(item.duration - duration);
-      score += diff <= 3 ? 18 : diff <= 10 ? 10 : diff > 45 ? -25 : 0;
-    }
-    const paidNe = item.source === 'netease' && (row.fee === 1 || row.fee === 4);
-    if (paidNe) score -= 18;
-    // 标题只部分命中的结果可供手选，分数保持在自动换源阈值以下。
-    if (!sameTitle) score = Math.min(score, 34);
-    const previous = ranked.get(targetId);
-    if (!previous || score > previous.score) {
-      ranked.set(targetId, { targetId, ...item, score, ...(paidNe || row.vip === true ? { vip: true } : {}) });
-    }
-  }
-  return [...ranked.values()].sort((a, b) => b.score - a.score).slice(0, 8);
-}
-
 async function searchFallbackSource(search) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -1890,9 +1711,7 @@ ipcMain.handle('track:findFallback', async (_e, arg) => {
   const q = (query || [title, artist === '未知艺人' ? '' : artist].filter(Boolean).join(' ')).slice(0, 240);
   if (!q) return { ok: true, items: [] };
 
-  const excluded = new Set(Array.isArray(orig.excludeSources) ? orig.excludeSources : []);
-  excluded.add(orig.source);
-  excluded.add(listSources.get(String(orig.id || '').split(':', 1)[0]));
+  const excluded = excludedFallbackSources(orig);
   const searches = [];
   if (!excluded.has('netease') && !excluded.has('ne')) searches.push(() => ne.searchSongs(q, 6));
   if (!excluded.has('bilibili') && !excluded.has('bil')) searches.push(async () => {
@@ -1909,65 +1728,9 @@ ipcMain.handle('track:findFallback', async (_e, arg) => {
   if (!available.length && searches.length) {
     return { ok: false, items: [], error: { message: '可用音源搜索失败，请稍后重试' } };
   }
-  return { ok: true, items: rankFallbackCandidates(available.flatMap(result => result.value), orig) };
+  const candidates = normalizeFallbackCandidates(available.flatMap(result => result.value));
+  return { ok: true, items: rankFallbackCandidates(candidates, orig) };
 });
-
-function cleanList(list, timestamp, limit) {
-  if (!Array.isArray(list)) return [];
-  const seen = new Set();
-  const items = [];
-  for (const row of list) {
-    if (!isRecord(row) || !validListId(row.id) || seen.has(row.id)) continue;
-    seen.add(row.id);
-    const item = cleanTrackRef(row, row.id);
-    if (Number.isFinite(row[timestamp]) && row[timestamp] >= 0) item[timestamp] = row[timestamp];
-    items.push(item);
-    if (items.length >= limit) break;
-  }
-  return items;
-}
-
-function cleanPlaylists(list) {
-  if (!Array.isArray(list)) return [];
-  const seen = new Set();
-  const playlists = [];
-  for (const row of list) {
-    if (!isRecord(row) || !validListId(row.id)) continue;
-    const id = row.id.trim();
-    const name = typeof row.name === 'string' ? cleanText(row.name.trim(), 60).trimEnd() : '';
-    if (!name || seen.has(id)) continue;
-    seen.add(id);
-    playlists.push({
-      id, name, createdAt: cleanNumber(row.createdAt), updatedAt: cleanNumber(row.updatedAt),
-      tracks: cleanList(row.tracks, 'addedAt', 2000)
-    });
-    if (playlists.length >= 100) break;
-  }
-  return playlists;
-}
-
-function cleanSourceFallbacks(value) {
-  const mappings = new Map();
-  for (const [id, row] of Object.entries(isRecord(value) ? value : {})) {
-    if (!validListId(id) || !isRecord(row) || !validListId(row.targetId)) continue;
-    const { id: targetId, ...track } = cleanTrackRef(row, row.targetId.trim());
-    mappings.set(id.trim(), { targetId, ...track, updatedAt: cleanNumber(row.updatedAt) });
-    if (mappings.size >= 500) break;
-  }
-  return Object.fromEntries(mappings);
-}
-
-function normalizeUserLists(raw) {
-  const data = isRecord(raw) ? raw : {};
-  return {
-    version: 2,
-    updatedAt: cleanNumber(data.updatedAt),
-    favorites: cleanList(data.favorites, 'addedAt', Infinity),
-    history: cleanList(data.history, 'playedAt', 200),
-    playlists: cleanPlaylists(data.playlists),
-    sourceFallbacks: cleanSourceFallbacks(data.sourceFallbacks)
-  };
-}
 
 ipcMain.handle('lists:get', () => {
   const raw = readJSON(userListsPath, null);
@@ -1986,190 +1749,8 @@ ipcMain.on('lists:set-sync', (e, data) => {
 
 /* ---------------- 脱敏备份与跨设备迁移 ---------------- */
 const backupFilters = [{ name: 'Nckik 备份', extensions: ['nckik-backup.json'] }, { name: 'JSON', extensions: ['json'] }];
-const onlineTrackId = /^(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*$/i;
-const pathLikeId = /[\\/]|^(?:[a-z]:|file:)/i;
-const portableLocalId = /^local:[a-f0-9]{64}$/;
-const backupSettingEnums = {
-  theme: ['auto', 'dark', 'light'], repeat: ['off', 'one', 'all'],
-  quality: ['standard', 'higher', 'exhigh', 'lossless'], closeAction: ['exit', 'tray'],
-  replayGain: ['off', 'track', 'album']
-};
-const backupSettingRanges = { volume: [0, 1], lat: [-89.9, 89.9], lon: [-180, 180], rgPreamp: [-6, 6] };
-const shortcutModifiers = /^(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|AltGr|Shift|Super|Meta)$/i;
-const shortcutKey = /^(?:[!-~]|F(?:[1-9]|1\d|2[0-4])|Left|Right|Up|Down|Space|Plus|Backspace|Delete|Insert|Enter|Return|Tab|Escape|Esc|Home|End|PageUp|PageDown|Capslock|Numlock|Scrolllock|PrintScreen|Pause|VolumeUp|VolumeDown|VolumeMute|MediaPlayPause|MediaStop|MediaNextTrack|MediaPreviousTrack|num(?:\d|dec|add|sub|mult|div))$/i;
-
-function isBackupAccelerator(value) {
-  if (typeof value !== 'string' || value.length > 80) return false;
-  const text = value.trim();
-  if (!text) return true;
-  const parts = text.split('+');
-  return shortcutKey.test(parts.pop()) && parts.every(part => shortcutModifiers.test(part));
-}
-
-function backupSettings(raw) {
-  const settings = {};
-  for (const key of BACKUP_SETTINGS_ALLOWLIST) {
-    if (!Object.hasOwn(raw, key)) continue;
-    const value = raw[key];
-    if (Object.hasOwn(backupSettingEnums, key)) {
-      if (backupSettingEnums[key].includes(value)) settings[key] = value;
-    } else if (Object.hasOwn(backupSettingRanges, key)) {
-      const [min, max] = backupSettingRanges[key];
-      if (Number.isFinite(value)) settings[key] = Math.max(min, Math.min(max, value));
-    } else if (key === 'city') {
-      if (typeof value === 'string' && /^[\p{L}\p{M}\p{N} .,'’·()\-]*$/u.test(value)) settings.city = value.slice(0, 80);
-    } else if (key === 'lyricOffsets' && isRecord(value)) {
-      settings.lyricOffsets = Object.fromEntries(Object.entries(value)
-        .filter(([id, offset]) => onlineTrackId.test(id) && Number.isFinite(offset))
-        .map(([id, offset]) => [id, Math.max(-15, Math.min(15, offset))]));
-    } else if (key === 'dlyrStyle' && isRecord(value)) {
-      settings.dlyrStyle = normalizeDlyrStyle(value);
-    } else if (key === 'keyMap' && isRecord(value)) {
-      settings.keyMap = normalizeKeyMap(Object.fromEntries(Object.entries(value).filter(([, accel]) => isBackupAccelerator(accel))));
-    } else if (typeof DEFAULT_SETTINGS[key] === 'boolean' && typeof value === 'boolean') {
-      settings[key] = value;
-    }
-  }
-  return settings;
-}
-
-/* 备份保留本地曲目的元数据和顺序。目标设备有唯一匹配时，才换回实际文件路径。 */
-function localBackupId(track) {
-  const { title, artist, album, duration } = cleanTrackRef(track, 'local:');
-  const fields = [title, artist, album || ''].map(text => text.trim().normalize('NFC').toLowerCase());
-  return 'local:' + createHash('sha256').update(JSON.stringify([...fields, Math.round(duration)])).digest('hex');
-}
-
-function portableUserLists(raw, library = []) {
-  const lists = normalizeUserLists(raw);
-  const localIds = new Map();
-  for (const track of Array.isArray(library) ? library : []) {
-    if (isRecord(track) && pathLikeId.test(track.path || '')) localIds.set(track.path, localBackupId(track));
-  }
-  const portableTrack = track => {
-    const item = { ...track };
-    if (pathLikeId.test(item.id)) {
-      item.id = localIds.get(item.id) || localBackupId(item);
-      item.source = 'local';
-      localIds.set(track.id, item.id);
-    }
-    // 封面地址中的查询参数可能携带签名或凭据。
-    if (item.coverUrl) item.coverUrl = item.coverUrl.split(/[?#]/, 1)[0];
-    if (item.albumMid && pathLikeId.test(item.albumMid)) delete item.albumMid;
-    return item;
-  };
-  lists.favorites = lists.favorites.map(portableTrack);
-  lists.history = lists.history.map(portableTrack);
-  lists.playlists = lists.playlists.map(row => ({
-    ...row, id: pathLikeId.test(row.id) ? 'pl_' + createHash('sha256').update(row.id).digest('hex') : row.id,
-    tracks: row.tracks.map(portableTrack)
-  }));
-  const mappings = new Map();
-  for (const [id, row] of Object.entries(lists.sourceFallbacks)) {
-    const origId = pathLikeId.test(id) ? localIds.get(id) : id;
-    if (!origId) continue;
-    const { id: targetId, ...track } = portableTrack({ ...row, id: row.targetId });
-    mappings.set(origId, { ...track, targetId });
-  }
-  lists.sourceFallbacks = Object.fromEntries(mappings);
-  return normalizeUserLists(lists);
-}
-
-function bindBackupLocalTracks(lists, library) {
-  if (!Array.isArray(library)) return lists;
-  const known = new Map();
-  for (const track of library) {
-    if (!isRecord(track) || !pathLikeId.test(track.path || '')) continue;
-    const id = localBackupId(track);
-    if (!known.has(id)) known.set(id, track.path);
-    else if (known.get(id) !== track.path) known.set(id, '');
-  }
-  const resolve = id => portableLocalId.test(id) ? known.get(id) || id : id;
-  const bindTrack = row => ({ ...row, id: resolve(row.id) });
-  return normalizeUserLists({
-    ...lists,
-    favorites: lists.favorites.map(bindTrack),
-    history: lists.history.map(bindTrack),
-    playlists: lists.playlists.map(row => ({ ...row, tracks: row.tracks.map(bindTrack) })),
-    sourceFallbacks: Object.fromEntries(Object.entries(lists.sourceFallbacks)
-      .map(([id, row]) => [resolve(id), { ...row, targetId: resolve(row.targetId) }]))
-  });
-}
-
-function backupSummary(data) {
-  const { appVersion, exportedAt, settings, userLists: lists } = data;
-  return {
-    appVersion, exportedAt, favorites: lists.favorites.length, history: lists.history.length,
-    playlists: lists.playlists.length, playlistTracks: lists.playlists.reduce((n, row) => n + row.tracks.length, 0),
-    fallbacks: Object.keys(lists.sourceFallbacks).length, settingsKeys: Object.keys(settings).length
-  };
-}
-
 async function readBackup(filePath) {
-  const data = JSON.parse((await fsp.readFile(filePath, 'utf8')).replace(/^\uFEFF/, ''));
-  if (!isRecord(data) || data.schema !== 'nckik-backup' || data.version !== 1) {
-    throw new Error('备份格式或版本不受支持');
-  }
-  const { appVersion, exportedAt, settings, userLists: lists } = data;
-  const validTime = (row, key) => !Object.hasOwn(row, key) || (Number.isFinite(row[key]) && row[key] >= 0);
-  const trackList = (list, timestamp) => Array.isArray(list)
-    && list.every(row => isRecord(row) && validListId(row.id) && validTime(row, timestamp));
-  if (typeof appVersion !== 'string' || !appVersion.trim() || !Number.isFinite(exportedAt)
-    || exportedAt < 0 || exportedAt > 8.64e15
-    || !isRecord(settings) || !isRecord(lists) || lists.version !== 2
-    || !validTime(lists, 'updatedAt') || !trackList(lists.favorites, 'addedAt')
-    || !trackList(lists.history, 'playedAt') || !Array.isArray(lists.playlists)
-    || !lists.playlists.every(row => isRecord(row) && validListId(row.id) && typeof row.name === 'string'
-      && row.name.trim() && validTime(row, 'createdAt') && validTime(row, 'updatedAt') && trackList(row.tracks, 'addedAt'))
-    || !isRecord(lists.sourceFallbacks) || !Object.entries(lists.sourceFallbacks)
-      .every(([id, row]) => validListId(id) && isRecord(row) && validListId(row.targetId) && validTime(row, 'updatedAt'))) {
-    throw new Error('备份数据结构不完整或无效');
-  }
-  const safeSettings = backupSettings(settings);
-  if (BACKUP_SETTINGS_ALLOWLIST.some(key => Object.hasOwn(settings, key) && !Object.hasOwn(safeSettings, key))) {
-    throw new Error('备份中的设置值无效');
-  }
-  return { appVersion, exportedAt, settings: safeSettings, userLists: portableUserLists(lists) };
-}
-
-function mergeUserLists(current, incoming) {
-  const mergeTracks = (local, imported, timestamp, limit = Infinity) => {
-    const byId = new Map(local.map(row => [row.id, row]));
-    for (const row of imported) {
-      const old = byId.get(row.id);
-      if (!old || (row[timestamp] || 0) > (old[timestamp] || 0)) byId.set(row.id, row);
-    }
-    return [...byId.values()].sort((a, b) => (b[timestamp] || 0) - (a[timestamp] || 0)).slice(0, limit);
-  };
-  const playlists = current.playlists.slice();
-  const ids = new Map(playlists.map((row, i) => [row.id, i]));
-  const names = new Map();
-  playlists.forEach((row, i) => { if (!names.has(row.name)) names.set(row.name, i); });
-  for (const row of incoming.playlists) {
-    const index = ids.get(row.id) ?? names.get(row.name);
-    if (index === undefined) {
-      if (playlists.length >= 100) continue;
-      ids.set(row.id, playlists.push(row) - 1);
-      continue;
-    }
-    const old = playlists[index];
-    const known = new Set(old.tracks.map(track => track.id));
-    const tracks = [...old.tracks, ...row.tracks.filter(track => !known.has(track.id))].slice(0, 2000);
-    playlists[index] = {
-      ...old, name: old.id === row.id && row.updatedAt > old.updatedAt ? row.name : old.name,
-      tracks, updatedAt: Math.max(old.updatedAt, row.updatedAt, tracks.length > old.tracks.length ? Date.now() : 0)
-    };
-  }
-  const fallbacks = new Map(Object.entries(current.sourceFallbacks));
-  for (const [id, row] of Object.entries(incoming.sourceFallbacks)) {
-    if (!fallbacks.has(id) || row.updatedAt > fallbacks.get(id).updatedAt) fallbacks.set(id, row);
-  }
-  return normalizeUserLists({
-    updatedAt: Math.max(Date.now(), current.updatedAt, incoming.updatedAt),
-    favorites: mergeTracks(current.favorites, incoming.favorites, 'addedAt'),
-    history: mergeTracks(current.history, incoming.history, 'playedAt', 200),
-    playlists, sourceFallbacks: Object.fromEntries(fallbacks)
-  });
+  return decodeBackup(await fsp.readFile(filePath, 'utf8'), backupOptions);
 }
 
 function readBackupProfile(filePath, fallback) {
@@ -2203,15 +1784,10 @@ ipcMain.handle('backup:export', async (_e, opts) => {
     }
     await waitForJSONWrites(backupProfilePaths);
     const current = normalizeSettings(readBackupProfile(settingsPath, {}));
-    if (['seq', 'one', 'shuffle'].includes(current.playMode)) {
-      current.shuffle = current.playMode === 'shuffle';
-      current.repeat = current.playMode === 'one' ? 'one' : 'off';
-    }
-    const data = {
-      schema: 'nckik-backup', version: 1, appVersion: APP_VERSION, exportedAt: Date.now(),
-      settings: backupSettings(current),
-      userLists: portableUserLists(readBackupProfile(userListsPath, null), readBackupLibrary())
-    };
+    const data = createBackup({
+      appVersion: APP_VERSION, exportedAt: Date.now(), settings: current,
+      userLists: readBackupProfile(userListsPath, null), library: readBackupLibrary()
+    }, backupOptions);
     writeJSONBatch([{ path: filePath, value: data, pretty: true }]);
     return { ok: true, filePath, summary: backupSummary(data) };
   } catch (error) { return backupError(error); }
@@ -2239,26 +1815,11 @@ ipcMain.handle('backup:import', async (_e, opts) => {
     await waitForJSONWrites(backupProfilePaths);
     const current = normalizeSettings(readBackupProfile(settingsPath, {}));
     const lists = normalizeUserLists(readBackupProfile(userListsPath, null));
-    const settings = { ...current };
-    if (mode === 'overwrite') {
-      for (const key of BACKUP_SETTINGS_ALLOWLIST) settings[key] = DEFAULT_SETTINGS[key];
-    }
-    Object.assign(settings, data.settings);
-    if (mode === 'merge' && Object.hasOwn(data.settings, 'lyricOffsets')) {
-      settings.lyricOffsets = { ...current.lyricOffsets, ...data.settings.lyricOffsets };
-    }
-    if (mode === 'overwrite' || Object.hasOwn(data.settings, 'shuffle') || Object.hasOwn(data.settings, 'repeat')) {
-      const shuffle = data.settings.shuffle ?? (mode === 'merge' && current.playMode
-        ? current.playMode === 'shuffle' : settings.shuffle);
-      const repeat = data.settings.repeat ?? (mode === 'merge' && current.playMode
-        ? (current.playMode === 'one' ? 'one' : 'off') : settings.repeat);
-      settings.playMode = shuffle ? 'shuffle' : repeat === 'one' ? 'one' : 'seq';
-      Object.assign(settings, { shuffle, repeat });
-    }
+    const settings = mergeBackupSettings(current, data.settings, mode, DEFAULT_SETTINGS);
     const playPos = readPlayPosFile();
     if (playPos && (playPos.at || 0) >= (settings.playPos?.at || 0)) settings.playPos = playPos;
     const nextSettings = normalizeSettings(settings);
-    const imported = bindBackupLocalTracks(data.userLists, readBackupLibrary());
+    const imported = bindBackupLocalTracks(data.userLists, readBackupLibrary(), backupOptions.hashFn);
     const nextLists = mode === 'merge' ? mergeUserLists(lists, imported) : imported;
     writeJSONBatch([
       { path: settingsPath, value: nextSettings, pretty: true },
@@ -2804,17 +2365,6 @@ ipcMain.handle('lyric:search', async (_e, arg) => {
   if (!items.length && nr.status === 'rejected') return ipcResultError(nr.reason, 'E_LYRIC_SEARCH');
   return { ok: true, items };
 });
-
-function yrcToLrc(yrc) {
-  const lines = [];
-  for (const raw of textField(yrc).split(/\r?\n/)) {
-    const line = /^\[(\d+),\d+\](.*)$/.exec(raw.trim());
-    if (!line) continue;
-    const text = line[2].replace(/\(\d+,\d+,-?\d+\)/g, '').trim();
-    if (text) lines.push({ t: Number(line[1]) / 1000, text });
-  }
-  return upstreamLyricLrc(lines);
-}
 
 ipcMain.handle('lyric:fetchCandidate', async (_e, arg) => {
   const key = textField(arg?.key);

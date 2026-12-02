@@ -1,0 +1,48 @@
+name: 播放器 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: player
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: player/package-lock.json
+
+      - name: 检查 JavaScript 语法
+        run: |
+          for file in *.js core/*.js renderer/*.js; do
+            node --check "$file"
+          done
+
+      - name: 安装依赖
+        run: npm ci --ignore-scripts
+
+      - name: 检查账号模块的 TypeScript 类型
+        run: npx tsc -p tsconfig.accounts.json --noEmit
+
+      - name: 检查共享核心的依赖边界并运行单元测试
+        run: node tools/test-core.mjs
+
+      - name: 编译账号模块并运行单元测试
+        run: |
+          npx tsc -p tsconfig.accounts.json
+          node tools/test-accounts.mjs

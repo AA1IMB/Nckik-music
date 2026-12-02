@@ -1,5 +1,14 @@
 'use strict';
 
+const {
+  parseYRC, buildLyrics, findActiveLyricIndex, findActiveLyricChar, findLyricGap, computeGapProgress
+} = window.NckikCore.lyrics;
+const { computeRgGain } = window.NckikCore.replaygain;
+const {
+  isTrialPlayback, buildShufflePool, pickShuffleId, findShuffleHistoryPosition,
+  computeStepIndex, computeNextIndex, MODES, migratePlayMode
+} = window.NckikCore.queue;
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -19,27 +28,6 @@ const pbDuration = () => (S.excl && S.excl.active
 const pbPaused = () => (S.excl && S.excl.active ? !S.excl.playing : audio.paused || audio.ended);
 let exclusiveLoads = 0;
 
-function computeRgGain(track, settings, { isExclusive, vol, muted }) {
-  const mode = settings?.replayGain;
-  const rg = track?.rg;
-  const firstGain = mode === 'album' ? rg?.ag : rg?.tg;
-  const fallbackGain = mode === 'album' ? rg?.tg : rg?.ag;
-  const gainDb = Number.isFinite(firstGain) ? firstGain : fallbackGain;
-  const enabled = (mode === 'track' || mode === 'album') && Number.isFinite(gainDb);
-  const bypassed = !!(enabled && isExclusive && settings.rgBypassBitPerfect && vol >= 0.999 && !muted);
-  if (!enabled || bypassed) return { active: false, gain: 1, db: 0, mode: 'off', bypassed };
-
-  const validPeak = value => Number.isFinite(value) && value > 0;
-  const firstPeak = mode === 'album' ? rg.ap : rg.tp;
-  const peak = validPeak(firstPeak) ? firstPeak : (mode === 'album' ? rg.tp : rg.ap);
-  const preamp = clamp(Number(settings.rgPreamp) || 0, -6, 6);
-  const raw = Math.pow(10, (gainDb + preamp) / 20);
-  const ceiling = validPeak(peak) ? 1 / peak : Infinity;
-  const gain = isExclusive
-    ? clamp(Math.min(raw, ceiling), 0.05, 4)
-    : clamp(Math.min(raw, ceiling), 0.1, 1);
-  return { active: true, gain, db: 20 * Math.log10(gain), mode, bypassed: false };
-}
 window.__rgCalc = computeRgGain;
 
 function playbackRg(track, isExclusive) {
@@ -409,12 +397,7 @@ const curItem = () => (S.i >= 0 && S.q[S.i] ? S.q[S.i].item : null);
  * 播过的歌就会重新进池，用户就会听到「随机又切回刚才那首」。 */
 function resetShufPool(soft) {
   if (!soft || !S.shufDone) S.shufDone = new Set();
-  S.shufPool = new Set();
-  for (const id of S.qIndex.keys()) {
-    if (!S.shufDone.has(id)) S.shufPool.add(id);
-  }
-  const k = curTrack();
-  if (k) S.shufPool.delete(k.path);       // 当前曲不进池，避免一抽就抽回自己
+  S.shufPool = buildShufflePool(S.qIndex.keys(), S.shufDone, curTrack()?.path);
 }
 
 function shufNext() {
@@ -423,18 +406,11 @@ function shufNext() {
     resetShufPool(false);
   }
   if (!S.shufPool.size) return -1;        // 只有一首且就是当前曲
-  /* 只从「真的能播」的行里抽：本地文件被删掉之后那一行不该占掉本轮的名额，
-   * 否则一次随机可能连着跳好几次，听感就是卡顿、乱跳。
-   * 本轮已经失败过两次的歌也先别抽（网易云偶发 5xx 时，两首坏歌会互相弹回去）。 */
   const lookup = batchTrackLookup();
-  const live = [];
-  for (const id of S.shufPool) {
-    if ((S.shufFail.get(id) || 0) >= 2) continue;
+  const pick = pickShuffleId(S.shufPool, S.shufFail, id => {
     const qi = queueIndexOf(id);
-    if (qi >= 0 && qTrack(qi, lookup)) live.push(id);
-  }
-  const ids = live.length ? live : [...S.shufPool];
-  const pick = ids[Math.floor(Math.random() * ids.length)];
+    return qi >= 0 && !!qTrack(qi, lookup);
+  });
   S.shufPool.delete(pick);
   S.shufDone.add(pick);
   const qi = queueIndexOf(pick);
@@ -451,13 +427,11 @@ function markShufFail(path) {
 }
 
 function shufBack() {
-  while (S.hist.length) {
-    const qi = S.hist.pop();
-    if (qi >= 0 && qi < S.q.length) return qi;
-  }
-  return -1;                              // 没有来路：停在当前，不硬跳
+  const at = findShuffleHistoryPosition(S.hist, S.q.length);
+  const qi = at >= 0 ? S.hist[at] : -1;
+  S.hist.length = Math.max(0, at);
+  return qi;
 }
-
 
 /* 无封面 / 取色失败时的中性色（方案 3.1：低饱和或黑白封面降级为中性灰，不引入第二种彩色） */
 const NEUTRAL = '#5b5b66';
@@ -859,259 +833,6 @@ async function healNetCovers() {
   return changed;
 }
 
-/* ------------------------------------------------------------------ LRC */
-
-/* 增强型 LRC 的行内逐字标签：<mm:ss.xx>字。QQ / 酷狗 与部分本地 LRC 会带。
- * 返回 [{ t, text }]；没有标签返回 null，交给「按字摊开」的兜底。 */
-function parseWordTags(raw) {
-  const marks = [...raw.matchAll(/<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>/g)];
-  if (!marks.length) return null;
-  const words = [];
-  for (let i = 0; i < marks.length; i++) {
-    const m = marks[i];
-    const from = m.index + m[0].length;
-    const to = i + 1 < marks.length ? marks[i + 1].index : raw.length;
-    const seg = raw.slice(from, to).replace(/<[^>]*>/g, '');
-    const ss = parseFloat(String(m[2]).replace(':', '.'));
-    const t = parseInt(m[1], 10) * 60 + ss;
-    if (!Number.isNaN(t) && seg) words.push({ t, text: seg });
-  }
-  return words.length ? words : null;
-}
-
-function parseLRC(src) {
-  if (!src) return [];
-  const lines = src.split(/\r?\n/);
-  let offset = 0;
-  const tag = /^\[(ti|ar|al|by|offset):(.*)\]$/i;
-  for (const l of lines) {
-    const m = tag.exec(l.trim());
-    if (m && m[1].toLowerCase() === 'offset') offset = (parseInt(m[2], 10) || 0) / 1000;
-  }
-  const out = [];
-  for (const raw of lines) {
-    const stamps = [...raw.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
-    if (!stamps.length) continue;
-    const words = parseWordTags(raw);
-    // 行内 <...> 是时间标签，不能留在正文里（老代码只剥了 [...]，带逐字标签的
-    // LRC 会把尖括号原样画出来）
-    const text = raw.replace(/\[[^\]]*\]/g, '').replace(/<[^>]*>/g, '').trim();
-    if (!text) continue;
-    for (const s of stamps) {
-      const mm = parseInt(s[1], 10);
-      const ss = parseFloat(String(s[2]).replace(':', '.'));
-      if (Number.isNaN(ss)) continue;
-      out.push({ t: mm * 60 + ss - offset, text, words });
-    }
-  }
-  out.sort((a, b) => a.t - b.t);
-  /* 双语 LRC 的常见写法：同一个时间戳连着两行，第二行是译文。
-   * 早先这里直接按时间戳去重，第二行会被整行丢掉；现在挂到前一行上当译文。 */
-  const merged = [];
-  for (const l of out) {
-    const prev = merged[merged.length - 1];
-    if (prev && Math.abs(l.t - prev.t) < 0.001) {
-      if (!prev.tr && l.text !== prev.text) prev.tr = l.text;
-      continue;
-    }
-    merged.push(l);
-  }
-  return merged;
-}
-
-/* ------------------------------------------------------------ 逐字时间轴
- * 填充的粒度是「一个字」，所以每行先摊出一串 { c, t0, t1 }。
- * 时间来源三级，越靠前越准：
- *   1. 网易云 yrc：每个字都有真实起止（parseYRC）；
- *   2. 增强型 LRC 的行内 <mm:ss.xx>：每段真实起点，段内再按字宽分；
- *   3. 只有行时间戳：把 [本行, 下一行) 按字宽摊开。这条是估计，但单位仍是
- *      「字」——每个字有自己的起止，不会出现整行一口气扫过去的忽快忽慢。
- * 摊开时给每个字压上限（MAX_CH）：长间奏就提前唱完，剩下交给「…」占位，
- * 而不是让最后一个字拖十几秒才填满。
- */
-const MAX_CH = 1.4;        // 单字填充时长上限（秒）
-/* 空档的判定与节奏：
- * 两句之间真的空出 GAP_MIN 秒以上，才把「…」当成一句来唱 —— 句间正常换气
- * （0.5–2 秒）不该闪一下「…」。填满的时机与渐隐都相对下一句的起点算，
- * 而不是相对上一句的结尾，这样不管间奏多长，收尾都落在同一个位置。 */
-const GAP_MIN = 3;         // 空档超过 3 秒才启用「…」
-const GAP_LEAD = 0.5;      // 下一句开口前 0.5 秒正好填满
-const GAP_FADE = 0.5;      // 填满后的渐隐时长（收在下一句起点上）
-const GAP_IN = 0.25;       // 「…」出现时的淡入
-
-function charWeight(c) {
-  if (!c || /\s/.test(c)) return 0.34;                                 // 空格几乎没有字宽
-  if (/[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(c)) return 1;   // 汉字 / 假名 / 谚文 / 全角
-  if (/[，。！？、；：,.!?;:'"（）()]/.test(c)) return 0.85;             // 标点：有字宽但短
-  return 0.55;                                                        // 拉丁字母 / 数字
-}
-
-/* 把一段文字按字宽摊到 [t0, t0 + span) 上 */
-function spreadChars(out, text, t0, span) {
-  const list = [...String(text)];
-  if (!list.length || !(span > 0)) return;
-  const wsum = list.reduce((s, c) => s + charWeight(c), 0) || 1;
-  const per = Math.min(span / wsum, MAX_CH);
-  let t = t0;
-  for (const c of list) {
-    const d = per * charWeight(c);
-    out.push({ c, t0: t, t1: t + d });
-    t += d;
-  }
-}
-
-function assignChars(lines) {
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    if (l.chars && l.chars.length) continue;
-    const next = lines[i + 1];
-    const chars = [];
-    if (l.words && l.words.length) {
-      for (let w = 0; w < l.words.length; w++) {
-        const seg = l.words[w];
-        const end = w + 1 < l.words.length
-          ? l.words[w + 1].t
-          : Math.min(seg.t + 2.4, next ? next.t : seg.t + 2.4);
-        spreadChars(chars, seg.text, seg.t, Math.max(0.12, end - seg.t));
-      }
-    } else {
-      spreadChars(chars, l.text, l.t, next ? Math.max(0.3, next.t - l.t) : 4);
-    }
-    l.chars = chars;
-  }
-  return lines;
-}
-
-/* 网易云 yrc（逐字歌词）：一行形如
- *   [1000,2000](1000,300,0)你(1300,250,0)好
- * 时间单位是毫秒：行首 [起点, 行时长]，每个 (字起点, 字时长, 0) 后面跟这个字。
- * 有它就能真正按字对齐，不需要任何估计。 */
-function parseYRC(src) {
-  if (!src) return [];
-  const out = [];
-  for (const raw of String(src).split(/\r?\n/)) {
-    const head = /^\[(\d+),(\d+)\](.*)$/.exec(raw.trim());
-    if (!head) continue;
-    const chars = [];
-    const re = /\((\d+),(\d+),-?\d+\)([^()]*)/g;
-    let m;
-    while ((m = re.exec(head[3]))) {
-      const st = Number(m[1]) / 1000;
-      const du = Number(m[2]) / 1000;
-      const txt = m[3];
-      if (!txt) continue;
-      // 一个时间戳可能带多个字（含空格），按字宽均分这一小段
-      const list = [...txt];
-      const wsum = list.reduce((s, c) => s + charWeight(c), 0) || 1;
-      let t = st;
-      for (const c of list) {
-        const d = du > 0 ? (du / wsum) * charWeight(c) : 0;
-        chars.push({ c, t0: t, t1: t + d });
-        t += d;
-      }
-    }
-    /* yrc 的正文带前导空格（「 作词 : 法老」这种元信息行），
-     * 而行文本要 trim，否则「字数 = 节点数」对不上、行首还会多一个空 span。
-     * 两边一起去掉首尾空白字，保持一致。 */
-    while (chars.length && !chars[0].c.trim()) chars.shift();
-    while (chars.length && !chars[chars.length - 1].c.trim()) chars.pop();
-    const text = chars.map(c => c.c).join('').trim();
-    if (!text) continue;
-    out.push({ t: Number(head[1]) / 1000, text, chars });
-  }
-  out.sort((a, b) => a.t - b.t);
-  return out.filter((l, i) => i === 0 || l.t !== out[i - 1].t);
-}
-
-/* 给每行记下「下一句开口的时刻」和「最近一句有字的行」，都跳过空行。
- * 空档判定因此是一次减法，不用每帧往后扫歌词；空行（有 [mm:ss] 但没文字）
- * 不会被当成一个空档的边界，而是直接跨过去。 */
-function linkLines(lines) {
-  let next = Infinity;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    l.nextT = next;
-    if (l.chars && l.chars.length) next = l.chars[0].t0;
-  }
-  let prev = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].chars && lines[i].chars.length) prev = i;
-    lines[i].prevTimed = prev;
-  }
-  return lines;
-}
-
-/* 歌词入口：有逐字数据就用逐字，否则按行时间摊到字。
- * 译文只是「挂在行上的一个字符串」，合并完原词的时间轴与字数完全不变 ——
- * 逐字填充、空档「…」都只认 chars / nextT / prevTimed，看不到 tr。 */
-function buildLyrics(ly) {
-  if (!ly) return [];
-  const lrc = parseLRC(ly.text);
-  const trs = ly.tr ? parseLRC(ly.tr) : [];
-  /* 译文先挂到 lrc 行上：tlyric 与 lrc 是同一次接口返回的，行首时间戳一一对应，
-   * 这一层几乎不会错。注意不能直接拿 yrc 的行首去对译文 —— 见下面的注释。 */
-  if (trs.length) mergeTranslation(lrc, trs);
-  const y = parseYRC(ly.yrc);
-  if (!y.length) return linkLines(assignChars(lrc));
-  /* 有逐字数据时，行序与 lrc 是同一份（同一首歌、同一段歌词），
-   * 但 yrc 的行首是「真正开口的时刻」，比 lrc 的行首晚，实测能差 0.7s 以上
-   * （lrc 5.45 / yrc 5.46、lrc 8.12 / yrc 8.73……）。若按时间戳去配译文，
-   * 一大半会超出容差被丢掉 —— 这正是「有译文的句子空白」的根因。
-   * 所以先按行序把译文搬过来，再对剩下没搬到的行用时间戳兜底。 */
-  transferTranslation(y, lrc);
-  if (trs.length) mergeTranslation(y, trs);
-  return linkLines(y);
-}
-
-/* ------------------------------------------------------------ 歌词翻译
- * 数据来源三级，越靠前越可信：
- *   1. 行内译文：同一个时间戳连着两行（双语 LRC），parseLRC 已挂到 l.tr；
- *   2. 独立翻译时间轴：网易云 tlyric / 本地 `同名.zh.lrc` / 内嵌第二条，
- *      先对齐到 lrc 行（时间戳一一对应），再按行序搬到逐字行上；
- *   3. 没有译文：l.tr 为空，渲染层不生成节点，布局与改动前完全一致。
- * 任何不确定的情况都选择「不显示」，而不是把上一句的译文错位贴到这一句。
- */
-const TR_TOL = 0.4;                                   // 译文与原文的行首允许偏差（秒）
-
-const normText = s => String(s || '').replace(/[\s\p{P}\p{S}]/gu, '');
-const hasLetter = s => /[0-9A-Za-z\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(String(s || ''));
-
-function mergeTranslation(lines, trs) {
-  if (!lines.length || !trs || !trs.length) return lines;
-  let j = 0;
-  for (const l of lines) {
-    // 两个时间轴都单调，指针只往前走
-    while (j + 1 < trs.length && Math.abs(trs[j + 1].t - l.t) <= Math.abs(trs[j].t - l.t)) j++;
-    const c = trs[j];
-    if (!c) break;
-    if (l.tr) continue;                               // 行内译文优先
-    if (Math.abs(c.t - l.t) > TR_TOL) continue;        // 对不上就不挂
-    if (!hasLetter(c.text)) continue;                 // 「//」之类的占位
-    if (normText(c.text) === normText(l.text)) continue;  // 中文歌的「译文」与原文相同
-    l.tr = c.text;
-  }
-  return lines;
-}
-
-/* 把 lrc 行上已挂好的译文，按「同样的行序 + 同样的正文」搬到逐字行上。
- * 只认归一化后正文完全相同的行，且在 6 行窗口内找 —— 对不上就不搬，
- * 后面还有时间戳兜底，宁可不显示也不贴错。 */
-function transferTranslation(lines, lrc) {
-  if (!lines.length || !lrc.length) return lines;
-  let j = 0;
-  for (const l of lines) {
-    const key = normText(l.text);
-    let hit = -1;
-    for (let w = 0; w < 6 && j + w < lrc.length; w++) {
-      if (normText(lrc[j + w].text) === key) { hit = j + w; break; }
-    }
-    if (hit < 0) continue;
-    if (!l.tr && lrc[hit].tr) l.tr = lrc[hit].tr;
-    j = hit + 1;
-  }
-  return lines;
-}
-
 /* 歌词每首歌独立时间偏移（秒）：正数=歌词提前显示，负数=歌词延后 */
 function curLyricOffset() {
   const k = curTrack();
@@ -1238,21 +959,7 @@ function renderLyrics() {
 }
 
 function currentLineIndex(t = pbTime()) {
-  const arr = S.lyrics;
-  const at = t + 0.04;
-  const prev = S.lastLy;
-  if (prev >= 0 && prev < arr.length) {
-    const next = prev + 1;
-    if (arr[prev].t <= at && (next === arr.length || at < arr[next].t)) return prev;
-    if (next < arr.length && arr[next].t <= at
-        && (next + 1 === arr.length || at < arr[next + 1].t)) return next;
-  }
-  let lo = 0, hi = arr.length - 1, idx = -1;
-  while (lo <= hi) {                 // 二分，长歌词也不至于每帧线性扫
-    const mid = (lo + hi) >> 1;
-    if (arr[mid].t <= at) { idx = mid; lo = mid + 1; } else hi = mid - 1;
-  }
-  return idx;
+  return findActiveLyricIndex(S.lyrics, t, S.lastLy);
 }
 
 let lyricPadTop;
@@ -1382,16 +1089,8 @@ function paintGap(at, t, from, to) {
     S.gapNode = gap;
     gap.classList.add('ongap');           // 呼吸动画随空档开场，天然从最暗的相位起
   }
-  const fillEnd = to - GAP_LEAD;
-  const p = clamp((t - from) / Math.max(0.2, fillEnd - from), 0, 1);
-  let op = clamp((t - from) / GAP_IN, 0, 1);          // 出现时淡入，别硬闪
-  if (t > fillEnd) {
-    const k = clamp((t - fillEnd) / GAP_FADE, 0, 1);
-    op *= 1 - k * k * (3 - 2 * k);                    // smoothstep：收尾不硬切
-  }
-  const pp = Math.round(p * 1000) / 10;
+  const { percent: pp, opacity: oo } = computeGapProgress(t, from, to);
   if (pp !== S.gapP) { S.gapP = pp; gap.style.setProperty('--p', pp + '%'); }
-  const oo = Math.round(op * 100) / 100;
   if (oo !== S.gapOp) { S.gapOp = oo; gap.style.opacity = String(oo); }
 }
 
@@ -1430,18 +1129,11 @@ function updateLyric(t) {
   }
 
   /* 先看是不是落在两句之间的大空档里：整段交给「…」，正文不再动 */
-  const host = i >= 0 ? (S.lyrics[i].prevTimed ?? -1) : -1;
-  if (host >= 0) {
-    const line = S.lyrics[host];
-    const chars = line.chars;
-    const from = chars[chars.length - 1].t1;         // 上一句最后一个字唱完的时刻
-    const to = line.nextT;                            // 下一句开口的时刻
-    // 最后一句后面没有下一句了（nextT 是 Infinity），填满就停，不要挂「…」
-    if (Number.isFinite(to) && to - from > GAP_MIN && lt >= from && lt < to) {
-      paintChars(host, chars.length, 0);              // 这句先填满，别停在半个字上
-      paintGap(host, lt, from, to);
-      return;
-    }
+  const gap = findLyricGap(S.lyrics, i, lt);
+  if (gap) {
+    paintChars(gap.index, gap.charCount, 0);
+    paintGap(gap.index, lt, gap.from, gap.to);
+    return;
   }
   hideGap();
 
@@ -1452,25 +1144,7 @@ function updateLyric(t) {
   // 空行（只有 [mm:ss] 没有字）不参与填充：「…」只服务真正的空档
   if (!chars || !chars.length) return;
 
-  let chIdx = -2;                        // -2 一个字还没唱；n 表示已唱完 n 个字
-  let frac = 0;
-  if (lt >= chars[0].t0) {
-    let k = 0;
-    for (let j = 0; j < chars.length; j++) {            // 字是顺序的，扫一遍就够（一句最多几十字）
-      if (lt >= chars[j].t0) k = j; else break;
-    }
-    const span = chars[k].t1 - chars[k].t0;
-    frac = span > 0 ? clamp((lt - chars[k].t0) / span, 0, 1) : 1;
-    /* 当前字已播完（常见于空格 0ms 切片或空格后的句内停顿）时，推进到下一字的同时
-     * 必须把 frac 归零，否则下一字会被误刷成 --p: 100%，到其 t0 时再跳回 0% 引发闪烁。 */
-    if (frac >= 1) {
-      chIdx = k + 1;
-      frac = 0;
-    } else {
-      chIdx = k;
-    }
-    if (chIdx >= chars.length) { chIdx = chars.length; frac = 0; }    // 整句唱完，保持填满
-  }
+  const { chIdx, frac } = findActiveLyricChar(chars, lt);
   paintChars(at, chIdx, frac);
 }
 
@@ -5197,13 +4871,6 @@ function playGuarded(ms = PLAY_TIMEOUT) {
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
-function isTrialPlayback(track, info) {
-  if (!info?.ok) return false;
-  const seconds = Number(info.durationMs) / 1000;
-  const duration = Number(track?.duration);
-  return info.freeTrial === true || (seconds > 0 && duration >= 60 && seconds <= 45 && seconds < duration * 0.55);
-}
-
 async function resolvePlaybackInfo(track) {
   try {
     if (isNet(track)) return await window.api.neUrl(netIdOf(track), curQuality());
@@ -5714,8 +5381,8 @@ function prefetchNext(force = false) {
 
   // 仅在顺序播放下静默窥视下一首，不改动随机池/历史栈
   if (!S.settings || S.settings.playMode !== 'seq') return false;
-  const ni = S.i >= 0 ? S.i + 1 : -1;
-  if (ni < 0 || ni >= S.q.length) return false;
+  const ni = S.i < 0 ? -1 : computeNextIndex(S.q.length, S.i, 'seq');
+  if (ni < 0) return false;
   const nextTrack = qTrack(ni);
   if (!nextTrack || !nextTrack.path || nextTrack.path === cur.path) return false;
 
@@ -5761,10 +5428,9 @@ async function maybeQueueGaplessNext(force = false) {
   const remain = dur > 0 ? dur - pbTime() : Infinity;
   if (!force && !(dur > 0 && (dur < 18 || remain <= 15))) return false;
 
-  let ni = -1;
-  if (S.settings.playMode === 'one') ni = S.i;
-  else if (S.settings.playMode === 'seq') ni = (S.i >= 0 && S.i + 1 < S.q.length) ? S.i + 1 : -1;
-  else return false; // shuffle 保持交由 ended 抽签，不提前改变洗牌池
+  const mode = S.settings.playMode;
+  if (S.i < 0 || (mode !== 'one' && mode !== 'seq')) return false;
+  const ni = computeNextIndex(S.q.length, S.i, mode, { automatic: true });
 
   const nxt = qTrack(ni);
   if (!nxt || !nxt.path || !isExclEligible(nxt)) return false;
@@ -6063,7 +5729,6 @@ function togglePlay() {
  * 所有「下一首 / 上一首 / 播完自动续」都从这里取下标，避免三处各写一套导致行为打架。
  * 返回 -1 = 没有下一首（顺序模式到末尾、随机池空、历史栈空）。
  */
-const MODES = ['seq', 'one', 'shuffle'];
 const MODE_META = {
   seq: { name: '顺序播放', icon: 'icSeq' },
   one: { name: '单曲循环', icon: 'icOne' },
@@ -6074,11 +5739,8 @@ function stepIndex(dir = 1, from = S.i) {
   const n = S.q.length;
   if (!n) return -1;
   const mode = S.settings.playMode;
-  if (mode === 'shuffle') return dir < 0 ? shufBack() : shufNext();
-  if (from < 0) return dir > 0 ? 0 : n - 1;   // 还没开始播：向下取第一首，向上取最后一首
-  const ni = from + dir;
-  if (ni < 0 || ni >= n) return -1;           // 顺序模式不回绕：到末尾就停，由用户决定
-  return ni;
+  const shuffleIndex = mode === 'shuffle' ? (dir < 0 ? shufBack() : shufNext()) : -1;
+  return computeStepIndex(n, from, dir, mode, { shuffleIndex });
 }
 
 /* 队列行指向一首曲库里没有的歌时（本地文件删了 / 挪走了）：
@@ -6195,17 +5857,6 @@ function persistPos(force) {
   // 暂停 / 播完 / 显式 force 时同步落进 settings.json，兼顾性能与既有契约。
   if (window.api && window.api.setPlayPos) window.api.setPlayPos(pos);
   if (force) saveSettings();
-}
-
-/* 旧配置只有 shuffle + repeat 两个开关，换成单一 playMode。
- * 优先级：显式 playMode > 开着随机 > 单曲循环 > 顺序。
- * repeat:'all'（列表循环）落到 seq —— 新模型里顺序播到末尾就停，这是有意的行为变化。 */
-function migratePlayMode(saved) {
-  const has = key => Object.prototype.hasOwnProperty.call(saved, key);
-  if (saved.playMode && MODES.includes(saved.playMode)) return saved.playMode;
-  if (has('shuffle') && saved.shuffle === true) return 'shuffle';
-  if (has('repeat') && saved.repeat === 'one') return 'one';
-  return 'seq';
 }
 
 /* 启动时把播放头摆到上次的位置，但不出声：自动播放会跟用户的预期打架，

@@ -5,7 +5,7 @@
  * ③切歌：300 首时 next 必须 +1；连点 10 次必须恰好 +10；ended 只推进一首；失效行不空转
  *
  * 跑法（在 player 目录）：
- *   $env:TMP=$env:TEMP='D:\nckiksmusic\.tmp'
+ *   $env:TMP = $env:TEMP = (New-Item -ItemType Directory -Force ..\.tmp).FullName
  *   .\node_modules\electron\dist\electron.exe --no-sandbox demo\probe-defects.js
  */
 const { app, nativeImage } = require('electron');
@@ -295,7 +295,7 @@ function ok(cond, name, extra) {
   log(`通过 ${pass} 项，失败 ${fail} 项`);
   setTimeout(() => app.quit(), 200);
 })().catch(e => {
-  log('PROBE CRASH ' + ((e && e.stack) || e)); try { fs.writeFileSync(path.join('D:\\nckiksmusic\\.tmp', 'probe-defects-crash.log'), String((e && e.stack) || e) + '\n' + fs.readFileSync(path.join(UD, 'probe.log'), 'utf8')); } catch {}
+  log('PROBE CRASH ' + ((e && e.stack) || e)); try { fs.writeFileSync(path.join(os.tmpdir(), 'probe-defects-crash.log'), String((e && e.stack) || e) + '\n' + fs.readFileSync(path.join(UD, 'probe.log'), 'utf8')); } catch {}
   setTimeout(() => app.quit(), 200);
 });
 

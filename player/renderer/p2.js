@@ -215,25 +215,7 @@
     if (!line) return { text: title, tr: artist, nextText: '', progress: 0 };
     const tr = (S.settings && S.settings.lyricTrans === false) ? '' : String(line.tr || '').trim();
     const nextText = String(S.lyrics[idx + 1]?.text || '').trim();
-    const chars = line.chars;
-    let pct = 0;
-    if (chars && chars.length) {
-      const firstT = chars[0].t0;
-      const lastT = chars[chars.length - 1].t1;
-      if (lt >= lastT) pct = 100;
-      else if (lt > firstT) {
-        let done = 0;
-        for (let j = 0; j < chars.length; j++) {
-          if (lt >= chars[j].t1) done = j + 1;
-          else if (lt >= chars[j].t0) {
-            const sp = chars[j].t1 - chars[j].t0;
-            done = j + (sp > 0 ? clamp((lt - chars[j].t0) / sp, 0, 1) : 1);
-            break;
-          } else break;
-        }
-        pct = clamp((done / chars.length) * 100, 0, 100);
-      }
-    }
+    const pct = window.NckikCore.lyrics.computeLineProgress(line.chars, lt);
     return { text: line.text || title, tr, nextText, progress: pct };
   }
 

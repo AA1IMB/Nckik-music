@@ -59,6 +59,7 @@
       "exclusive-proxy.js",
       "accounts/dist/**/*",
       "renderer/**/*",
+      "core/**/*",
       "build/icon.png",
       "assets/**/*",
       "!accounts/dist/renderer/**",
