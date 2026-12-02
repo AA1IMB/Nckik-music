@@ -12,6 +12,10 @@
     mini: false,
     dlyrOpen: false,
     dlyrLocked: false,
+    minimized: false,
+    hiddenWin: false,
+    winBg: document.hidden,
+    bgDlyrTimer: 0,
     sleepMode: 'off',       // 'off' | 'track' | 'minutes'
     sleepEndAt: 0,
     sleepTimer: 0,
@@ -132,6 +136,38 @@
     if (swLock) swLock.classList.toggle('on', P2.dlyrLocked);
   }
 
+  function getDlyrStyle() {
+    return M7Settings.normalizeDlyrStyle(S.settings?.dlyrStyle);
+  }
+
+  function syncDlyrStyleControls(style) {
+    el('#rngDlyrSize').value = style.fontSize;
+    el('#valDlyrSize').value = `${style.fontSize} px`;
+    const opacity = Math.round(style.opacity * 100);
+    el('#rngDlyrOp').value = opacity;
+    el('#valDlyrOp').value = `${opacity}%`;
+    const dual = el('#swDlyrDual');
+    dual.classList.toggle('on', style.dualLine);
+    dual.setAttribute('aria-checked', String(style.dualLine));
+    for (const button of document.querySelectorAll('#segDlyrColor [data-mode]')) {
+      const active = button.dataset.mode === style.colorMode;
+      button.classList.toggle('on', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+    const color = el('#inpDlyrColor');
+    color.value = style.customColor;
+    color.disabled = style.colorMode !== 'custom';
+  }
+
+  function applyDlyrStyle(patch) {
+    const style = M7Settings.normalizeDlyrStyle({ ...getDlyrStyle(), ...patch });
+    S.settings.dlyrStyle = style;
+    syncDlyrStyleControls(style);
+    saveSettings();
+    pushDlyr(pbTime(), true);
+    return style;
+  }
+
   async function toggleDlyr(want) {
     if (!window.api || !window.api.dlyrOpen) return null;
     const opts = {
@@ -145,7 +181,7 @@
       P2.dlyrOpen = !!r.open;
       P2.dlyrLocked = !!r.locked;
       syncDlyrControls();
-      if (P2.dlyrOpen) pushDlyr(typeof pbTime === 'function' ? pbTime() : (audio.currentTime || 0), true);
+      syncDlyr();
     }
     return r;
   }
@@ -157,27 +193,31 @@
       S.settings.dlyrLocked = locked;
       saveSettings();
     }
+    syncDlyrControls();
     if (window.api && window.api.dlyrLock) {
       try { await window.api.dlyrLock(locked); } catch {}
     }
-    syncDlyrControls();
   }
+
+  const toggleDlyrLock = () => setDlyrLock(!P2.dlyrLocked);
 
   function calcLineSnapshot(t) {
     const k = curTrack();
     const title = k ? (k.title || '未知曲目') : 'Nckik′s music';
     const artist = k ? (k.artist || '') : '';
     if (!S.lyrics.length) {
-      return { text: title, tr: artist, progress: 0 };
+      return { text: title, tr: artist, nextText: '', progress: 0 };
     }
-    const idx = S.lastLy >= 0 ? S.lastLy : 0;
+    const curT = t != null ? Number(t) : (typeof pbTime === 'function' ? pbTime() : (audio.currentTime || 0));
+    const lt = curT + curLyricOffset();
+    const idx = Math.max(0, typeof currentLineIndex === 'function' ? currentLineIndex(lt) : S.lastLy);
     const line = S.lyrics[idx];
-    if (!line) return { text: title, tr: artist, progress: 0 };
+    if (!line) return { text: title, tr: artist, nextText: '', progress: 0 };
     const tr = (S.settings && S.settings.lyricTrans === false) ? '' : String(line.tr || '').trim();
+    const nextText = String(S.lyrics[idx + 1]?.text || '').trim();
     const chars = line.chars;
     let pct = 0;
     if (chars && chars.length) {
-      const lt = (t != null ? Number(t) : (typeof pbTime === 'function' ? pbTime() : (audio.currentTime || 0))) + curLyricOffset();
       const firstT = chars[0].t0;
       const lastT = chars[chars.length - 1].t1;
       if (lt >= lastT) pct = 100;
@@ -194,7 +234,7 @@
         pct = clamp((done / chars.length) * 100, 0, 100);
       }
     }
-    return { text: line.text || title, tr, progress: pct };
+    return { text: line.text || title, tr, nextText, progress: pct };
   }
 
   function pushDlyr(t, force = false) {
@@ -203,21 +243,52 @@
     if (!force && (now - P2.lastDlyrAt) < 70) return;
     const snap = calcLineSnapshot(t);
     const k = curTrack();
-    const accent = document.body.style.getPropertyValue('--acInk').trim() || S.accent || '#8ab4ff';
-    const key = `${snap.text}|${snap.tr}|${Math.round(snap.progress)}|${S.playing ? 1 : 0}|${accent}`;
+    const accent = S.accentInk || S.accent || '#8ab4ff';
+    const style = getDlyrStyle();
+    const key = JSON.stringify([snap.text, snap.tr, snap.nextText, Math.round(snap.progress), S.playing, accent, style]);
     if (!force && key === P2.lastDlyrKey) return;
     P2.lastDlyrAt = now;
     P2.lastDlyrKey = key;
     window.api.dlyrPush({
       text: snap.text,
       tr: snap.tr,
+      nextText: snap.nextText,
       progress: snap.progress,
       title: k ? (k.title || '') : '',
       artist: k ? (k.artist || '') : '',
       playing: !!S.playing,
       accent,
+      style,
       locked: P2.dlyrLocked
     });
+  }
+
+  function syncBgDlyrLoop() {
+    if (!P2.dlyrOpen || !P2.winBg || pbPaused()) {
+      if (P2.bgDlyrTimer) clearInterval(P2.bgDlyrTimer);
+      P2.bgDlyrTimer = 0;
+      return;
+    }
+    if (P2.bgDlyrTimer) return;
+    P2.bgDlyrTimer = setInterval(() => {
+      const t = typeof clockNow === 'function' ? clockNow(performance.now()) : pbTime();
+      pushDlyr(t, false);
+      syncTaskbarProgress(t, false);
+    }, 75);
+  }
+
+  function syncDlyr(t) {
+    syncBgDlyrLoop();
+    pushDlyr(t, true);
+  }
+
+  function syncWinVisibility() {
+    const wasBg = P2.winBg;
+    P2.winBg = document.hidden || P2.minimized || P2.hiddenWin;
+    syncBgDlyrLoop();
+    const changed = wasBg !== P2.winBg;
+    if (changed) pushDlyr(undefined, true);
+    return changed;
   }
 
   /* ---------------- 睡眠定时 ---------------- */
@@ -264,7 +335,7 @@
       renderFrameOnce();
       if (window.api && window.api.exclPause) window.api.exclPause().catch(() => {});
     } else if (!audio.paused) {
-      const targetVol = clamp(Number(S.settings.volume), 0, 1);
+      const targetVol = sharedPlaybackVolume();
       if (audio.muted || document.hidden || targetVol <= 0.001) {
         audio.pause();
       } else {
@@ -272,7 +343,7 @@
         syncPlayIcon();
         fadeAudioTo(0, 500, () => {
           audio.pause();
-          audio.volume = targetVol;
+          audio.volume = sharedPlaybackVolume();
         });
       }
     }
@@ -343,7 +414,11 @@
   }
 
   function onWinState(s) {
-    if (s && typeof s.mini === 'boolean') applyMiniState(s.mini);
+    if (!s) return false;
+    if (typeof s.mini === 'boolean') applyMiniState(s.mini);
+    if (typeof s.minimized === 'boolean') P2.minimized = s.minimized;
+    if (typeof s.hidden === 'boolean') P2.hiddenWin = s.hidden;
+    return syncWinVisibility();
   }
 
   function bindUI() {
@@ -364,7 +439,20 @@
     const swDlyr = el('#swDlyr');
     if (swDlyr) swDlyr.onclick = () => toggleDlyr(!P2.dlyrOpen);
     const swDlyrLock = el('#swDlyrLock');
-    if (swDlyrLock) swDlyrLock.onclick = () => setDlyrLock(!P2.dlyrLocked);
+    if (swDlyrLock) swDlyrLock.onclick = toggleDlyrLock;
+    el('#rngDlyrSize').oninput = e => applyDlyrStyle({ fontSize: e.target.valueAsNumber });
+    el('#rngDlyrOp').oninput = e => applyDlyrStyle({ opacity: e.target.valueAsNumber / 100 });
+    el('#swDlyrDual').onclick = () => applyDlyrStyle({ dualLine: !getDlyrStyle().dualLine });
+    for (const button of document.querySelectorAll('#segDlyrColor [data-mode]')) {
+      button.onclick = () => applyDlyrStyle({ colorMode: button.dataset.mode });
+    }
+    el('#inpDlyrColor').oninput = e => applyDlyrStyle({ customColor: e.target.value });
+    window.api?.onPlayerCmd?.(cmd => {
+      if (cmd === 'dlyr:font-up' || cmd === 'dlyr:font-down') {
+        const step = cmd === 'dlyr:font-up' ? 2 : -2;
+        applyDlyrStyle({ fontSize: getDlyrStyle().fontSize + step });
+      }
+    });
 
     const sleepChips = el('#sleepChips');
     if (sleepChips) {
@@ -410,13 +498,19 @@
       window.api.onDlyrState(st => {
         if (!st || typeof st !== 'object') return;
         P2.dlyrOpen = !!st.open;
-        if (typeof st.locked === 'boolean') P2.dlyrLocked = st.locked;
+        if (typeof st.locked === 'boolean') {
+          P2.dlyrLocked = st.locked;
+          if (S.settings.dlyrLocked !== st.locked) {
+            S.settings.dlyrLocked = st.locked;
+            saveSettings();
+          }
+        }
         if (st.bounds && S.settings) {
           S.settings.dlyrBounds = st.bounds;
           saveSettings();
         }
         syncDlyrControls();
-        if (P2.dlyrOpen) pushDlyr(typeof pbTime === 'function' ? pbTime() : (audio.currentTime || 0), true);
+        syncDlyr();
       });
     }
   }
@@ -430,12 +524,14 @@
     if (typeof S.settings.lowMotion !== 'boolean') S.settings.lowMotion = false;
     if (typeof S.settings.dlyrLocked !== 'boolean') S.settings.dlyrLocked = false;
     P2.dlyrLocked = S.settings.dlyrLocked;
+    S.settings.dlyrStyle = getDlyrStyle();
 
     applyLowMotion();
     syncCloseActionUI();
     const swTb = el('#swTaskbarProg');
     if (swTb) swTb.classList.toggle('on', S.settings.taskbarProgress !== false);
     syncDlyrControls();
+    syncDlyrStyleControls(S.settings.dlyrStyle);
     syncSleepUI();
     bindUI();
 
@@ -448,6 +544,7 @@
           P2.dlyrOpen = !!st.open;
           P2.dlyrLocked = typeof st.locked === 'boolean' ? st.locked : P2.dlyrLocked;
           syncDlyrControls();
+          syncDlyr();
         }
       }).catch(() => {});
     }
@@ -465,19 +562,26 @@
     onFrame,
     onTrackEnded,
     onWinState,
+    syncWinVisibility,
+    syncBgLoop: syncBgDlyrLoop,
+    syncDlyr,
     syncMeta: () => {
       if (P2.mini) syncMiniUI();
-      if (P2.dlyrOpen) pushDlyr(typeof pbTime === 'function' ? pbTime() : (audio.currentTime || 0), true);
+      syncDlyr();
     },
     syncPlay: () => {
       if (P2.mini) syncMiniUI();
-      if (P2.dlyrOpen) pushDlyr(typeof pbTime === 'function' ? pbTime() : (audio.currentTime || 0), true);
-      syncTaskbarProgress(audio.currentTime || 0, true);
+      const t = pbTime();
+      syncDlyr(t);
+      syncTaskbarProgress(t, true);
     },
     setMini,
     toggleMini,
     toggleDlyr,
     setDlyrLock,
+    toggleDlyrLock,
+    applyDlyrStyle,
+    getDlyrState: () => ({ open: P2.dlyrOpen, locked: P2.dlyrLocked, style: getDlyrStyle() }),
     setSleep,
     clearSleepTimer,
     applyLowMotion,

@@ -115,14 +115,14 @@
             <path d="M4 6h3.2l9.6 12H20M4 18h3.2M17 3.6L20 6l-3 2.4M17 15.6L20 18l-3 2.4"/><path d="M13.6 9.2L17 6"/>
           </svg>
         </button>
-        <button class="cb" id="btnPrev" title="上一首 (Ctrl+Alt+←)">
+        <button class="cb" id="btnPrev" title="上一首">
           <svg viewBox="0 0 24 24" fill="currentColor"><rect x="5.6" y="5" width="2.4" height="14" rx="1.2"/><path d="M19 5.4v13.2L9.4 12z"/></svg>
         </button>
-        <button class="cb big" id="btnPlay" title="播放 / 暂停 (空格 / Ctrl+Alt+P)">
+        <button class="cb big" id="btnPlay" title="播放 / 暂停 (空格)">
           <svg id="icPlay" viewBox="0 0 24 24" fill="currentColor"><path d="M8.4 5.2l10.4 6.8-10.4 6.8z"/></svg>
           <svg id="icPause" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6.6" y="4.8" width="4" height="14.4" rx="1.7"/><rect x="13.4" y="4.8" width="4" height="14.4" rx="1.7"/></svg>
         </button>
-        <button class="cb" id="btnNext" title="下一首 (Ctrl+Alt+→)">
+        <button class="cb" id="btnNext" title="下一首">
           <svg viewBox="0 0 24 24" fill="currentColor"><rect x="16" y="5" width="2.4" height="14" rx="1.2"/><path d="M5 5.4v13.2L14.6 12z"/></svg>
         </button>
       </div>
@@ -242,11 +242,12 @@
     <button class="x" data-close>✕</button>
   </div>
   <div class="dr-body" id="setBody">
+    <div id="popSet">
     <nav class="set-nav" id="setNav" aria-label="设置分组导航">
       <button type="button" class="on" data-sec="secTheme">外观</button>
       <button type="button" data-sec="secAcc">账号</button>
       <button type="button" data-sec="secPlay">播放</button>
-      <button type="button" data-sec="secCache">缓存</button>
+      <button type="button" data-sec="secCache">存储</button>
       <button type="button" data-sec="secAbout">更新</button>
     </nav>
     <div class="lbl" id="secTheme">外观</div>
@@ -262,12 +263,16 @@
 
     <div class="lbl">快捷键</div>
     <div class="group">
-      <div class="line"><div class="k">全局快捷键<small>系统级注册，其他窗口聚焦时也生效</small></div>
+      <div class="line"><div class="k">全局快捷键<small>其他窗口聚焦时也生效。录制时可按 Backspace 或 Delete 清空</small></div>
         <div class="sw on" id="swKeys"><i></i></div></div>
-      <div class="line"><div class="k">播放 / 暂停</div><div class="keychip">Ctrl Alt P</div></div>
-      <div class="line"><div class="k">上一首 / 下一首</div><div class="keychip">Ctrl Alt ← →</div></div>
-      <div class="line"><div class="k">音量 ±2%</div><div class="keychip">Ctrl Alt ↑ ↓</div></div>
-      <div class="line"><div class="k">窗口内<small>空格播放 · ← → 快进退 5s · L 歌词 · 双击标题栏最大化</small></div><div class="keychip" id="keyState">已注册</div></div>
+      <div class="line"><span class="k" id="keyToggle">播放 / 暂停</span><button type="button" class="keychip" data-key-id="toggle" aria-labelledby="keyToggle"></button></div>
+      <div class="line"><span class="k" id="keyPrev">上一首</span><button type="button" class="keychip" data-key-id="prev" aria-labelledby="keyPrev"></button></div>
+      <div class="line"><span class="k" id="keyNext">下一首</span><button type="button" class="keychip" data-key-id="next" aria-labelledby="keyNext"></button></div>
+      <div class="line"><span class="k" id="keyVolUp">增大音量 +2%</span><button type="button" class="keychip" data-key-id="volUp" aria-labelledby="keyVolUp"></button></div>
+      <div class="line"><span class="k" id="keyVolDown">减小音量 -2%</span><button type="button" class="keychip" data-key-id="volDown" aria-labelledby="keyVolDown"></button></div>
+      <div class="line"><span class="k" id="keyDlyrLock">桌面歌词穿透锁开关</span><button type="button" class="keychip" data-key-id="dlyrLock" aria-labelledby="keyDlyrLock"></button></div>
+      <div class="line"><div class="keychip" id="keyState" role="status">正在注册</div><button type="button" class="ghost mini" id="btnKeysReset">恢复默认</button></div>
+      <div class="line"><div class="k">窗口内<small>空格播放 · ← → 快进退 5s · L 歌词 · 双击标题栏最大化</small></div></div>
     </div>
 
     <div class="lbl" id="secAcc">网易云</div>
@@ -332,6 +337,27 @@
 
     <div class="lbl" id="secPlay">播放</div>
     <div class="group">
+      <label class="line">
+        <span class="k">ReplayGain 响度均衡</span>
+        <select class="vin rg-mode" id="setRgMode">
+          <option value="off">关闭</option>
+          <option value="track">单曲</option>
+          <option value="album">专辑</option>
+        </select>
+      </label>
+      <div class="line">
+        <label class="k" for="setRgPreamp">预增益</label>
+        <div class="rg-preamp">
+          <input type="range" id="setRgPreamp" min="-6" max="6" step="0.5" value="0">
+          <output class="v" id="setRgPreampVal" for="setRgPreamp">0 dB</output>
+        </div>
+      </div>
+      <label class="line">
+        <span class="k">独占 100% 音量保持 Bit-Perfect 直通<small>跳过 ReplayGain</small></span>
+        <input class="setting-checkbox" type="checkbox" id="setRgBypass" checked>
+      </label>
+    </div>
+    <div class="group">
       <div class="line"><div class="k">歌词翻译<small>有译文的外文歌词在原句下方显示中文；没有译文时保持原样</small></div>
         <div class="sw on" id="swTr"><i></i></div></div>
       <div class="line"><div class="k">歌词时间轴<small>LRC 逐行时间戳；点击任意歌词可跳转，悬停歌词区可 ±0.5s 微调</small></div><div class="v">LRC</div></div>
@@ -340,6 +366,33 @@
         <div class="sw" id="swDlyr"><i></i></div></div>
       <div class="line"><div class="k">锁定桌面歌词穿透<small>开启后鼠标穿透桌面歌词，不遮挡下方窗口操作</small></div>
         <div class="sw" id="swDlyrLock"><i></i></div></div>
+      <div class="line">
+        <label class="k" for="rngDlyrSize">桌面歌词字号</label>
+        <div class="dlyr-range">
+          <input type="range" id="rngDlyrSize" min="16" max="42" step="1" value="24">
+          <output class="v" id="valDlyrSize" for="rngDlyrSize">24 px</output>
+        </div>
+      </div>
+      <div class="line">
+        <label class="k" for="rngDlyrOp">桌面歌词不透明度</label>
+        <div class="dlyr-range">
+          <input type="range" id="rngDlyrOp" min="45" max="100" step="1" value="96">
+          <output class="v" id="valDlyrOp" for="rngDlyrOp">96%</output>
+        </div>
+      </div>
+      <div class="line"><span class="k" id="lblDlyrDual">双行预览<small>在当前句下方显示下一句</small></span>
+        <button type="button" class="sw" id="swDlyrDual" role="switch" aria-checked="false" aria-labelledby="lblDlyrDual"><i></i></button></div>
+      <div class="line col">
+        <div class="dlyr-color-row">
+          <span class="k" id="lblDlyrColor">桌面歌词配色</span>
+          <input type="color" id="inpDlyrColor" aria-label="桌面歌词自定义颜色" value="#8ab4ff" disabled>
+        </div>
+        <div class="seg" id="segDlyrColor" role="group" aria-labelledby="lblDlyrColor">
+          <button type="button" data-mode="accent" aria-pressed="true" class="on">跟随封面</button>
+          <button type="button" data-mode="white" aria-pressed="false">纯白</button>
+          <button type="button" data-mode="custom" aria-pressed="false">自定义</button>
+        </div>
+      </div>
       <div class="line"><div class="k">任务栏播放进度<small>在 Windows 任务栏图标上实时显示当前播放进度与暂停态</small></div>
         <div class="sw on" id="swTaskbarProg"><i></i></div></div>
       <div class="line"><div class="k">点击关闭按钮<small>最小化仍保留在任务栏以使用缩略图三键；关闭可选退到托盘</small></div>
@@ -373,6 +426,23 @@
       </div>
     </div>
 
+    <div class="lbl" id="secWatchDirs">本地曲库监控目录</div>
+    <div class="group">
+      <label class="line">
+        <span class="k">启动后自动增量同步监控目录</span>
+        <input class="setting-checkbox" type="checkbox" id="setAutoSyncDirs" checked>
+      </label>
+      <div class="line col">
+        <ul class="watch-dirs" id="watchDirs" aria-labelledby="secWatchDirs"></ul>
+        <div class="authrow watch-actions">
+          <button type="button" class="ghost" id="btnWatchAdd">添加监控目录</button>
+          <button type="button" class="ghost" id="btnWatchSync">立即同步</button>
+          <button type="button" class="ghost" id="btnWatchPrune">清理失效曲目</button>
+        </div>
+        <div class="v dim" id="watchStatus" role="status">尚未同步</div>
+      </div>
+    </div>
+
     <div class="lbl" id="secAbout">关于</div>
     <div class="group">
       <div class="line"><div class="k">名称</div><div class="v">Nckik′s music</div></div>
@@ -395,6 +465,7 @@
           <button class="ghost mini" id="btnUpdPage">发布页</button>
         </div>
       </div>
+    </div>
     </div>
   </div>
 </aside>
@@ -451,6 +522,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="accpanel.js"></script>
+<script src="settings-m7.js"></script>
 <script src="app.js"></script>
 <script src="p2.js"></script>
 </body>

@@ -847,13 +847,13 @@ static void convertToHardwareFormat(const uint8_t* src, uint32_t srcStride, uint
 
 static void convertSamples(const uint8_t* src, const SourceFormat& sf,
                            uint8_t* dst, const HwFormat& hf,
-                           uint32_t frames, double& curGain, double targetGain, double rampStep) {
+                           uint32_t frames, double& curGain, double targetGain, double rampStep, bool bypass) {
   const size_t ch = sf.channels;
   const uint32_t srcStride = sf.bitsPerSample / 8;
   const uint32_t dstStride = hf.containerBits / 8;
 
   // 快速无失真整数直通：当前与目标增益均满格且整数格式匹配时直接比特搬运，不触碰采样值
-  if (curGain >= 0.9999 && targetGain >= 0.9999 && !sf.isFloat && !hf.isFloat) {
+  if (bypass && std::fabs(curGain - 1.0) < 1e-4 && !sf.isFloat && !hf.isFloat) {
     curGain = 1.0;
     const size_t total = (size_t)frames * ch;
     if (sf.bitsPerSample == 16 && hf.containerBits == 16) {
@@ -965,6 +965,7 @@ class AudioEngine {
 
   std::mutex nextMtx_;
   std::unique_ptr<QueuedTrack> nextTrack_;
+  double nextRgGain_{1.0};
 
   ComPtr<IMMDevice> device_;
   ComPtr<IAudioClient> client_;
@@ -980,6 +981,7 @@ class AudioEngine {
   bool hwVolSupported_ = false;
   std::atomic<double> volume_{0.78};
   std::atomic<bool> muted_{false};
+  std::atomic<double> rgGain_{1.0};
   double curGain_ = 1.0;
   double posAnchorSec_ = 0.0;
   std::atomic<uint64_t> decodedFramesWritten_{0};
@@ -1050,9 +1052,18 @@ class AudioEngine {
     deviceLostFlag_ = false;
   }
 
+  static bool bypassVolume(bool muted, double volume, double rgGain) {
+    return !muted && volume >= 0.999 && std::fabs(rgGain - 1.0) < 1e-4;
+  }
+
+  static double readRgGain(const JVal& req, const char* key, double fallback = 1.0) {
+    const double gain = req.getNum(key, fallback);
+    return std::isfinite(gain) ? std::clamp(gain, 0.05, 4.0) : fallback;
+  }
+
   bool isBitPerfectFor(const SourceFormat& sf) const {
     return !sf.isLossy && hwFmt_.sampleRate == sf.sampleRate && hwFmt_.validBits >= sf.bitsPerSample
-        && !muted_.load() && volume_.load() >= 0.999;
+        && bypassVolume(muted_.load(), volume_.load(), rgGain_.load());
   }
 
   bool isBitPerfectNow() const {
@@ -1146,7 +1157,7 @@ class AudioEngine {
   }
 
   const char* currentVolumeMode() const {
-    return (!muted_.load() && volume_.load() >= 0.999) ? "bypass" : "software";
+    return bypassVolume(muted_.load(), volume_.load(), rgGain_.load()) ? "bypass" : "software";
   }
 
   bool initWasapiSession(const std::string& reqDeviceId, const SourceFormat& sf,
@@ -1333,9 +1344,16 @@ class AudioEngine {
       return;
     }
 
-    bool m = muted_.load();
-    double v = volume_.load();
-    double targetGain = m ? 0.0 : std::clamp(v, 0.0, 1.0);
+    bool bypass = false;
+    double targetGain = 1.0;
+    auto updateGain = [&]() {
+      const bool muted = muted_.load();
+      const double volume = volume_.load();
+      const double rg = rgGain_.load();
+      bypass = bypassVolume(muted, volume, rg);
+      targetGain = muted ? 0.0 : (bypass ? 1.0 : volume * rg);
+    };
+    updateGain();
     double rampStep = 1.0 / std::max(1.0, (double)hwFmt_.sampleRate * 0.015);
 
     uint32_t writtenTotal = 0;
@@ -1349,7 +1367,7 @@ class AudioEngine {
       if (gotFrames > 0) {
         convertSamples(renderPcmBuf_.data(), decoder_->format(),
                        dst + (size_t)writtenTotal * frameBytes,
-                       hwFmt_, gotFrames, curGain_, targetGain, rampStep);
+                       hwFmt_, gotFrames, curGain_, targetGain, rampStep, bypass);
         writtenTotal += gotFrames;
         decodedFramesWritten_.fetch_add(gotFrames, std::memory_order_relaxed);
       }
@@ -1362,12 +1380,15 @@ class AudioEngine {
             const auto& nf = nextTrack_->decoder->format();
             if (nf.sampleRate == hwFmt_.sampleRate && nf.channels == hwFmt_.channels) {
               nxt = std::move(nextTrack_);
+              rgGain_.store(nextRgGain_);
             } else {
               nextTrack_.reset();
             }
           }
         }
         if (nxt) {
+          // 同一缓冲区余下的帧立即采用下一曲目标增益，保留上一曲的实际增益供平滑过渡。
+          updateGain();
           decoder_ = std::move(nxt->decoder);
           curWarmPcm_ = std::move(nxt->warmPcm);
           curWarmFrames_ = nxt->warmFrames;
@@ -1397,6 +1418,7 @@ class AudioEngine {
               << "\"hwChannels\":" << hwFmt_.channels << ","
               << "\"driverMode\":\"" << (eventDriven_ ? "event" : "timer") << "\","
               << "\"volumeMode\":\"" << currentVolumeMode() << "\","
+              << "\"rgGain\":" << rgGain_.load() << ","
               << "\"hwVolumeAvailable\":" << (hwVolSupported_ ? "true" : "false") << ","
               << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
               << "\"deviceId\":\"" << jsonEscape(activeDeviceId_) << "\"}";
@@ -1680,7 +1702,9 @@ public:
     std::string devId = req.getStr("deviceId");
     volume_ = std::clamp(req.getNum("volume", 0.78), 0.0, 1.0);
     muted_ = req.getBool("muted", false);
-    curGain_ = muted_.load() ? 0.0 : volume_.load();
+    rgGain_ = readRgGain(req, "rgGain");
+    curGain_ = muted_.load() ? 0.0
+        : (bypassVolume(false, volume_.load(), rgGain_.load()) ? 1.0 : volume_.load() * rgGain_.load());
     bool autoplay = req.getBool("autoplay", true);
     double seekTo = std::max(0.0, req.getNum("seekTo", 0.0));
 
@@ -1743,6 +1767,7 @@ public:
         << "\"hwChannels\":" << hwFmt_.channels << ","
         << "\"driverMode\":\"" << (eventDriven_ ? "event" : "timer") << "\","
         << "\"volumeMode\":\"" << currentVolumeMode() << "\","
+        << "\"rgGain\":" << rgGain_.load() << ","
         << "\"hwVolumeAvailable\":" << (hwVolSupported_ ? "true" : "false") << ","
         << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
         << "\"deviceId\":\"" << jsonEscape(activeDeviceId_) << "\"}";
@@ -1842,13 +1867,22 @@ public:
 
   std::string cmdVolume(int64_t id, const JVal& req) {
     std::lock_guard<std::mutex> lk(ctrlMtx_);
-    volume_ = std::clamp(req.getNum("volume", volume_.load()), 0.0, 1.0);
-    muted_ = req.getBool("muted", muted_.load());
+    const auto nextId = req.getStr("nextTrackId");
+    {
+      std::lock_guard<std::mutex> nlk(nextMtx_);
+      volume_ = std::clamp(req.getNum("volume", volume_.load()), 0.0, 1.0);
+      muted_ = req.getBool("muted", muted_.load());
+      rgGain_ = readRgGain(req, "rgGain", rgGain_.load());
+      if (!nextId.empty() && nextTrack_ && nextTrack_->trackId == nextId) {
+        nextRgGain_ = readRgGain(req, "nextRgGain", nextRgGain_);
+      }
+    }
     bool bp = isBitPerfectNow();
     std::ostringstream oss;
     oss << "{\"id\":" << id << ",\"ok\":true,"
         << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
         << "\"volumeMode\":\"" << currentVolumeMode() << "\","
+        << "\"rgGain\":" << rgGain_.load() << ","
         << "\"hwVolumeAvailable\":" << (hwVolSupported_ ? "true" : "false") << "}";
     return oss.str();
   }
@@ -1902,6 +1936,7 @@ public:
 
     {
       std::lock_guard<std::mutex> nlk(nextMtx_);
+      nextRgGain_ = readRgGain(req, "rgGain");
       nextTrack_ = std::move(qt);
     }
     std::ostringstream oss;

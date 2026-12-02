@@ -18,10 +18,12 @@ const { readJSON, writeJSON, writeJSONAsync, calcDirStats, cleanDirContents } = 
 const { createThumbar } = require('./thumbar');
 const { createAppTray } = require('./tray');
 const { createDesktopLyric } = require('./desktop-lyric');
+const { DEFAULT_KEY_MAP, DEFAULT_DLYR_STYLE, normalizeKeyMap, normalizeDlyrStyle } = require('./renderer/settings-m7');
 const { createAudioExclusive } = require('./audio-exclusive');
 const { createExclusiveStreamProxy } = require('./exclusive-proxy');
 
-const AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.wma', '.aiff', '.aif']);
+const ASSOCIATED_AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.wav', '.ogg', '.opus']);
+const AUDIO_EXT = new Set([...ASSOCIATED_AUDIO_EXT, '.wma', '.aiff', '.aif']);
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const MIME = {
   '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
@@ -30,6 +32,26 @@ const MIME = {
 };
 const IMG_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
 const SIDECAR_NAMES = ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'front.jpg', 'albumart.jpg'];
+
+const localPathKey = p => process.platform === 'win32' ? p.toLowerCase() : p;
+const isLocalAudioPath = p => typeof p === 'string' && path.isAbsolute(p)
+  && AUDIO_EXT.has(path.extname(p).toLowerCase());
+
+function extractAudioArgs(argv, cwd = process.cwd()) {
+  const files = new Map();
+  const appPaths = new Set([process.execPath, __filename].map(file => localPathKey(path.resolve(file))));
+  for (const arg of argv) {
+    if (typeof arg !== 'string' || arg.startsWith('--') || !ASSOCIATED_AUDIO_EXT.has(path.extname(arg).toLowerCase())) continue;
+    const file = path.resolve(cwd, arg);
+    const key = localPathKey(file);
+    if (appPaths.has(key) || files.has(key)) continue;
+    try { if (fs.statSync(file).isFile()) files.set(key, file); } catch {}
+  }
+  return [...files.values()];
+}
+
+let pendingOpenFiles = extractAudioArgs(process.argv.slice(1));
+let openFilesReady = false;
 
 /* ---------------- 应用身份 ----------------
  * 显示名带一个撇号（U+2032），用在窗口标题、关于页、安装包与快捷方式上。
@@ -158,9 +180,9 @@ function claimPidLock() {
 const gotLock = app.requestSingleInstanceLock();
 const pidState = claimPidLock();
 if (!gotLock && pidState === 'held') {
-  // 两票都说有实例 → 确实是第二个实例。给一句人话，别让用户对着空屏幕反复双击。
+  // 关联文件交给主实例；普通的重复启动仍显示原有提示。
   try {
-    dialog.showErrorBox('Nckik′s music', '已经有一个窗口在运行了，请到任务栏看看。\n\n如果找不到，说明上一个实例卡住了：在任务管理器里结束 electron.exe 再启动。');
+    if (!pendingOpenFiles.length) dialog.showErrorBox('Nckik′s music', '已经有一个窗口在运行了，请到任务栏看看。\n\n如果找不到，说明上一个实例卡住了：在任务管理器里结束 electron.exe 再启动。');
   } catch {}
   app.quit();
 } else if (!gotLock) {
@@ -793,9 +815,13 @@ const DEFAULT_SETTINGS = {
   lowMotion: false,            // 省电 / 低动效模式（关闭非激活歌词模糊与大半径玻璃滤镜）
   dlyrLocked: false,           // 桌面悬浮歌词鼠标穿透锁定
   dlyrBounds: null,            // 桌面悬浮歌词上次位置与尺寸
+  dlyrStyle: DEFAULT_DLYR_STYLE,
+  keyMap: DEFAULT_KEY_MAP,
   usbExclusive: false,         // WASAPI USB 独占输出开关（Phase 1+2：本地与在线直通）
   exclusiveDeviceId: '',       // WASAPI 独占输出目标端点 ID（空串=默认输出端点）
-  gapless: false               // Phase 3：原生双解码缓冲无缝播放开关（同采样率零间隙衔接）
+  gapless: false,              // Phase 3：原生双解码缓冲无缝播放开关（同采样率零间隙衔接）
+  replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true,
+  watchDirs: [], autoSyncDirs: true
 };
 
 let isQuitting = false;
@@ -809,7 +835,6 @@ function playbackSettings() {
 function refreshPlaybackSettings(s) {
   cachedPlaybackSettings = {
     upstream: s?.upstream || {},
-    dlyrLocked: !!s?.dlyrLocked,
     dlyrBounds: s?.dlyrBounds || null
   };
 }
@@ -924,13 +949,47 @@ function pickLyrics(common, withTranslation = false) {
   return { text, tr };
 }
 
-async function readTrack(file, withCover = false) {
+const REPLAYGAIN_FIELDS = {
+  replaygain_track_gain: 'tg', replaygain_track_peak: 'tp',
+  replaygain_album_gain: 'ag', replaygain_album_peak: 'ap'
+};
+
+function parseReplayGain(meta) {
+  function readValue(value, isPeak) {
+    if (value && typeof value === 'object') value = isPeak ? value.ratio : value.dB;
+    if (typeof value === 'string') {
+      const number = value.trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(dB)?$/i);
+      value = number && !(isPeak && number[2]) ? Number(number[1]) : null;
+    }
+    return Number.isFinite(value) && (!isPeak || value > 0) ? value : null;
+  }
+
+  const rg = {};
+  for (const [tag, key] of Object.entries(REPLAYGAIN_FIELDS)) {
+    rg[key] = readValue(meta.common?.[tag], key[1] === 'p');
+  }
+  if (Object.values(rg).includes(null)) {
+    for (const tags of Object.values(meta.native || {})) {
+      for (const { id, value } of tags) {
+        const tag = String(id).replace(/^TXXX[:/]/i, '').toLowerCase();
+        const key = Object.hasOwn(REPLAYGAIN_FIELDS, tag) && REPLAYGAIN_FIELDS[tag];
+        if (key && rg[key] === null) rg[key] = readValue(value, key[1] === 'p');
+      }
+    }
+  }
+  return Object.values(rg).some(value => value !== null) ? rg : null;
+}
+
+async function readTrack(file, withCover = false, stat = null) {
   const g = guessFromName(file);
   const out = {
     path: file, title: g.title, artist: g.artist, album: g.album,
     duration: 0, codec: '', sampleRate: 0, bitDepth: 0, bitrate: 0, lossless: false, cover: null
   };
   try {
+    const st = stat || await fsp.stat(file);
+    out.mtimeMs = Math.round(st.mtimeMs);
+    out.size = st.size;
     const mm = await getMM();
     const meta = await mm.parseFile(file, { duration: true, skipCovers: !withCover });
     const c = meta.common || {};
@@ -943,6 +1002,8 @@ async function readTrack(file, withCover = false) {
     out.bitDepth = meta.format?.bitsPerSample || 0;
     out.bitrate = meta.format?.bitrate || 0;
     out.lossless = !!meta.format?.lossless;
+    const rg = parseReplayGain(meta);
+    if (rg) out.rg = rg;
 
     const { text } = pickLyrics(c);
     if (text) out.embeddedLyrics = text;
@@ -990,13 +1051,14 @@ async function findLyricSidecars(file) {
   return { side, trSide };
 }
 
-async function scanFolder(dir, acc = []) {
+async function scanFolder(dir, acc = [], onError = null) {
   let list = [];
-  try { list = await fsp.readdir(dir, { withFileTypes: true }); } catch { return acc; }
+  try { list = await fsp.readdir(dir, { withFileTypes: true }); }
+  catch { onError?.(dir); return acc; }
   for (const d of list) {
     if (d.name.startsWith('.')) continue;
     const full = path.join(dir, d.name);
-    if (d.isDirectory()) await scanFolder(full, acc);
+    if (d.isDirectory()) await scanFolder(full, acc, onError);
     else if (AUDIO_EXT.has(path.extname(d.name).toLowerCase())) acc.push(full);
   }
   return acc;
@@ -1012,6 +1074,74 @@ async function mapLimit(items, limit, fn) {
     }
   });
   await Promise.all(workers);
+}
+
+function normalizeWatchDirs(dirs) {
+  const unique = new Map();
+  for (const dir of Array.isArray(dirs) ? dirs : []) {
+    if (typeof dir !== 'string' || !path.isAbsolute(dir)) continue;
+    const full = path.resolve(dir);
+    const key = localPathKey(full);
+    if (!unique.has(key)) unique.set(key, full);
+  }
+  return [...unique.values()];
+}
+
+function isInsideDir(file, dir) {
+  const relative = path.relative(dir, file);
+  return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+async function missingLocalFile(file) {
+  try { return !(await fsp.stat(file)).isFile(); }
+  catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR'; }
+}
+
+async function syncWatchDirs(dirs, known) {
+  const roots = normalizeWatchDirs(dirs);
+  const previous = new Map();
+  for (const [file, info] of Object.entries(known || {})) {
+    if (isLocalAudioPath(file)) previous.set(localPathKey(path.resolve(file)), { file, info });
+  }
+  const found = new Map();
+  const unreadable = new Set();
+  for (const root of roots) {
+    const files = await scanFolder(root, [], dir => unreadable.add(dir));
+    for (const file of files) found.set(localPathKey(file), file);
+  }
+
+  const added = [], updated = [], removedPaths = [];
+  let skipped = 0;
+  await mapLimit([...found], 6, async ([key, file]) => {
+    const st = await fsp.stat(file).catch(() => null);
+    if (!st?.isFile()) return;
+    const old = previous.get(key);
+    if (old?.info?.mtimeMs === Math.round(st.mtimeMs) && old.info.size === st.size) {
+      skipped++;
+      return;
+    }
+    const track = await readTrack(file, false, st);
+    if (old) track.path = old.file;
+    (old ? updated : added).push(track);
+  });
+
+  const available = roots.filter(dir => !unreadable.has(dir));
+  const candidates = [];
+  await mapLimit([...previous], 6, async ([key, { file }]) => {
+    if (found.has(key) || !available.some(dir => isInsideDir(key, localPathKey(dir)))) return;
+    for (const dir of unreadable) if (isInsideDir(key, localPathKey(dir))) return;
+    if (await missingLocalFile(file)) candidates.push({ key, file });
+  });
+  if (candidates.length) {
+    // 删除前重新确认根目录仍可读，防止磁盘在扫描期间卸载。
+    for (const dir of available) {
+      try { await fsp.readdir(dir); } catch { unreadable.add(dir); }
+    }
+    for (const { key, file } of candidates) {
+      if (available.some(dir => !unreadable.has(dir) && isInsideDir(key, localPathKey(dir)))) removedPaths.push(file);
+    }
+  }
+  return { ok: true, added, updated, removedPaths, skipped, missingDirs: roots.filter(dir => unreadable.has(dir)) };
 }
 
 const scanState = { busy: false, abort: false };
@@ -1041,11 +1171,18 @@ const desktopLyric = createDesktopLyric({
   screen,
   baseDir: __dirname,
   onStateChange: (st) => {
+    syncMainBackgroundThrottling();
     appTray.updateState({ dlyr: !!st.open });
     send('dlyr:state', st);
   },
   logCrash
 });
+
+function syncMainBackgroundThrottling() {
+  if (!win || win.isDestroyed()) return;
+  try { win.webContents.setBackgroundThrottling(!desktopLyric.isOpen()); }
+  catch (e) { logCrash('main-background-throttling', e); }
+}
 
 const appTray = createAppTray({
   appName: APP_NAME,
@@ -1058,8 +1195,7 @@ const appTray = createAppTray({
   onShowMain: showMainWindow,
   onToggleMini: () => setMiniMode(!isMini),
   onToggleDlyr: () => {
-    const { dlyrLocked, dlyrBounds } = playbackSettings();
-    desktopLyric.toggle({ locked: !!dlyrLocked, bounds: dlyrBounds || null });
+    desktopLyric.toggle({ bounds: playbackSettings().dlyrBounds || null });
   },
   onQuit: () => {
     isQuitting = true;
@@ -1112,6 +1248,11 @@ function setMiniMode(on) {
 }
 
 /* ---------------- 窗口 ---------------- */
+function syncMainWindowVisibility(state = {}) {
+  if (!win || win.isDestroyed()) return;
+  send('win:state', { ...state, minimized: win.isMinimized(), hidden: !win.isVisible() });
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1100, height: 700, minWidth: 860, minHeight: 560,
@@ -1126,6 +1267,7 @@ function createWindow() {
       sandbox: true
     }
   });
+  syncMainBackgroundThrottling();
   win.on('close', (e) => {
     if (!isQuitting && cachedCloseAction === 'tray' && appTray.isReady()) {
       e.preventDefault();
@@ -1134,8 +1276,11 @@ function createWindow() {
     }
     desktopLyric.close();
   });
-  win.on('closed', () => { audioExclusive.dispose(); thumbar.onWindowClosed(); isMini = false; preMini = null; win = null; });
+  win.on('closed', () => { audioExclusive.dispose(); thumbar.onWindowClosed(); isMini = false; preMini = null; win = null; openFilesReady = false; });
   thumbar.hookMessages(win);
+  win.webContents.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
+    if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) openFilesReady = false;
+  });
   // 渲染进程崩溃时留证并给一次自动恢复，总比留个白窗口强
   win.webContents.on('render-process-gone', (_e, details) => {
     logCrash('render-process-gone', JSON.stringify(details));
@@ -1153,14 +1298,24 @@ function createWindow() {
     win.show();
     if (!thumbar.apply('ready-to-show')) thumbar.scheduleRetry();
   });
-  win.on('show', () => { if (!thumbar.apply('show')) thumbar.scheduleRetry(); });
+  win.on('show', () => {
+    syncMainWindowVisibility();
+    if (!thumbar.apply('show')) thumbar.scheduleRetry();
+  });
+  win.on('hide', () => syncMainWindowVisibility());
   win.on('focus', () => { if (!thumbar.state.applied) thumbar.apply('focus'); });
   win.on('blur', () => { if (!thumbar.state.applied) thumbar.apply('blur'); });
-  win.on('minimize', () => thumbar.apply('minimize'));
-  win.on('restore', () => thumbar.apply('restore'));
+  win.on('minimize', () => {
+    syncMainWindowVisibility();
+    thumbar.apply('minimize');
+  });
+  win.on('restore', () => {
+    syncMainWindowVisibility();
+    thumbar.apply('restore');
+  });
   win.on('maximize', () => send('win:state', { maximized: true }));
   win.on('unmaximize', () => send('win:state', { maximized: false }));
-  win.on('enter-full-screen', () => send('win:state', { fullscreen: true, maximized: false }));
+  win.on('enter-full-screen', () => syncMainWindowVisibility({ fullscreen: true, maximized: false }));
   win.on('leave-full-screen', () => {
     const wasMax = !!(preFull && preFull.maximized);
     restoreFromFull();
@@ -1407,28 +1562,31 @@ ipcMain.handle('scan:cancel', () => { scanState.abort = true; return true; });
 
 ipcMain.handle('lib:scan', async (_e, { files = [], dirs = [] } = {}) => {
   if (scanState.busy) return [];
-  const all = new Set();
-  // 拖进来的路径可能是文件也可能是目录，两种都收
-  for (const f of files) {
-    try {
-      const st = await fsp.stat(f);
-      if (st.isDirectory()) for (const x of await scanFolder(f)) all.add(x);
-      else if (AUDIO_EXT.has(path.extname(f).toLowerCase())) all.add(f);
-    } catch {}
-  }
-  for (const d of dirs) for (const f of await scanFolder(d)) all.add(f);
-
-  const list = [...all];
   scanState.busy = true;
   scanState.abort = false;
-  let done = 0;
-  send('scan:progress', { done: 0, total: list.length });
-
   const out = [];
   try {
-    await mapLimit(list, 6, async (f) => {
+    const all = new Map();
+    // 拖进来的路径可能是文件也可能是目录，两种都收。
+    for (const f of files) {
+      if (scanState.abort) return out;
+      try {
+        const st = await fsp.stat(f);
+        if (st.isDirectory()) {
+          for (const file of await scanFolder(f)) if (!all.has(file)) all.set(file, null);
+        } else if (st.isFile() && AUDIO_EXT.has(path.extname(f).toLowerCase())) all.set(f, st);
+      } catch {}
+    }
+    for (const d of dirs) {
+      if (scanState.abort) return out;
+      for (const file of await scanFolder(d)) if (!all.has(file)) all.set(file, null);
+    }
+    const list = [...all];
+    let done = 0;
+    send('scan:progress', { done: 0, total: list.length });
+    await mapLimit(list, 6, async ([f, st]) => {
       if (scanState.abort) return;
-      const t = await readTrack(f, false);
+      const t = await readTrack(f, false, st);
       if (scanState.abort) return;
       out.push(t);
       done++;
@@ -1438,6 +1596,25 @@ ipcMain.handle('lib:scan', async (_e, { files = [], dirs = [] } = {}) => {
     scanState.busy = false;
   }
   return out;
+});
+
+ipcMain.handle('lib:syncDirs', (_e, { dirs, known } = {}) => {
+  if (!known || typeof known !== 'object' || Array.isArray(known)) {
+    const library = readJSON(libraryPath, []);
+    known = Object.fromEntries((Array.isArray(library) ? library : [])
+      .filter(t => isLocalAudioPath(t?.path))
+      .map(t => [t.path, { mtimeMs: t.mtimeMs, size: t.size }]));
+  }
+  return syncWatchDirs(dirs, known);
+});
+
+ipcMain.handle('lib:pruneMissing', async (_e, paths) => {
+  const local = [...new Set((Array.isArray(paths) ? paths : []).filter(isLocalAudioPath))];
+  const missing = [];
+  await mapLimit(local, 6, async file => {
+    if (await missingLocalFile(file)) missing.push(file);
+  });
+  return { ok: true, missing, checked: local.length };
 });
 
 const isNeKey = p => typeof p === 'string' && p.startsWith('ne:');
@@ -1541,8 +1718,16 @@ ipcMain.handle('track:lyric', async (_e, file) => {
   } catch { return { text: '', source: '' }; }
 });
 
+function normalizeSettings(s) {
+  const st = { ...DEFAULT_SETTINGS, ...s };
+  st.watchDirs = normalizeWatchDirs(st.watchDirs);
+  st.keyMap = normalizeKeyMap(st.keyMap);
+  st.dlyrStyle = normalizeDlyrStyle(st.dlyrStyle);
+  return st;
+}
+
 ipcMain.handle('settings:get', () => {
-  const st = { ...DEFAULT_SETTINGS, ...readJSON(settingsPath, {}) };
+  const st = normalizeSettings(readJSON(settingsPath, {}));
   const sep = readPlayPosFile();
   if (sep) {
     const curAt = (st.playPos && Number(st.playPos.at)) || 0;
@@ -1559,7 +1744,7 @@ function applySavedSettings(s) {
 }
 ipcMain.handle('settings:set', async (_e, s) => {
   applySavedSettings(s);
-  await writeJSONAsync(settingsPath, { ...DEFAULT_SETTINGS, ...s }, true);
+  await writeJSONAsync(settingsPath, normalizeSettings(s), true);
   return true;
 });
 
@@ -1580,7 +1765,7 @@ ipcMain.handle('library:set', async (_e, list) => {
 /* 关窗前等待主进程提交最后的快照，覆盖 200ms 防抖窗口内的改动。 */
 ipcMain.on('settings:set-sync', (e, s) => {
   if (s && typeof s === 'object') {
-    writeJSON(settingsPath, { ...DEFAULT_SETTINGS, ...s }, true);
+    writeJSON(settingsPath, normalizeSettings(s), true);
     if (s.playPos && typeof s.playPos === 'object' && s.playPos.id) {
       writeJSON(playPosPath, { id: s.playPos.id, t: Number(s.playPos.t) || 0, at: Number(s.playPos.at) || Date.now() }, false);
     } else if (s.playPos === null) {
@@ -2403,6 +2588,9 @@ ipcMain.handle('win:fullscreen', (_e, on) => setFullscreen(!!on));
 ipcMain.handle('win:fullscreen:get', () => !!win && !win.isDestroyed() && win.isFullScreen());
 ipcMain.handle('win:mini', (_e, on) => setMiniMode(!!on));
 ipcMain.handle('win:mini:get', () => isMini);
+ipcMain.on('win:state:request', e => {
+  if (win && !win.isDestroyed() && e.sender === win.webContents) syncMainWindowVisibility();
+});
 ipcMain.on('win:progress', (_e, p) => {
   if (!p || typeof p !== 'object') { thumbar.setProgress(-1, 'none'); return; }
   thumbar.setProgress(p.progress, p.mode || 'normal');
@@ -2419,6 +2607,7 @@ ipcMain.handle('dlyr:get', () => desktopLyric.getState());
 ipcMain.on('dlyr:push', (_e, payload) => { desktopLyric.push(payload); });
 ipcMain.on('dlyr:cmd', (_e, cmd) => {
   if (cmd === 'prev' || cmd === 'toggle' || cmd === 'next') send('player:cmd', cmd);
+  else if (cmd === 'font-up' || cmd === 'font-down') send('player:cmd', 'dlyr:' + cmd);
 });
 
 ipcMain.on('player:state', (_e, st) => {
@@ -2454,7 +2643,7 @@ ipcMain.handle('excl:play', () => audioExclusive.play());
 ipcMain.handle('excl:pause', () => audioExclusive.pause());
 ipcMain.handle('excl:stop', () => audioExclusive.stop());
 ipcMain.handle('excl:seek', (_e, time) => audioExclusive.seek(time));
-ipcMain.handle('excl:volume', (_e, arg) => audioExclusive.setVolume(arg && arg.volume, arg && arg.muted));
+ipcMain.handle('excl:volume', (_e, arg = {}) => audioExclusive.setVolume(arg?.volume, arg?.muted, arg?.rgGain, arg?.next));
 ipcMain.handle('excl:queue-next', (_e, arg) => audioExclusive.queueNext(arg || {}));
 ipcMain.handle('excl:clear-next', () => audioExclusive.clearNext());
 
@@ -2558,38 +2747,58 @@ ipcMain.handle('cache:clear', async () => {
 });
 
 let keyTable = [];
-ipcMain.handle('keys:register', (_e, list) => {
+ipcMain.handle('keys:register', (_e, list, report = false) => {
   const prev = keyTable;
   globalShortcut.unregisterAll();
   const res = [];
   const next = [];
-  for (const { accel, id } of list || []) {
+  for (const entry of Array.isArray(list) ? list : []) {
+    const { accel, id } = entry || {};
+    if (typeof accel !== 'string' || !accel.trim() || typeof id !== 'string') continue;
     let ok = false;
     try { ok = globalShortcut.register(accel, () => send('key:global', id)); }
     catch { ok = false; }
     if (ok) next.push({ accel, id });
     res.push({ accel, id, ok });
   }
+  const failed = res.filter(r => !r.ok).map(({ id, accel }) => ({ id, accel }));
+  let restored = false;
   // 一个都没注册上（几乎都不该发生）：把上一次可用的表恢复回去，
   // 别因为一次失败把原本能用的快捷键全丢掉。
   if (!next.length && res.length && prev.length) {
     for (const { accel, id } of prev) {
-      try { globalShortcut.register(accel, () => send('key:global', id)); } catch {}
+      try {
+        if (globalShortcut.register(accel, () => send('key:global', id))) next.push({ accel, id });
+      } catch {}
     }
-    keyTable = prev;
-    return prev.map(p => ({ ...p, ok: true, restored: true }));
+    restored = next.length > 0;
   }
   keyTable = next;
-  return res;
+  if (report) {
+    return { ok: failed.length === 0, count: res.length - failed.length, total: res.length, failed, results: res, restored };
+  }
+  return restored ? next.map(p => ({ ...p, ok: true, restored: true })) : res;
 });
 ipcMain.handle('keys:clear', () => { globalShortcut.unregisterAll(); keyTable = []; return true; });
 
 /* ---------------- 生命周期 ---------------- */
-app.on('second-instance', () => {
-  if (!win || win.isDestroyed()) return;
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+ipcMain.handle('app:consume-open-files', e => {
+  if (!win || e.sender !== win.webContents) return [];
+  openFilesReady = true;
+  const files = pendingOpenFiles;
+  pendingOpenFiles = [];
+  return files;
+});
+
+app.on('second-instance', (_e, argv, cwd) => {
+  if (win && !win.isDestroyed()) showMainWindow();
+  const files = extractAudioArgs(argv, cwd);
+  if (!files.length) return;
+  if (openFilesReady && win && !win.isDestroyed()) send('app:open-files', files);
+  else {
+    const known = new Set(pendingOpenFiles.map(localPathKey));
+    pendingOpenFiles.push(...files.filter(file => !known.has(localPathKey(file))));
+  }
 });
 
 /* ---------------- QQ / 酷狗 账号层 ----------------
@@ -2670,6 +2879,7 @@ app.whenReady().then(() => {
   });
   const initSt = readJSON(settingsPath, {}) || {};
   refreshPlaybackSettings(initSt);
+  desktopLyric.applyLock(!!initSt.dlyrLocked);
   setGlobalQuality(initSt.quality); // 上次选的音质同步给全部在线音源（网易云/QQ/酷狗等）
   cachedCloseAction = initSt.closeAction === 'tray' ? 'tray' : 'exit';
   setupAccounts();

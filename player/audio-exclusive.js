@@ -206,6 +206,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
       deviceId: String(opts.deviceId || ''),
       volume: Number.isFinite(Number(opts.volume)) ? Number(opts.volume) : 0.78,
       muted: !!opts.muted,
+      rgGain: Number.isFinite(opts.rgGain) ? opts.rgGain : 1.0,
       autoplay: opts.autoplay !== false,
       seekTo: Number.isFinite(Number(opts.seekTo)) ? Number(opts.seekTo) : 0
     }, isHttp ? 18000 : 8000);
@@ -230,11 +231,14 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     return request('seek', { time: Number(time) || 0 }, 4000);
   }
 
-  function setVolume(volume, muted) {
+  function setVolume(volume, muted, rgGain, next) {
     if (!isRunning()) return Promise.resolve({ ok: true });
     return request('volume', {
       volume: Number.isFinite(Number(volume)) ? Number(volume) : 0.78,
-      muted: !!muted
+      muted: !!muted,
+      rgGain: Number.isFinite(rgGain) ? rgGain : undefined,
+      nextTrackId: typeof next?.trackId === 'string' ? next.trackId : undefined,
+      nextRgGain: Number.isFinite(next?.rgGain) ? next.rgGain : undefined
     }, 4000);
   }
 
@@ -244,7 +248,8 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     const isHttp = /^https?:\/\//i.test(targetPath);
     return request('queue_next', {
       path: targetPath,
-      trackId: String(opts.trackId || '')
+      trackId: String(opts.trackId || ''),
+      rgGain: Number.isFinite(opts.rgGain) ? opts.rgGain : 1.0
     }, isHttp ? 18000 : 8000);
   }
 

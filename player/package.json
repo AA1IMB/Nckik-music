@@ -30,6 +30,13 @@
     "copyright": "Copyright © 2026 Nckik",
     "electronLanguages": ["zh-CN", "en-US"],
     "compression": "maximum",
+    "fileAssociations": [
+      {
+        "ext": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus"],
+        "role": "Viewer",
+        "icon": "build/icon.ico"
+      }
+    ],
     "directories": {
       "output": "dist",
       "buildResources": "build"

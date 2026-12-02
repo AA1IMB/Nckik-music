@@ -5,6 +5,9 @@
  * - 位置与尺寸自动记忆，关闭主窗时同步销毁，避免进程残留
  */
 const path = require('node:path');
+const { normalizeDlyrStyle } = require('./renderer/settings-m7');
+const MIN_HEIGHT = 76;
+const MAX_HEIGHT = 240;
 
 function createDesktopLyric({ BrowserWindow, screen, baseDir, onStateChange, logCrash }) {
   let dwin = null;
@@ -12,11 +15,12 @@ function createDesktopLyric({ BrowserWindow, screen, baseDir, onStateChange, log
   let lastPayload = null;
   let savedBounds = null;
   let boundsTimer = 0;
+  let minimumHeight = MIN_HEIGHT;
 
   function clampBounds(b) {
     const wa = screen.getPrimaryDisplay().workArea;
     const width = Math.max(340, Math.min(1100, Number(b && b.width) || 680));
-    const height = Math.max(76, Math.min(180, Number(b && b.height) || 108));
+    const height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Number(b && b.height) || 108));
     const defX = Math.round(wa.x + (wa.width - width) / 2);
     const defY = Math.round(wa.y + wa.height - height - 42);
     const hasX = b && b.x != null && Number.isFinite(Number(b.x));
@@ -61,14 +65,15 @@ function createDesktopLyric({ BrowserWindow, screen, baseDir, onStateChange, log
 
     const b = clampBounds(savedBounds);
     savedBounds = b;
+    minimumHeight = MIN_HEIGHT;
     dwin = new BrowserWindow({
       x: b.x,
       y: b.y,
       width: b.width,
       height: b.height,
       minWidth: 340,
-      minHeight: 76,
-      maxHeight: 190,
+      minHeight: MIN_HEIGHT,
+      maxHeight: MAX_HEIGHT,
       frame: false,
       transparent: true,
       resizable: true,
@@ -81,6 +86,7 @@ function createDesktopLyric({ BrowserWindow, screen, baseDir, onStateChange, log
         preload: path.join(baseDir, 'preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
+        backgroundThrottling: false,
         sandbox: true
       }
     });
@@ -132,10 +138,28 @@ function createDesktopLyric({ BrowserWindow, screen, baseDir, onStateChange, log
     return isOpen() ? close() : open(opts);
   }
 
+  function fitLyrics(payload) {
+    const { fontSize, dualLine } = normalizeDlyrStyle(payload?.style);
+    const extraLines = Number(Boolean(payload?.tr)) + Number(dualLine && Boolean(payload?.nextText));
+    const subSize = Math.max(12, Math.min(22, fontSize * 0.56));
+    // 与桌面歌词页的行高、间距和悬停栏预留空间一致。
+    const height = Math.max(MIN_HEIGHT, Math.ceil(42 + fontSize * 1.3 + extraLines * (4 + subSize * 1.35)));
+    if (height === minimumHeight) return;
+    const bounds = dwin.getBounds();
+    dwin.setMinimumSize(340, height);
+    minimumHeight = height;
+    if (bounds.height < height) {
+      const area = screen.getDisplayMatching(bounds).workArea;
+      const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
+      dwin.setBounds({ ...bounds, y, height });
+    }
+  }
+
   function push(payload) {
     lastPayload = payload;
     if (!isOpen()) return false;
     try {
+      fitLyrics(payload);
       dwin.webContents.send('dlyr:data', { ...payload, locked });
       return true;
     } catch { return false; }

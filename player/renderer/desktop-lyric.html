@@ -21,7 +21,7 @@ html, body {
 .wrap {
   width: 100%; height: 100%;
   display: flex; flex-direction: column; justify-content: center; align-items: center;
-  padding: 10px 18px 8px;
+  padding: 30px 18px 8px;
   border-radius: 14px;
   background: rgba(12, 12, 16, 0);
   transition: background .2s ease, border-color .2s ease;
@@ -47,11 +47,15 @@ body:not(.locked) .wrap:hover .bar { opacity: 1; pointer-events: auto; }
   cursor: pointer; transition: background .15s, color .15s;
 }
 .bar button:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+.stage-text {
+  display: flex; flex-direction: column; align-items: center;
+  max-width: 100%; opacity: var(--dlyr-op, 0.96);
+}
 .line {
   --p: 0%;
   --ac: #8ab4ff;
   max-width: 100%;
-  font-size: clamp(19px, 3.8vw, 28px);
+  font-size: var(--dlyr-fs, 24px);
   font-weight: 600;
   line-height: 1.3;
   text-align: center;
@@ -64,10 +68,10 @@ body:not(.locked) .wrap:hover .bar { opacity: 1; pointer-events: auto; }
   color: transparent;
   filter: drop-shadow(0 1px 4px rgba(0, 0, 0, .82)) drop-shadow(0 0 1px rgba(0, 0, 0, .95));
 }
-.tr {
+.tr, .next {
   margin-top: 4px;
   max-width: 100%;
-  font-size: 13px;
+  font-size: clamp(12px, calc(var(--dlyr-fs, 24px) * 0.56), 22px);
   line-height: 1.35;
   color: rgba(245, 245, 247, .88);
   text-align: center;
@@ -76,7 +80,8 @@ body:not(.locked) .wrap:hover .bar { opacity: 1; pointer-events: auto; }
   text-overflow: ellipsis;
   text-shadow: 0 1px 4px rgba(0, 0, 0, .88);
 }
-.tr:empty { display: none; }
+.next { color: rgba(245, 245, 247, .62); }
+.tr:empty, .next:empty { display: none; }
 </style>
 </head>
 <body>
@@ -85,16 +90,24 @@ body:not(.locked) .wrap:hover .bar { opacity: 1; pointer-events: auto; }
     <button id="bPrev" title="上一首">⏮</button>
     <button id="bPlay" title="播放/暂停">⏯</button>
     <button id="bNext" title="下一首">⏭</button>
-    <button id="bLock" title="锁定鼠标穿透（可在托盘或设置中解锁）">锁定</button>
+    <button id="bFontDown" title="减小桌面歌词字号">A-</button>
+    <button id="bFontUp" title="增大桌面歌词字号">A+</button>
+    <button id="bLock" title="锁定鼠标穿透（可用全局快捷键或在设置中解锁）">锁定</button>
     <button id="bClose" title="关闭桌面歌词">✕</button>
   </div>
-  <div class="line" id="line">Nckik′s music</div>
-  <div class="tr" id="tr"></div>
+  <div class="stage-text" id="stageText">
+    <div class="line" id="line">Nckik′s music</div>
+    <div class="tr" id="tr"></div>
+    <div class="next" id="nextLine"></div>
+  </div>
 </div>
+<script src="settings-m7.js"></script>
 <script>
 'use strict';
+const stageText = document.getElementById('stageText');
 const lineEl = document.getElementById('line');
 const trEl = document.getElementById('tr');
+const nextEl = document.getElementById('nextLine');
 const bPlay = document.getElementById('bPlay');
 
 function setLocked(on) {
@@ -105,6 +118,8 @@ if (window.api) {
   document.getElementById('bPrev').onclick = () => window.api.dlyrCmd('prev');
   document.getElementById('bPlay').onclick = () => window.api.dlyrCmd('toggle');
   document.getElementById('bNext').onclick = () => window.api.dlyrCmd('next');
+  document.getElementById('bFontDown').onclick = () => window.api.dlyrCmd('font-down');
+  document.getElementById('bFontUp').onclick = () => window.api.dlyrCmd('font-up');
   document.getElementById('bLock').onclick = () => window.api.dlyrLock(true);
   document.getElementById('bClose').onclick = () => window.api.dlyrClose();
 
@@ -115,9 +130,16 @@ if (window.api) {
       if (lineEl.textContent !== txt) lineEl.textContent = txt;
       const tr = String(d.tr || '');
       if (trEl.textContent !== tr) trEl.textContent = tr;
+      const style = M7Settings.normalizeDlyrStyle(d.style);
+      const next = style.dualLine ? String(d.nextText || '') : '';
+      if (nextEl.textContent !== next) nextEl.textContent = next;
+      stageText.style.setProperty('--dlyr-fs', style.fontSize + 'px');
+      stageText.style.setProperty('--dlyr-op', style.opacity);
       const p = Math.max(0, Math.min(100, Number(d.progress) || 0));
       lineEl.style.setProperty('--p', p.toFixed(1) + '%');
-      if (d.accent) lineEl.style.setProperty('--ac', String(d.accent));
+      const accent = style.colorMode === 'white' ? '#ffffff'
+        : style.colorMode === 'custom' ? style.customColor : d.accent || '#8ab4ff';
+      lineEl.style.setProperty('--ac', accent);
       if (bPlay) bPlay.textContent = d.playing ? '⏸' : '▶';
       if (typeof d.locked === 'boolean') setLocked(d.locked);
     });

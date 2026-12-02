@@ -4,11 +4,16 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   appVersion: () => ipcRenderer.invoke('app:version'),
   isElectron: true,
+  isWindows: process.platform === 'win32',
+  consumeOpenFiles: () => ipcRenderer.invoke('app:consume-open-files'),
+  onOpenFiles: (cb) => { ipcRenderer.on('app:open-files', (_e, files) => cb(files)); },
   pickFiles: () => ipcRenderer.invoke('dialog:files'),
   pickFolder: () => ipcRenderer.invoke('dialog:folder'),
   exportPlaylist: (items) => ipcRenderer.invoke('playlist:export', { items }),
   importPlaylist: () => ipcRenderer.invoke('playlist:import'),
   scan: (files, dirs) => ipcRenderer.invoke('lib:scan', { files, dirs }),
+  syncWatchDirs: (dirs, known) => ipcRenderer.invoke('lib:syncDirs', { dirs, known }),
+  pruneMissing: (paths) => ipcRenderer.invoke('lib:pruneMissing', paths),
   cancelScan: () => ipcRenderer.invoke('scan:cancel'),
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),
   trackDetail: (p) => ipcRenderer.invoke('track:detail', p),
@@ -103,11 +108,14 @@ contextBridge.exposeInMainWorld('api', {
   onDlyrState: (cb) => ipcRenderer.on('dlyr:state', (_e, st) => cb(st)),
   onDlyrData: (cb) => ipcRenderer.on('dlyr:data', (_e, d) => cb(d)),
   onDlyrLock: (cb) => ipcRenderer.on('dlyr:lock-state', (_e, on) => cb(on)),
-  registerKeys: (list) => ipcRenderer.invoke('keys:register', list),
+  registerKeys: (list, report = false) => ipcRenderer.invoke('keys:register', list, report),
   clearKeys: () => ipcRenderer.invoke('keys:clear'),
   pathOf: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   onGlobalKey: (cb) => ipcRenderer.on('key:global', (_e, id) => cb(id)),
-  onWinState: (cb) => ipcRenderer.on('win:state', (_e, s) => cb(s)),
+  onWinState: (cb) => {
+    ipcRenderer.on('win:state', (_e, s) => cb(s));
+    ipcRenderer.send('win:state:request');
+  },
   syncPlayState: (s) => ipcRenderer.send('player:state', s),
   onPlayerCmd: (cb) => ipcRenderer.on('player:cmd', (_e, cmd) => cb(cmd)),
   /* 软件缓存位置与清理 */
@@ -126,7 +134,7 @@ contextBridge.exposeInMainWorld('api', {
   exclPause: () => ipcRenderer.invoke('excl:pause'),
   exclStop: () => ipcRenderer.invoke('excl:stop'),
   exclSeek: (t) => ipcRenderer.invoke('excl:seek', t),
-  exclVolume: (volume, muted) => ipcRenderer.invoke('excl:volume', { volume, muted }),
+  exclVolume: (volume, muted, rgGain, next) => ipcRenderer.invoke('excl:volume', { volume, muted, rgGain, next }),
   exclQueueNext: (opts) => ipcRenderer.invoke('excl:queue-next', opts),
   exclClearNext: () => ipcRenderer.invoke('excl:clear-next'),
   onExclEvent: (cb) => ipcRenderer.on('excl:event', (_e, ev) => cb(ev)),

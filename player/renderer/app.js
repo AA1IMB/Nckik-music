@@ -7,14 +7,73 @@ const audio = new Audio();
 audio.preload = 'auto';
 
 /* 统一播放后端读写（HTML5 <audio> 与 WASAPI 独占子进程共用） */
-const isLocalFile = k => !!k && !isNet(k) && !isBil(k) && !/^(kg|qq):/.test(String(k.path || ''));
+const isLocalFile = k => typeof k?.path === 'string' && !!k.path
+  && !isNet(k) && !isBil(k) && !/^(ne|bil|kg|qq):/i.test(k.path);
+const localPathKey = path => window.api?.isWindows ? path.replace(/\//g, '\\').toLowerCase() : path;
 const isExclEligible = k => !!k && (isLocalFile(k) || isNet(k) || isBil(k) || /^(kg|qq):/.test(String(k.path || '')));
 const shouldUseExclusive = k => !!(S.settings && S.settings.usbExclusive && isExclEligible(k) && window.api && window.api.exclLoad);
 const pbTime = () => (S.excl && S.excl.active ? (Number(S.excl.pos) || 0) : (audio.currentTime || 0));
 const pbDuration = () => (S.excl && S.excl.active
   ? (Number(S.excl.dur) || 0)
   : (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0));
-const pbPaused = () => (S.excl && S.excl.active ? !S.excl.playing : audio.paused);
+const pbPaused = () => (S.excl && S.excl.active ? !S.excl.playing : audio.paused || audio.ended);
+let exclusiveLoads = 0;
+
+function computeRgGain(track, settings, { isExclusive, vol, muted }) {
+  const mode = settings?.replayGain;
+  const rg = track?.rg;
+  const firstGain = mode === 'album' ? rg?.ag : rg?.tg;
+  const fallbackGain = mode === 'album' ? rg?.tg : rg?.ag;
+  const gainDb = Number.isFinite(firstGain) ? firstGain : fallbackGain;
+  const enabled = (mode === 'track' || mode === 'album') && Number.isFinite(gainDb);
+  const bypassed = !!(enabled && isExclusive && settings.rgBypassBitPerfect && vol >= 0.999 && !muted);
+  if (!enabled || bypassed) return { active: false, gain: 1, db: 0, mode: 'off', bypassed };
+
+  const validPeak = value => Number.isFinite(value) && value > 0;
+  const firstPeak = mode === 'album' ? rg.ap : rg.tp;
+  const peak = validPeak(firstPeak) ? firstPeak : (mode === 'album' ? rg.tp : rg.ap);
+  const preamp = clamp(Number(settings.rgPreamp) || 0, -6, 6);
+  const raw = Math.pow(10, (gainDb + preamp) / 20);
+  const ceiling = validPeak(peak) ? 1 / peak : Infinity;
+  const gain = isExclusive
+    ? clamp(Math.min(raw, ceiling), 0.05, 4)
+    : clamp(Math.min(raw, ceiling), 0.1, 1);
+  return { active: true, gain, db: 20 * Math.log10(gain), mode, bypassed: false };
+}
+window.__rgCalc = computeRgGain;
+
+function playbackRg(track, isExclusive) {
+  return computeRgGain(track, S.settings, {
+    isExclusive, vol: S.settings.volume, muted: !!S.settings.muted
+  });
+}
+
+function sharedPlaybackVolume(track = curTrack()) {
+  return clamp(S.settings.volume * playbackRg(track, false).gain, 0, 1);
+}
+
+function applyPlaybackGain() {
+  if (!fadeRaf) audio.volume = sharedPlaybackVolume();
+  audio.muted = !!S.settings.muted;
+  const refreshFormat = () => {
+    if ($('#popFmt').classList.contains('show')) renderFmtPopover();
+  };
+  if (!S.excl.active || !window.api?.exclVolume) { refreshFormat(); return; }
+  const info = S.excl.info;
+  const rgGain = playbackRg(curTrack(), true).gain;
+  const trackId = S.excl.queuedKey;
+  const next = trackId ? { trackId, rgGain: playbackRg(qTrack(S.excl.queuedIndex), true).gain } : undefined;
+  window.api.exclVolume(S.settings.volume, !!S.settings.muted, rgGain, next).then(result => {
+    if (result?.ok && info && S.excl.info === info) {
+      info.bitPerfect = !!result.bitPerfect;
+      info.rgGain = result.rgGain;
+      info.volumeMode = result.volumeMode || info.volumeMode;
+      if (typeof result.hwVolumeAvailable === 'boolean') info.hwVolumeAvailable = result.hwVolumeAvailable;
+      refreshFormat();
+    }
+  }).catch(() => {});
+  refreshFormat();
+}
 
 function pbSeek(sec) {
   const dur = pbDuration();
@@ -58,7 +117,8 @@ function deactivateExclusive(stopNative = true) {
   S.excl.queuedKey = '';
   S.excl.queuedIndex = -1;
   S.excl.queuedCompatible = false;
-  if (stopNative && was && window.api && window.api.exclStop) {
+  if (was) window.P2?.syncBgLoop();
+  if (stopNative && (was || exclusiveLoads) && window.api?.exclStop) {
     window.api.exclStop().catch(() => {});
   }
 }
@@ -78,6 +138,7 @@ const S = {
   lyIdx: -1,
   lyricSrc: '',
   accent: '#5b5b66',
+  accentInk: '',
   idn: { current: '', providers: [] },   // 当前账号（标题栏右上角头像）
   up: { qqapp: { status: 'idle', items: [], err: '' }, kugou: { status: 'idle', items: [], err: '' } },
   settings: null,
@@ -542,7 +603,8 @@ function inkFor(accent, dark) {
 
 function syncAccentInk() {
   const dark = document.body.dataset.theme === 'dark';
-  document.body.style.setProperty('--acInk', inkFor(S.accent, dark));
+  S.accentInk = inkFor(S.accent, dark);
+  document.body.style.setProperty('--acInk', S.accentInk);
 }
 
 function applyTheme() {
@@ -1547,6 +1609,11 @@ function renderFmtPopover() {
   }
   rows.push(['时长', k.duration ? fmt(k.duration) : '未知']);
   rows.push(['歌词', S.lyricSrc || '无']);
+  const rg = playbackRg(k, S.excl.active);
+  const rgText = rg.bypassed ? 'Bit-Perfect 已跳过'
+    : rg.active ? `${rg.db > 0 ? '+' : ''}${rg.db.toFixed(1)} dB（${rg.mode === 'album' ? '专辑' : '单曲'}）`
+      : (S.settings.replayGain === 'off' ? '关闭' : '无响度增益标签');
+  rows.push(['ReplayGain', rgText]);
   if (S.excl && S.excl.active && S.excl.info) {
     const xi = S.excl.info;
     rows.push(['输出链路', `WASAPI 独占（${xi.driverMode === 'timer' ? '定时' : '事件驱动'}）`]);
@@ -1556,7 +1623,7 @@ function renderFmtPopover() {
     const bpText = xi.bitPerfect
       ? (xi.hwVolumeAvailable ? '是（100% 旁路 · 支持系统/DAC 硬件调音）' : '是（100% 旁路）')
       : (xi.volumeMode === 'software' || S.settings.muted || S.settings.volume < 0.999
-          ? '否（软件音量衰减中，调至 100% 可直通）'
+          ? '否（软件增益生效）'
           : (xi.srcLossy ? '否（有损音源）' : '否（设备格式适配）'));
     rows.push(['位完美直通', bpText]);
     if (S.settings && S.settings.gapless) {
@@ -2782,9 +2849,11 @@ async function plFileAction(action) {
  * 但不能只 pause —— src 还指着旧文件，点播放会又响起来。 */
 function stopPlayback() {
   ++loadSeq;                              // 丢掉还在路上的加载
+  cancelAudioFade();
   finishLyricMatch(false);
   sampleCurrentPlaybackHistory();
   prepareHistoryPlayback(null);
+  deactivateExclusive(true);
   audio.pause();
   try { audio.removeAttribute('src'); audio.load(); } catch {}
   S.playing = false;
@@ -4755,6 +4824,7 @@ async function playAt(qi, opts) {
    * 「音频还在放上一首、状态栏已经指向新歌」的错位。现在失败时
    * 当前曲目与播放状态原样保留，只弹一条提示（必要时自动跳下一首）。 */
   let info = null;
+  let localDetail = null;
   if (net) {
     try { info = await window.api.neUrl(netIdOf(k), curQuality()); }
     catch (e) { info = { ok: false, error: { code: 'NE_NET', message: String((e && e.message) || e) } }; }
@@ -4834,6 +4904,14 @@ async function playAt(qi, opts) {
     k.unavailable = '';
   }
 
+  if (isLocalFile(k) && needsRgDetail(k)) {
+    localDetail = await getTrackDetail(k);
+    if (seq !== loadSeq) return;
+    if (S.q[qi]?.id !== k.path) qi = queueIndexOf(k.path);
+    if (qi < 0) return;
+    mergeTrackRg(k, localDetail);
+  }
+
   sampleCurrentPlaybackHistory();
   prepareHistoryPlayback(k);
   finishLyricMatch(false);
@@ -4870,6 +4948,7 @@ async function playAt(qi, opts) {
     const seekToVal = opts && Number.isFinite(Number(opts.seekTo)) && Number(opts.seekTo) > 0 ? Number(opts.seekTo) : 0;
     let exclPath = k.path;
     let er = null;
+    let loadGain;
     if (!isLocalFile(k)) {
       if (window.api && window.api.exclStreamUrl) {
         try {
@@ -4885,17 +4964,24 @@ async function playAt(qi, opts) {
     }
     if (seq !== loadSeq) return;
     if (!er) {
+      exclusiveLoads++;
       try {
+        loadGain = {
+          volume: S.settings.volume,
+          muted: !!S.settings.muted,
+          rgGain: playbackRg(k, true).gain
+        };
         er = await window.api.exclLoad({
           path: exclPath,
           deviceId: S.settings.exclusiveDeviceId || '',
-          volume: S.settings.volume,
-          muted: !!S.settings.muted,
+          ...loadGain,
           autoplay,
           seekTo: seekToVal
         });
       } catch (e) {
         er = { ok: false, code: 'IPC_ERR', message: String((e && e.message) || e) };
+      } finally {
+        exclusiveLoads--;
       }
     }
     if (seq !== loadSeq) return;
@@ -4910,6 +4996,8 @@ async function playAt(qi, opts) {
       S.excl.pos = Number.isFinite(Number(er.pos)) ? Number(er.pos) : seekToVal;
       S.excl.dur = Number(er.duration) || Number(k.duration) || 0;
       S.excl.info = er;
+      if (loadGain && (loadGain.volume !== S.settings.volume || loadGain.muted !== !!S.settings.muted
+          || loadGain.rgGain !== playbackRg(k, true).gain)) applyPlaybackGain();
       armHistoryPlayback(true, S.excl.pos);
       errStreak = 0;
       clock.stalled = false;
@@ -4945,7 +5033,7 @@ async function playAt(qi, opts) {
     prevSec = -1;
     prevDurSec = -1;
     renderFrameOnce();
-    audio.volume = S.settings.volume;
+    audio.volume = sharedPlaybackVolume(k);
     audio.muted = !!S.settings.muted;
     if (!autoplay) {
       /* 恢复上次进度：只把播放头摆好，不出声。seek 必须等元数据到位，
@@ -5004,10 +5092,9 @@ async function playAt(qi, opts) {
         }
       } catch {}
     } else {
-      const cachedDetail = detailPrefetch.get(k.path);
-      if (cachedDetail) detailPrefetch.delete(k.path);
-      const detail = cachedDetail || await window.api.trackDetail(k.path);
+      const detail = localDetail || await getTrackDetail(k);
       if (seq !== loadSeq) return;
+      if (mergeTrackRg(k, detail)) applyPlaybackGain();
       k.error = detail.error;
       if (detail.duration && detail.duration !== k.duration) {
         k.duration = detail.duration;
@@ -5054,9 +5141,42 @@ async function playAt(qi, opts) {
 /* ---------------- 下一首静默预取（播完前 18s 提前预热 URL / 封面 / 歌词） ---------------- */
 const lyricPrefetch = new Map();
 const detailPrefetch = new Map();
+const rgDetailsRead = new WeakSet();
 const PREFETCH_CACHE_MAX = 4;
 let lyricReadSeq = 0;
 let lyricPrefetchRevision = 0;
+
+function needsRgDetail(track) {
+  return S.settings.replayGain !== 'off' && !track.rg
+    && !Number.isFinite(track.mtimeMs) && !rgDetailsRead.has(track);
+}
+
+function mergeTrackRg(track, detail) {
+  if (!detail?.path || detail.error) return false;
+  rgDetailsRead.add(track);
+  if (['tg', 'tp', 'ag', 'ap'].every(key => track.rg?.[key] === detail.rg?.[key])) return false;
+  if (detail.rg) track.rg = detail.rg;
+  else delete track.rg;
+  S.libDirty = true;
+  return true;
+}
+
+function prefetchTrackDetail(track) {
+  let request = detailPrefetch.get(track.path);
+  if (!request) {
+    const { mtimeMs, size } = track;
+    request = window.api.trackDetail(track.path).then(detail =>
+      mtimeMs === track.mtimeMs && size === track.size ? detail : {});
+    putPrefetch(detailPrefetch, track.path, request);
+  }
+  return request;
+}
+
+function getTrackDetail(track) {
+  const request = prefetchTrackDetail(track);
+  detailPrefetch.delete(track.path);
+  return request.catch(() => ({}));
+}
 
 function showPlaybackLyrics(track, ly, seq, atPosition) {
   const lyrics = buildLyrics(ly);
@@ -5070,8 +5190,11 @@ function showPlaybackLyrics(track, ly, seq, atPosition) {
   setLyrHint(track, ly);
   renderLyrics();
   if (atPosition) renderFrameOnce();
-  else if (lyrics.length) {
-    setTimeout(() => { if (seq === loadSeq && S.lyrics === lyrics) centerLine(0); }, 60);
+  else {
+    window.P2?.syncDlyr();
+    if (lyrics.length && !isPlayerWindowBackground()) {
+      setTimeout(() => { if (seq === loadSeq && S.lyrics === lyrics && !isPlayerWindowBackground()) centerLine(0); }, 60);
+    }
   }
   renderFmtPopover();
 }
@@ -5129,12 +5252,14 @@ function prefetchNext(force = false) {
   } else if (/^(kg|qq):/.test(String(nxt.path))) {
     if (window.api.accMeta) window.api.accMeta(nxt.path, nxt.albumMid || albumMidOf(nxt, 'qq')).catch(() => {});
   } else if (!detailPrefetch.has(nxt.path) && window.api && window.api.trackDetail) {
-    window.api.trackDetail(nxt.path).then(d => putPrefetch(detailPrefetch, nxt.path, d)).catch(() => {});
+    prefetchTrackDetail(nxt).catch(() => {});
   }
   return true;
 }
 
 /* ---------------- Phase 3：原生双解码缓冲无缝播放（Gapless） ---------------- */
+let gaplessRequest = 0;
+
 function clearGaplessQueue() {
   if (!S.excl) return;
   S.excl.queuedKey = '';
@@ -5146,7 +5271,7 @@ function clearGaplessQueue() {
 }
 
 async function maybeQueueGaplessNext(force = false) {
-  if (!S.excl || !S.excl.active || !S.settings || !S.settings.usbExclusive || !S.settings.gapless) return false;
+  if (!S.excl?.active || exclusiveLoads || !S.settings?.usbExclusive || !S.settings.gapless) return false;
   if (!window.api || !window.api.exclQueueNext) return false;
   if (window.P2 && window.P2.state && window.P2.state.sleepMode === 'track') {
     if (S.excl.queuedKey) clearGaplessQueue();
@@ -5166,14 +5291,26 @@ async function maybeQueueGaplessNext(force = false) {
 
   const qKey = ni + '|' + nxt.path;
   if (S.excl.queuedKey === qKey) return true;
+  const requestId = ++gaplessRequest;
   S.excl.queuedKey = qKey;
   S.excl.queuedIndex = ni;
   S.excl.queuedCompatible = false;
+  const isCurrent = () => S.excl.active && !exclusiveLoads
+    && S.excl.queuedKey === qKey && gaplessRequest === requestId;
 
   // 顺手提前预热下一首歌词、封面与本地详情，做到零间隙切歌时封面/歌词同步秒出
   prefetchLyrics(nxt);
-  if (isLocalFile(nxt) && !detailPrefetch.has(nxt.path) && window.api && window.api.trackDetail) {
-    window.api.trackDetail(nxt.path).then(d => putPrefetch(detailPrefetch, nxt.path, d)).catch(() => {});
+  if (isLocalFile(nxt) && window.api?.trackDetail) {
+    const request = prefetchTrackDetail(nxt);
+    if (needsRgDetail(nxt)) {
+      const detail = await request.catch(() => null);
+      if (!isCurrent()) return false;
+      mergeTrackRg(nxt, detail);
+    } else {
+      request.then(detail => {
+        if (isCurrent() && mergeTrackRg(nxt, detail)) applyPlaybackGain();
+      }).catch(() => {});
+    }
   } else if ((isNet(nxt) || isBil(nxt)) && nxt.coverUrl) {
     loadArt(nxt).catch(() => {});
   }
@@ -5181,29 +5318,33 @@ async function maybeQueueGaplessNext(force = false) {
   let targetPath = nxt.path;
   if (!isLocalFile(nxt)) {
     if (!window.api.exclStreamUrl) {
-      if (S.excl.queuedKey === qKey) clearGaplessQueue();
+      if (isCurrent()) clearGaplessQueue();
       return false;
     }
     const sr = await window.api.exclStreamUrl(nxt.path, nxt.codec || '').catch(() => null);
-    if (!sr || !sr.ok || !sr.url || S.excl.queuedKey !== qKey || !S.excl.active) return false;
+    if (!sr || !sr.ok || !sr.url || !isCurrent()) return false;
     targetPath = sr.url;
   }
 
-  const qr = await window.api.exclQueueNext({ path: targetPath, trackId: qKey }).catch(() => null);
-  if (S.excl.queuedKey !== qKey || !S.excl.active) return false;
+  const qr = await window.api.exclQueueNext({
+    path: targetPath, trackId: qKey, rgGain: playbackRg(nxt, true).gain
+  }).catch(() => null);
+  if (!isCurrent()) return false;
   S.excl.queuedCompatible = !!(qr && qr.ok && qr.compatible);
   if ($('#popFmt') && $('#popFmt').classList.contains('show')) renderFmtPopover();
   return S.excl.queuedCompatible;
 }
 
 async function handleGaplessAdvanced(ev) {
-  if (!S.excl || !S.excl.active) return;
+  if (!S.excl?.active || exclusiveLoads) return;
   let ni = S.excl.queuedIndex;
   const tid = String((ev && ev.trackId) || '');
   const bar = tid.indexOf('|');
   if (bar > 0) {
     const parsed = Number(tid.slice(0, bar));
-    if (Number.isInteger(parsed) && parsed >= 0 && parsed < S.q.length) ni = parsed;
+    const id = tid.slice(bar + 1);
+    ni = S.q[parsed]?.id === id ? parsed : queueIndexOf(id);
+    if (ni < 0) { stopPlayback(); return; }
   }
   const k = qTrack(ni);
   if (!k) return;
@@ -5223,6 +5364,7 @@ async function handleGaplessAdvanced(ev) {
   S.excl.pos = 0;
   S.excl.dur = Number(ev.duration) || Number(k.duration) || 0;
   S.excl.info = ev;
+  if (Math.abs((ev.rgGain ?? 1) - playbackRg(k, true).gain) > 1e-6) applyPlaybackGain();
   errStreak = 0;
   clock.stalled = false;
   prevPct = -1;
@@ -5265,11 +5407,10 @@ async function handleGaplessAdvanced(ev) {
         }
       } catch {}
     } else {
-      const cachedDetail = detailPrefetch.get(k.path);
-      if (cachedDetail) detailPrefetch.delete(k.path);
-      const detail = cachedDetail || await window.api.trackDetail(k.path);
+      const detail = await getTrackDetail(k);
       if (seq !== loadSeq) return;
       if (detail) {
+        if (mergeTrackRg(k, detail)) applyPlaybackGain();
         k.error = detail.error;
         if (detail.duration && detail.duration !== k.duration) {
           k.duration = detail.duration;
@@ -5315,27 +5456,33 @@ function toggleGapless(want) {
 
 /* ---------------- 播放/暂停平滑淡入淡出（约 110ms，消除扬声器爆音） ---------------- */
 const FADE_MS = 110;
-let fadeRaf = 0;
+let fadeRaf = 0, finishAudioFade = null;
 function cancelAudioFade() {
   if (fadeRaf) { cancelAnimationFrame(fadeRaf); fadeRaf = 0; }
+  finishAudioFade = null;
 }
 function fadeAudioTo(targetVol, ms, onDone) {
   cancelAudioFade();
-  const dst = clamp(Number(targetVol) || 0, 0, 1);
+  const target = typeof targetVol === 'function' ? targetVol : () => clamp(Number(targetVol) || 0, 0, 1);
+  const dst = target();
   // 窗口最小化/隐藏时 Chromium 会冻结 rAF 与限频定时器，必须立即完成以免后台播停卡住
-  if (audio.muted || document.hidden || ms <= 0 || Math.abs(audio.volume - dst) < 0.004) {
+  if (audio.muted || isPlayerWindowBackground() || ms <= 0 || Math.abs(audio.volume - dst) < 0.004) {
     audio.volume = dst;
     if (onDone) onDone();
     return;
   }
   const src = audio.volume;
   const t0 = performance.now();
+  finishAudioFade = () => {
+    cancelAudioFade();
+    audio.volume = target();
+    if (onDone) onDone();
+  };
   const step = now => {
     const p = clamp((now - t0) / ms, 0, 1);
-    audio.volume = clamp(src + (dst - src) * p, 0, 1);
-    if (p < 1) { fadeRaf = requestAnimationFrame(step); return; }
-    fadeRaf = 0;
-    if (onDone) onDone();
+    if (p >= 1) { finishAudioFade(); return; }
+    audio.volume = clamp(src + (target() - src) * p, 0, 1);
+    fadeRaf = requestAnimationFrame(step);
   };
   fadeRaf = requestAnimationFrame(step);
 }
@@ -5396,27 +5543,30 @@ function togglePlay() {
     playAt(S.i, { autoplay: true, seekTo: resumeAt });
     return;
   }
-  const targetVol = clamp(Number(S.settings.volume), 0, 1);
+  const targetVol = sharedPlaybackVolume();
   if (S.playing) {
     cancelAudioFade();
-    if (audio.muted || document.hidden || targetVol <= 0.001) { audio.pause(); return; }
+    if (audio.muted || isPlayerWindowBackground() || targetVol <= 0.001) { audio.pause(); return; }
     S.playing = false;
     syncPlayIcon();
     fadeAudioTo(0, FADE_MS, () => {
       audio.pause();
-      audio.volume = targetVol;
+      audio.volume = sharedPlaybackVolume();
     });
     return;
   }
   cancelAudioFade();
   if (audio.ended) audio.currentTime = 0;
-  const useFade = !audio.muted && !document.hidden && targetVol > 0.001;
+  const useFade = !audio.muted && !isPlayerWindowBackground() && targetVol > 0.001;
   if (useFade) audio.volume = 0;
+  const seq = loadSeq;
   audio.play().then(() => {
-    if (useFade && !audio.paused) fadeAudioTo(targetVol, FADE_MS);
-    else audio.volume = targetVol;
+    if (seq !== loadSeq) return;
+    if (useFade && !audio.paused) fadeAudioTo(sharedPlaybackVolume, FADE_MS);
+    else audio.volume = sharedPlaybackVolume();
   }).catch(e => {
-    audio.volume = targetVol;
+    if (seq !== loadSeq) return;
+    audio.volume = sharedPlaybackVolume();
     if (e.name !== 'AbortError') toast('无法播放：' + ((curTrack() && curTrack().codec) || '未知格式'));
   });
 }
@@ -5586,7 +5736,8 @@ const FALLBACK_SETTINGS = {
   theme: 'auto', volume: 0.78, sinkId: '', muted: false,
   lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true, quality: 'exhigh',
   lyricTrans: true, autoCheckUpdate: true, playlist: [], playMode: 'seq', playPos: null,
-  usbExclusive: false, exclusiveDeviceId: '', gapless: false
+  usbExclusive: false, exclusiveDeviceId: '', gapless: false,
+  replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true, watchDirs: [], autoSyncDirs: true
 };
 
 function seek(delta) {
@@ -5792,6 +5943,7 @@ function openPop(pop, anchor) {
   popRO.observe(pop);
 }
 function closeDrawers() {
+  cancelKeyRecording();
   $$('.drawer').forEach(d => d.classList.remove('show'));
   $('#scrim').classList.remove('show');
   qrStop();                       // 抽屉一关就不再轮询，别让请求在后台空转
@@ -5839,26 +5991,173 @@ function flushSettings() {
   }
 }
 
-async function registerGlobalKeys() {
-  const list = [
-    { accel: 'Control+Alt+P', id: 'toggle' },
-    { accel: 'Control+Alt+Left', id: 'prev' },
-    { accel: 'Control+Alt+Right', id: 'next' },
-    { accel: 'Control+Alt+Up', id: 'volUp' },
-    { accel: 'Control+Alt+Down', id: 'volDown' }
-  ];
-  if (!S.settings.globalKeys) { await window.api.clearKeys(); $('#keyState').textContent = '已关闭'; return; }
-  const res = await window.api.registerKeys(list);
-  const bad = res.filter(r => !r.ok);
-  const el = $('#keyState');
-  if (bad.length) {
-    el.textContent = `${bad.length} 个键位冲突`;
-    el.style.color = '#c68a12';
-    toast('快捷键冲突：' + bad.map(b => b.accel.replace('Control', 'Ctrl')).join('、'));
-  } else {
-    el.textContent = '已注册';
-    el.style.color = '';
+const keyNames = {
+  control: 'Ctrl', left: '←', right: '→', up: '↑', down: '↓', space: '空格'
+};
+const acceleratorKeys = {
+  ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
+  ' ': 'Space', '+': 'Plus', AudioVolumeUp: 'VolumeUp', AudioVolumeDown: 'VolumeDown',
+  AudioVolumeMute: 'VolumeMute', MediaPlayPause: 'MediaPlayPause', MediaStop: 'MediaStop',
+  MediaTrackNext: 'MediaNextTrack', MediaTrackPrevious: 'MediaPreviousTrack',
+  MediaNextTrack: 'MediaNextTrack', MediaPreviousTrack: 'MediaPreviousTrack'
+};
+const modifierKeys = new Set(['Control', 'Alt', 'AltGraph', 'Shift', 'Meta', 'OS', 'Super']);
+const formatKey = accel => accel
+  ? accel.split('+').map(part => keyNames[part.toLowerCase()] || part).join(' + ') : '未设置';
+let recordingKey = '';
+let capturedKey = '';
+let registeringKeys = false;
+
+function renderKeySettings() {
+  for (const chip of $$('.keychip[data-key-id]')) {
+    const id = chip.dataset.keyId;
+    const recording = id === recordingKey;
+    chip.classList.toggle('recording', recording);
+    chip.setAttribute('aria-pressed', String(recording));
+    chip.textContent = recording ? '按下快捷键 · Esc 取消' : formatKey(S.settings.keyMap[id]);
   }
+}
+
+function setKeyStatus(text, error = false) {
+  const status = $('#keyState');
+  status.textContent = text;
+  status.classList.toggle('err', error);
+}
+
+async function requestKeyRegistration(keyMap) {
+  if (!S.settings.globalKeys) {
+    await window.api.clearKeys();
+    return { total: 0, failed: [] };
+  }
+  const list = Object.entries(keyMap).filter(([, accel]) => accel).map(([id, accel]) => ({ id, accel }));
+  return window.api.registerKeys(list, true);
+}
+
+async function registerGlobalKeys(keyMap = S.settings.keyMap, changedId = '') {
+  if (registeringKeys) return;
+  const oldMap = S.settings.keyMap;
+  registeringKeys = true;
+  setKeyStatus('正在注册');
+  try {
+    let result = await requestKeyRegistration(keyMap);
+    const rejected = result.failed.find(item => item.id === changedId);
+    if (rejected) {
+      result = await requestKeyRegistration(oldMap);
+      toast(`无法注册 ${formatKey(rejected.accel)}，可能已被系统或其他软件占用`);
+    } else if (keyMap !== oldMap) {
+      S.settings.keyMap = keyMap;
+      saveSettings();
+    }
+    const failed = result.failed;
+    if (!S.settings.globalKeys) setKeyStatus('已关闭');
+    else if (!result.total) setKeyStatus('未设置');
+    else if (!failed.length) setKeyStatus('已注册');
+    else {
+      setKeyStatus(`${failed.length} 个键位注册失败`, true);
+      if (!rejected) toast('快捷键注册失败：' + failed.map(item => formatKey(item.accel)).join('、'));
+    }
+  } catch {
+    if (keyMap !== oldMap) {
+      try { await requestKeyRegistration(oldMap); } catch {}
+    }
+    setKeyStatus('注册失败', true);
+    toast('暂时无法注册快捷键');
+  } finally {
+    registeringKeys = false;
+    renderKeySettings();
+  }
+}
+
+function cancelKeyRecording() {
+  if (!recordingKey) return;
+  recordingKey = '';
+  renderKeySettings();
+  void registerGlobalKeys();
+}
+
+function keyEventAccelerator(e, modifiers) {
+  const key = e.key;
+  const main = (Object.hasOwn(acceleratorKeys, key) ? acceleratorKeys[key] : '')
+    || (/^[a-z\d]$/i.test(key) ? key.toUpperCase() : '')
+    || (/^Digit\d$/.test(e.code) ? e.code.slice(-1) : '')
+    || (/^(F(?:[1-9]|1[0-2])|Backspace|Delete|Enter|Tab|Home|End|PageUp|PageDown|Insert|[\x21-\x7e])$/.test(key) ? key : '')
+    || (/^Key[A-Z]$/.test(e.code) ? e.code.slice(-1) : '');
+  return main ? [...modifiers, main].join('+') : '';
+}
+
+function bindKeySettings() {
+  renderKeySettings();
+  const master = $('#swKeys');
+  master.classList.toggle('on', !!S.settings.globalKeys);
+  master.onclick = () => {
+    if (registeringKeys) return;
+    recordingKey = '';
+    S.settings.globalKeys = !S.settings.globalKeys;
+    master.classList.toggle('on', S.settings.globalKeys);
+    renderKeySettings();
+    void registerGlobalKeys();
+    saveSettings();
+  };
+  $('#btnKeysReset').onclick = () => {
+    if (registeringKeys) return;
+    recordingKey = '';
+    renderKeySettings();
+    void registerGlobalKeys({ ...M7Settings.DEFAULT_KEY_MAP });
+  };
+  for (const chip of $$('.keychip[data-key-id]')) {
+    chip.onclick = () => {
+      if (registeringKeys) return;
+      const id = chip.dataset.keyId;
+      if (recordingKey === id) { cancelKeyRecording(); return; }
+      if (!recordingKey && S.settings.globalKeys) {
+        // 释放本应用当前的组合键，让按键能到达录制控件。
+        window.api.clearKeys().catch(cancelKeyRecording);
+      }
+      recordingKey = id;
+      renderKeySettings();
+      setKeyStatus('录制中');
+    };
+  }
+  window.addEventListener('blur', () => {
+    capturedKey = '';
+    cancelKeyRecording();
+  });
+  window.addEventListener('keyup', e => {
+    if (!capturedKey || capturedKey !== (e.code || e.key)) return;
+    capturedKey = '';
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+  window.addEventListener('keydown', e => {
+    const physicalKey = e.code || e.key;
+    if (!recordingKey && (!capturedKey || capturedKey !== physicalKey)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!recordingKey || e.repeat || e.isComposing) return;
+    capturedKey = physicalKey;
+    if (e.key === 'Escape') { cancelKeyRecording(); return; }
+    if (modifierKeys.has(e.key)) return;
+    const modifiers = [];
+    if (e.ctrlKey) modifiers.push('Control');
+    if (e.altKey) modifiers.push('Alt');
+    if (e.shiftKey) modifiers.push('Shift');
+    if (e.metaKey) modifiers.push('Super');
+    const disable = !modifiers.length && (e.key === 'Backspace' || e.key === 'Delete');
+    const accel = modifiers.length ? keyEventAccelerator(e, modifiers) : '';
+    if (!disable && !accel) { toast('请按下修饰键与一个可用主键'); return; }
+    const id = recordingKey;
+    const conflict = accel && Object.keys(S.settings.keyMap).find(other =>
+      other !== id && S.settings.keyMap[other].toLowerCase() === accel.toLowerCase());
+    if (conflict) {
+      const chip = $(`.keychip[data-key-id="${conflict}"]`);
+      const label = document.getElementById(chip.getAttribute('aria-labelledby')).textContent;
+      toast(`与“${label}”冲突`);
+      return;
+    }
+    recordingKey = '';
+    renderKeySettings();
+    void registerGlobalKeys({ ...S.settings.keyMap, [id]: accel }, id);
+  }, true);
 }
 
 /* ------------------------------------------------------------------ 导入 */
@@ -5905,7 +6204,7 @@ function mergeTracks(scanned, opt = {}) {
 /* 扫描期间的进度气泡（终态文案由调用方覆盖） */
 let scanTick = { done: 0, total: 0 };
 let scanToastActive = false;
-let scanning = false;              // 同时只允许一个扫描（主进程也不支持并发）
+let activeScan = null;             // 同时只允许一个完整扫描
 function scanToastShow() {
   const el = $('#toast');
   clearTimeout(toast._t);
@@ -5923,13 +6222,15 @@ function scanToastHide() {
 async function scanPaths(files, dirs) {
   // 主进程同一时间只跑一个扫描：并发调用会直接返回空数组，
   // 上层就会把「正在扫描」误报成「没有新文件」。这里先拦住。
-  if (scanning) { toast('正在扫描，请稍候'); return null; }
-  scanning = true;
+  if (activeScan) { toast('正在扫描，请稍候'); return null; }
   scanTick = { done: 0, total: 0 };
   scanToastShow();
   let list = null;
-  try { list = await window.api.scan(files, dirs); } catch { list = null; }
-  finally { scanning = false; scanToastHide(); }
+  try {
+    activeScan = window.api.scan(files, dirs);
+    list = await activeScan;
+  } catch { list = null; }
+  finally { activeScan = null; scanToastHide(); }
   if (list === null) { toast('扫描失败，请重试'); return null; }
   return list || [];
 }
@@ -5940,6 +6241,186 @@ async function addPaths(paths) {
   const list = await scanPaths(paths, []);
   if (!list) return;                    // 正在扫描 / 扫描失败：提示已经给过，不要再叠一句「没有新文件」
   mergeTracks(list);
+}
+
+function applyLocalLibraryChanges(tracks, removedPaths = [], baseline = null) {
+  const local = new Map(S.tracks.filter(isLocalFile).map(track => [localPathKey(track.path), track]));
+  // 手动导入可以与目录同步并行。保留扫描期间已写入的新文件快照。
+  const matchesBaseline = key => {
+    if (!baseline) return true;
+    const previous = baseline.get(key);
+    const current = local.get(key);
+    return !!previous === !!current && previous?.mtimeMs === current?.mtimeMs && previous?.size === current?.size;
+  };
+  const removed = new Set(removedPaths.map(localPathKey).filter(key => local.has(key) && matchesBaseline(key)));
+  const cur = curTrack();
+  const changed = new Map();
+  let added = 0;
+  let updated = 0;
+  let removedCount = 0;
+  for (const incoming of tracks) {
+    const key = localPathKey(incoming.path);
+    if (!matchesBaseline(key)) continue;
+    const existing = local.get(key);
+    if (!existing) {
+      const track = stripHeavy(incoming);
+      S.tracks.push(track);
+      local.set(key, track);
+      changed.set(key, track);
+      added++;
+    } else if (incoming.mtimeMs !== existing.mtimeMs || incoming.size !== existing.size) {
+      const { path, ...fields } = stripHeavy(incoming);
+      delete existing._searchKey;
+      delete existing.error;
+      delete existing.embeddedLyrics;
+      delete existing.rg;
+      Object.assign(existing, fields);
+      detailPrefetch.delete(path);
+      detailPrefetch.delete(existing.path);
+      lyricPrefetch.delete(existing.path);
+      changed.set(key, existing);
+      updated++;
+    }
+  }
+  if (removed.size) {
+    if (cur && isLocalFile(cur) && removed.has(localPathKey(cur.path))) stopPlayback();
+    S.tracks = S.tracks.filter(track => {
+      if (!isLocalFile(track) || !removed.has(localPathKey(track.path))) return true;
+      detailPrefetch.delete(track.path);
+      lyricPrefetch.delete(track.path);
+      removedCount++;
+      return false;
+    });
+    if (S.settings.playPos?.id && removed.has(localPathKey(S.settings.playPos.id))) {
+      S.settings.playPos = null;
+      window.api.setPlayPos?.(null);
+      saveSettings();
+    }
+  }
+  if (changed.size || removedCount) {
+    const list = plItems();
+    const items = list.filter(item => !removed.has(localPathKey(item.id)));
+    let queueChanged = items.length !== list.length;
+    for (const item of items) {
+      const track = changed.get(localPathKey(item.id));
+      if (!track || track.path !== item.id) continue;
+      Object.assign(item, plToItem(track));
+      queueChanged = true;
+    }
+    if (queueChanged) {
+      S.settings.playlist = items;
+      plSave();
+    }
+    if (changed.size) S.tracks.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN'));
+    rebuildLibIndex();
+    rebuildQueue('id');
+    const nextTrack = qTrack(S.excl.queuedIndex);
+    if (nextTrack && changed.has(localPathKey(nextTrack.path))) {
+      clearGaplessQueue();
+      void maybeQueueGaplessNext();
+    } else plRefreshNext();
+    if (cur && curTrack() === cur && changed.has(localPathKey(cur.path))) {
+      applyPlaybackGain();
+      paintMeta();
+    }
+    renderLibrary();
+    renderPl();
+    persistLibrary().catch(() => {});
+  }
+  return { local, added, updated, removed: removedCount };
+}
+
+async function openExternalFiles(files) {
+  if (!files?.length) return false;
+  while (activeScan) await activeScan.catch(() => {});
+  const scanned = await scanPaths(files, []);
+  if (!scanned?.length) return false;
+  const { local } = applyLocalLibraryChanges(scanned);
+  const imported = new Set(scanned.map(track => localPathKey(track.path)));
+  const batch = [...new Set(files.map(localPathKey))].filter(key => imported.has(key)).map(key => local.get(key));
+  if (!batch.length) return false;
+
+  const list = plItems();
+  const oldIndex = list.findIndex(item => localPathKey(item.id) === localPathKey(batch[0].path));
+  const anchor = oldIndex >= 0 ? oldIndex : Math.max(0, S.i + 1);
+  const before = list.slice(0, anchor).filter(item => !imported.has(localPathKey(item.id)));
+  const after = list.slice(anchor).filter(item => !imported.has(localPathKey(item.id)));
+  S.settings.playlist = [...before, ...batch.map(plToItem), ...after];
+  plSave();
+  rebuildQueue('id');
+  plRefreshNext();
+  renderPl();
+  void playAt(before.length);
+  return true;
+}
+
+let externalFileJobs = Promise.resolve();
+function enqueueOpenFiles(files, restore = false) {
+  externalFileJobs = externalFileJobs.then(async () => {
+    if (!(await openExternalFiles(await files)) && restore) restorePos();
+  }).catch(() => { toast('打开音频文件失败'); });
+}
+
+const watchState = { busy: false, resync: false, status: '尚未同步' };
+function renderWatchDirs() {
+  const dirs = S.settings.watchDirs;
+  const list = $('#watchDirs');
+  list.replaceChildren(...dirs.map((dir, index) => {
+    const row = document.createElement('li');
+    const label = document.createElement('span');
+    label.className = 'cache-path';
+    label.textContent = label.title = dir;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ghost mini';
+    remove.textContent = '移除';
+    remove.setAttribute('aria-label', '移除监控目录 ' + dir);
+    remove.dataset.watchIndex = index;
+    remove.disabled = watchState.busy;
+    row.append(label, remove);
+    return row;
+  }));
+  $('#watchStatus').textContent = watchState.status;
+  $('#setAutoSyncDirs').checked = S.settings.autoSyncDirs;
+  $('#btnWatchAdd').disabled = watchState.busy;
+  $('#btnWatchSync').disabled = watchState.busy || !dirs.length;
+  $('#btnWatchPrune').disabled = watchState.busy;
+}
+
+async function syncLocalLibrary({ prune = false, silent = false } = {}) {
+  if (watchState.busy || (!prune && !S.settings.watchDirs.length)) return;
+  const known = Object.fromEntries(S.tracks.filter(isLocalFile)
+    .map(track => [track.path, { mtimeMs: track.mtimeMs, size: track.size }]));
+  const baseline = new Map(Object.entries(known).map(([file, info]) => [localPathKey(file), info]));
+  watchState.busy = true;
+  watchState.status = prune ? '正在检查本地曲目…' : '正在同步监控目录…';
+  renderWatchDirs();
+  let notify = !silent;
+  try {
+    if (prune) {
+      const result = await window.api.pruneMissing(Object.keys(known));
+      if (!result?.ok) throw new Error('检查失败');
+      const { removed } = applyLocalLibraryChanges([], result.missing, baseline);
+      watchState.status = `已检查 ${result.checked} 首 · 清理 ${removed} 首`;
+    } else {
+      const result = await window.api.syncWatchDirs(S.settings.watchDirs, known);
+      if (!result?.ok) throw new Error('同步失败');
+      const { added, updated, removed } = applyLocalLibraryChanges([...result.added, ...result.updated], result.removedPaths, baseline);
+      watchState.status = `新增 ${added} · 更新 ${updated} · 跳过 ${result.skipped} · 清理 ${removed}`;
+      if (result.missingDirs.length) watchState.status += ` · ${result.missingDirs.length} 个目录不可用`;
+      notify ||= !!(added || updated || removed);
+    }
+  } catch {
+    watchState.status = prune ? '检查失效曲目失败' : '同步监控目录失败';
+  } finally {
+    watchState.busy = false;
+    renderWatchDirs();
+    if (notify) toast(watchState.status);
+    if (watchState.resync) {
+      watchState.resync = false;
+      void syncLocalLibrary();
+    }
+  }
 }
 
 /* ------------------------------------------------------- 播放时钟与逐帧渲染 */
@@ -6029,11 +6510,29 @@ function renderFrameAt(t) {
 }
 
 function renderFrameOnce() {
-  renderFrameAt(pbTime());
+  const t = pbTime();
+  window.P2?.syncDlyr(t);
+  if (!isPlayerWindowBackground()) renderFrameAt(t);
+}
+
+function isPlayerWindowBackground() {
+  return document.hidden || window.P2?.state.winBg === true;
+}
+
+function syncFrameVisibility() {
+  if (isPlayerWindowBackground()) {
+    stopFrame();
+    finishAudioFade?.();
+  } else if (!pbPaused()) {
+    if (!S.excl.active) syncClock();
+    startFrame();
+  } else {
+    renderFrameOnce();
+  }
 }
 
 function startFrame() {
-  if (rafId || document.hidden) return;
+  if (rafId || isPlayerWindowBackground()) return;
   rafId = requestAnimationFrame(frame);
 }
 
@@ -6044,7 +6543,7 @@ function stopFrame() {
 }
 
 function frame(now) {
-  if (document.hidden || (pbPaused() && !S.seekDrag)) {
+  if (isPlayerWindowBackground() || (pbPaused() && !S.seekDrag)) {
     rafId = 0;
     return;
   }
@@ -6245,40 +6744,17 @@ function bind() {
   });
 
   $('#volRange').oninput = e => {
-    cancelAudioFade();
     S.settings.volume = Number(e.target.value) / 100;
-    audio.volume = S.settings.volume;
     S.settings.muted = false;
-    audio.muted = false;
     $('#muteMark').classList.remove('on');
     saveSettings();
-    if (S.excl && S.excl.active && window.api && window.api.exclVolume) {
-      window.api.exclVolume(S.settings.volume, false).then(r => {
-        if (r && r.ok && S.excl.info) {
-          S.excl.info.bitPerfect = !!r.bitPerfect;
-          if (r.volumeMode) S.excl.info.volumeMode = r.volumeMode;
-          if (typeof r.hwVolumeAvailable === 'boolean') S.excl.info.hwVolumeAvailable = r.hwVolumeAvailable;
-          if ($('#popFmt').classList.contains('show')) renderFmtPopover();
-        }
-      }).catch(() => {});
-    }
+    applyPlaybackGain();
   };
   $('#muteRow').onclick = () => {
-    cancelAudioFade();
     S.settings.muted = !S.settings.muted;
-    audio.muted = S.settings.muted;
     $('#muteMark').classList.toggle('on', S.settings.muted);
     saveSettings();
-    if (S.excl && S.excl.active && window.api && window.api.exclVolume) {
-      window.api.exclVolume(S.settings.volume, !!S.settings.muted).then(r => {
-        if (r && r.ok && S.excl.info) {
-          S.excl.info.bitPerfect = !!r.bitPerfect;
-          if (r.volumeMode) S.excl.info.volumeMode = r.volumeMode;
-          if (typeof r.hwVolumeAvailable === 'boolean') S.excl.info.hwVolumeAvailable = r.hwVolumeAvailable;
-          if ($('#popFmt').classList.contains('show')) renderFmtPopover();
-        }
-      }).catch(() => {});
-    }
+    applyPlaybackGain();
   };
 
   // 进度条
@@ -6356,9 +6832,7 @@ function bind() {
     startFrame();
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopFrame();
-    else if (!pbPaused()) { syncClock(); startFrame(); }
-    else renderFrameOnce();
+    if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
   });
   if (window.api && window.api.onExclEvent) {
     window.api.onExclEvent(ev => {
@@ -6368,6 +6842,7 @@ function bind() {
         const nextPos = Number(ev.pos) || 0;
         S.excl.pos = nextPos;
         if (Number(ev.dur) > 0) S.excl.dur = Number(ev.dur);
+        // 主窗在后台时，桌面歌词定时器也依赖这个时钟的校准。
         if (!S.seekDrag && !pbPaused()) {
           samplePlaybackHistory(true, nextPos, S.excl.dur);
           const now = performance.now();
@@ -6405,6 +6880,7 @@ function bind() {
         if (!S.excl.active) return;
         S.excl.playing = false;
         S.excl.pos = S.excl.dur || S.excl.pos;
+        window.P2?.syncBgLoop();
         finishHistoryPlayback(true, S.excl.pos, S.excl.dur);
         if (window.P2 && window.P2.onTrackEnded()) return;
         if (S.settings.playMode === 'one') {
@@ -6539,7 +7015,7 @@ function bind() {
       return;
     }
     if (e.code === 'Space' && e.target.closest?.(
-      '[data-fav], [data-next], [data-qsrc], .lib-action, #plImport, #plExport, #btnLyrMatch, #btnLyrEmptyMatch, #popLyrMatch button'
+      '[data-fav], [data-next], [data-qsrc], .lib-action, #plImport, #plExport, #btnLyrMatch, #btnLyrEmptyMatch, #popLyrMatch button, #dSet button'
     )) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     else if (e.code === 'ArrowRight') seek(5);
@@ -6581,12 +7057,7 @@ function bind() {
   const geo = $('#inGeo');
   geo.onchange = commitGeo;
   geo.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); geo.blur(); } };
-  $('#swKeys').classList.toggle('on', !!S.settings.globalKeys);
-  $('#swKeys').onclick = () => {
-    S.settings.globalKeys = !S.settings.globalKeys;
-    $('#swKeys').classList.toggle('on', S.settings.globalKeys);
-    registerGlobalKeys(); saveSettings();
-  };
+  bindKeySettings();
   /* 歌词翻译：即时生效 —— 只切 body 上的一个类，不动音频、不重发歌词请求。
    * 行高会跟着变，所以顺手把当前句重新居中一次。 */
   $('#swTr').onclick = () => {
@@ -6610,6 +7081,48 @@ function bind() {
   if (swGapless) {
     swGapless.onclick = () => toggleGapless(!S.settings.gapless);
   }
+  function updateReplayGain() {
+    renderReplayGainSettings();
+    saveSettings();
+    applyPlaybackGain();
+  }
+  $('#setRgMode').onchange = e => {
+    S.settings.replayGain = e.target.value;
+    updateReplayGain();
+  };
+  $('#setRgPreamp').oninput = e => {
+    S.settings.rgPreamp = Number(e.target.value);
+    updateReplayGain();
+  };
+  $('#setRgBypass').onchange = e => {
+    S.settings.rgBypassBitPerfect = e.target.checked;
+    updateReplayGain();
+  };
+  $('#setAutoSyncDirs').onchange = e => {
+    S.settings.autoSyncDirs = e.target.checked;
+    saveSettings();
+  };
+  $('#btnWatchAdd').onclick = async () => {
+    const dirs = await window.api.pickFolder().catch(() => []);
+    if (!dirs.length) return;
+    const known = new Set(S.settings.watchDirs.map(localPathKey));
+    const added = dirs.filter(dir => !known.has(localPathKey(dir)));
+    if (!added.length) { toast('监控目录已添加'); return; }
+    S.settings.watchDirs.push(...added);
+    saveSettings();
+    renderWatchDirs();
+    if (watchState.busy) watchState.resync = true;
+    else void syncLocalLibrary();
+  };
+  $('#watchDirs').onclick = e => {
+    const remove = e.target.closest('button[data-watch-index]');
+    if (!remove || watchState.busy) return;
+    S.settings.watchDirs.splice(Number(remove.dataset.watchIndex), 1);
+    saveSettings();
+    renderWatchDirs();
+  };
+  $('#btnWatchSync').onclick = () => syncLocalLibrary();
+  $('#btnWatchPrune').onclick = () => syncLocalLibrary({ prune: true });
   const btnLyrMinus = $('#btnLyrMinus');
   const btnLyrPlus = $('#btnLyrPlus');
   const btnLyrReset = $('#btnLyrReset');
@@ -6734,11 +7247,13 @@ function bind() {
   window.addEventListener('beforeunload', flushSettings);
 
   window.api.onGlobalKey(id => {
+    if (recordingKey || registeringKeys) return;
     if (id === 'toggle') togglePlay();
     else if (id === 'prev') prev();
     else if (id === 'next') next();
     else if (id === 'volUp') stepVolume(0.02);
     else if (id === 'volDown') stepVolume(-0.02);
+    else if (id === 'dlyrLock') window.P2?.toggleDlyrLock();
   });
   if (window.api.onPlayerCmd) {
     window.api.onPlayerCmd(cmd => {
@@ -6750,7 +7265,7 @@ function bind() {
   window.api.onWinState(s => {
     if (typeof s.fullscreen === 'boolean') applyFs(s.fullscreen);
     if (typeof s.maximized === 'boolean') $('#wMax').title = s.maximized ? '还原' : '最大化';
-    if (window.P2) window.P2.onWinState(s);
+    if (window.P2?.onWinState(s)) syncFrameVisibility();
   });
 
   if ('mediaSession' in navigator) {
@@ -6771,20 +7286,18 @@ function bind() {
 }
 
 function stepVolume(delta) {
-  cancelAudioFade();
   S.settings.volume = clamp(S.settings.volume + delta, 0, 1);
-  audio.volume = S.settings.volume;
   $('#volRange').value = Math.round(S.settings.volume * 100);
   saveSettings();
-  if (S.excl && S.excl.active && window.api && window.api.exclVolume) {
-    window.api.exclVolume(S.settings.volume, !!S.settings.muted).then(r => {
-      if (r && r.ok && S.excl.info) {
-        S.excl.info.bitPerfect = !!r.bitPerfect;
-        if (r.volumeMode) S.excl.info.volumeMode = r.volumeMode;
-        if (typeof r.hwVolumeAvailable === 'boolean') S.excl.info.hwVolumeAvailable = r.hwVolumeAvailable;
-      }
-    }).catch(() => {});
-  }
+  applyPlaybackGain();
+}
+
+function renderReplayGainSettings() {
+  const preamp = S.settings.rgPreamp;
+  $('#setRgMode').value = S.settings.replayGain;
+  $('#setRgPreamp').value = preamp;
+  $('#setRgPreampVal').value = `${preamp > 0 ? '+' : ''}${preamp} dB`;
+  $('#setRgBypass').checked = S.settings.rgBypassBitPerfect;
 }
 
 function syncToggles() {
@@ -7391,6 +7904,7 @@ function idnInit() {
   const hadPlaylist = Object.prototype.hasOwnProperty.call(saved, 'playlist');
   if (!S.settings || typeof S.settings !== 'object') S.settings = { ...FALLBACK_SETTINGS };
   S.settings = { ...FALLBACK_SETTINGS, ...S.settings };
+  S.settings.keyMap = M7Settings.normalizeKeyMap(S.settings.keyMap);
   // 手改过 settings.json 的人什么都能写出来：只保留类型/范围可信的值，
   // 否则 audio.volume 超范围会直接抛 IndexSizeError。
   S.settings.volume = clamp(Number(S.settings.volume), 0, 1);
@@ -7402,6 +7916,11 @@ function idnInit() {
   if (typeof S.settings.autoCheckUpdate !== 'boolean') S.settings.autoCheckUpdate = true;
   S.settings.usbExclusive = !!S.settings.usbExclusive;
   if (typeof S.settings.exclusiveDeviceId !== 'string') S.settings.exclusiveDeviceId = '';
+  if (!['off', 'track', 'album'].includes(S.settings.replayGain)) S.settings.replayGain = 'off';
+  S.settings.rgPreamp = Math.round(clamp(Number(S.settings.rgPreamp) || 0, -6, 6) * 2) / 2;
+  S.settings.rgBypassBitPerfect = S.settings.rgBypassBitPerfect !== false;
+  S.settings.watchDirs = Array.isArray(S.settings.watchDirs) ? S.settings.watchDirs.filter(dir => typeof dir === 'string' && dir) : [];
+  S.settings.autoSyncDirs = S.settings.autoSyncDirs !== false;
   S.settings.playlist = plNormalize(S.settings.playlist);
   if (!['auto', 'dark', 'light'].includes(S.settings.theme)) S.settings.theme = 'auto';
   S.settings.lat = Number.isFinite(Number(S.settings.lat)) ? clamp(Number(S.settings.lat), -89.9, 89.9) : 31.2304;
@@ -7417,6 +7936,8 @@ function idnInit() {
   plBind();                             // 播放列表入口（原音质标签位置）
   if (window.P2) window.P2.init();
   syncToggles();
+  renderReplayGainSettings();
+  renderWatchDirs();
   plSyncBadge();
   applyTransVisibility();               // 先按上次的选择定好译文显隐，再画歌词
   setSource('local');
@@ -7448,7 +7969,13 @@ function idnInit() {
   renderLibrary();
   plSyncBadge();
   renderPl();
-  restorePos();                          // 摆好播放头但不自动出声
+  if (window.api.consumeOpenFiles) {
+    window.api.onOpenFiles(files => enqueueOpenFiles(files));
+    enqueueOpenFiles(window.api.consumeOpenFiles().catch(() => []), true);
+  } else restorePos();
+  setTimeout(() => {
+    if (S.settings.autoSyncDirs && S.settings.watchDirs.length) void syncLocalLibrary({ silent: true });
+  }, 2000);
   syncTaskbarState(true);
   healNetCovers();                       // 补齐老数据里缺失的网易云封面（后台跑，不挡启动）
 
