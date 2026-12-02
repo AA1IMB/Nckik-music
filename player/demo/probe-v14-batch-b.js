@@ -199,7 +199,8 @@ function runNativeEngine(cold) {
     return [message.id, message];
   }));
   const ping = replies.get(1), load = replies.get(2), volume = replies.get(3);
-  check('原生引擎 ping 返回当前协议版本', ping?.ok && ping.version === '1.3.0', ping);
+  const pkgVer = String(require('../package.json').version || '1.4.0');
+  check('原生引擎 ping 返回当前协议版本', ping?.ok && ping.version === pkgVer, ping);
   const unavailable = ['DEVICE_NOT_FOUND', 'AUDIO_CLIENT_FAILED', 'DEVICE_IN_USE',
     'FORMAT_UNSUPPORTED', 'EXCLUSIVE_INIT_FAILED'];
   if (unavailable.includes(load?.code)) console.log('  独占端点不可用，继续验证参数协议 · ' + load.code);

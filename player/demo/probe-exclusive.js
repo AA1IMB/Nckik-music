@@ -229,7 +229,7 @@ const mockNeSrv = http.createServer((req, res) => {
   ok('player/bin/nckik-audio.exe 存在且体积小于 2MB', !!exeStat && exeStat.size > 50000 && exeStat.size < 2 * 1024 * 1024, exeStat ? `${(exeStat.size / 1024).toFixed(1)} KB` : 'missing');
 
   const verTxt = await js(`document.querySelector('#verNum')?.textContent || ''`);
-  ok('版本号已升级至 v1.3.0', pkgVer === '1.3.0' && verTxt.includes('1.3.0'), `pkg=${pkgVer}, ui=${verTxt}`);
+  ok(`版本号与 package.json 一致 (v${pkgVer})`, !!pkgVer && verTxt.includes(pkgVer), `pkg=${pkgVer}, ui=${verTxt}`);
 
   const st0 = await js(`window.api.exclStatus()`);
   const sw0 = await js(`({ hasSw: !!document.querySelector('#swUsbExcl'), on: document.querySelector('#swUsbExcl')?.classList.contains('on') })`);
