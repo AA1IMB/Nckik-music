@@ -460,7 +460,8 @@ function verifyPortable(data) {
       && !value.toLowerCase().includes(tmp.toLowerCase()) && !value.includes(secret);
     return value === null || typeof value !== 'object' || Object.entries(value).every(([key, v]) => !forbidden.test(key) && safe(key) && safe(v));
   }
-  check('备份顶层结构、版本和安全设置白名单准确', data.schema === 'nckik-backup' && data.version === 1 && data.appVersion === '1.4.0'
+  const pkgVer = String(require('../package.json').version || '1.5.0');
+  check('备份顶层结构、版本和安全设置白名单准确', data.schema === 'nckik-backup' && data.version === 1 && data.appVersion === pkgVer
     && equal(Object.keys(data.settings).sort(), backupKeys.slice().sort()) && data.settings.autoSourceFallback === true);
   check('备份无本机路径、设备字段、封面 base64 或凭据', safe(data));
   check('歌词偏移仅保留在线前缀键', equal(data.settings.lyricOffsets, { [gray.path]: 0.5, [trial.path]: -1 }));

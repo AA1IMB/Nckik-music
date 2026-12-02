@@ -1,2 +1,0 @@
-de76da35d7f56fd9852880855c8871df1d9093ffbbc1bec578f79fda7a10939a  NckiksMusic-Setup-1.4.0.exe
-a3f48d970bcb962b7e408ef4ca689cba58b575bc8667cfbafed7739d254dce8b  NckiksMusic-Portable-1.4.0.exe

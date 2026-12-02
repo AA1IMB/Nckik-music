@@ -2,18 +2,16 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
-## [Unreleased]
+## [1.5.0] - 2026-12-02
 
-### v1.5.0 · Batch A + Batch B
-
-#### Added（新增）
+### Added（新增）
 
 - S1 支持跨源自定义歌单，可将本地曲目和不同平台的曲目收录到同一歌单。
 - S2 支持灰歌和短时试听的自动跨源匹配，以及手动换源和还原原源。
 - S3 支持导出 `.nckik-backup.json` 脱敏迁移包，在目标设备预览后合并或覆盖导入。
 - S5 增加开源合规与贡献文档，以及运行语法检查、类型检查和单元测试的 GitHub Actions CI。
 
-#### Changed（变更）
+### Changed（变更）
 
 - S4 将歌词、ReplayGain、歌单编解码和队列规则抽到零依赖的跨平台共享核心 `player/core/`，新增 `test-core.mjs` 验证行为和依赖边界。
 - S5 将开发说明和工具中的本机个人路径改为可移植写法。
