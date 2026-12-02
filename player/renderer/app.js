@@ -56,6 +56,7 @@ function deactivateExclusive(stopNative = true) {
 const S = {
   tracks: [],                       // 曲库（素材库）：导入/搜索得到的曲目，不决定播放顺序
   libIndex: new Map(),              // path -> track，队列解析用 O(1) 定位
+  libPosIndex: new Map(),           // path -> 曲库下标
   q: [],                            // 播放队列：settings.playlist 的运行时投影，等长同序
   qIndex: new Map(),                // 曲目 id → 第一次出现的队列下标
   shufPool: new Set(),              // 随机播放「本轮还没播过」的 id 池（存 id 不存下标）
@@ -75,6 +76,8 @@ const S = {
   lastLy: -1,
   lnNodes: [],
   lnChars: [],                     // 每行的字节点数组（没有逐字数据的行是 null）
+  lnGaps: [],                      // 每行的空档节点
+  curChLine: -1,                   // 上次逐字填充所在的行
   curCh: -2,                       // 当前正在填的字下标：-2 还没开始，n 已完成 n 个
   curFrac: -1,                     // 当前字内的比例，避免每帧重复写同一个样式值
   gapNode: null,                   // 正在演的空档「…」节点（没有就是 null）
@@ -138,12 +141,20 @@ function trackSearchKey(t) {
 
 function rebuildLibIndex() {
   S.libIndex = new Map();
-  for (const t of S.tracks) {
+  S.libPosIndex = new Map();
+  S.tracks.forEach((t, i) => {
     if (t && t.path) {
       S.libIndex.set(t.path, t);
+      if (!S.libPosIndex.has(t.path)) S.libPosIndex.set(t.path, i);
       trackSearchKey(t);
     }
-  }
+  });
+}
+
+function libTrackPosition(t) {
+  const i = S.libPosIndex.get(t.path);
+  if (i !== undefined && S.tracks[i] === t) return i;
+  return S.tracks.indexOf(t);
 }
 
 /* path → track。表里没有就回曲库线性找一次并补进表：
@@ -1050,6 +1061,8 @@ function renderLyrics() {
   box.innerHTML = '';
   S.lnNodes = [];
   S.lnChars = [];
+  S.lnGaps = [];
+  S.curChLine = -1;
   S.curCh = -2;
   S.curFrac = -1;
   S.gapNode = null;
@@ -1105,6 +1118,7 @@ function renderLyrics() {
     gapText.textContent = '…';
     gap.appendChild(gapText);
     tx.appendChild(gap);
+    S.lnGaps.push(gap);
     d.appendChild(tx);
     /* 译文：只有真的对齐上了、且不是空白才建节点。它是纯静态文本，不参与 --p、
      * 不参与空档判定 —— 逐字填充与「…」永远只作用在原文那一层。
@@ -1116,14 +1130,6 @@ function renderLyrics() {
       tr.textContent = trText;
       d.appendChild(tr);
     }
-    d.addEventListener('click', () => {
-      if (!audio.src && !(S.excl && S.excl.active) && !curTrack()) return;
-      const target = Math.max(0, l.t - curLyricOffset());
-      const dur = pbDuration() || target;
-      pbSeek(clamp(target, 0, Math.max(dur, target)));
-      syncClock();
-      renderFrameOnce();
-    });
     frag.appendChild(d);
     S.lnNodes.push(d);
   });
@@ -1132,14 +1138,23 @@ function renderLyrics() {
 
 function currentLineIndex(t = pbTime()) {
   const arr = S.lyrics;
+  const at = t + 0.04;
+  const prev = S.lastLy;
+  if (prev >= 0 && prev < arr.length) {
+    const next = prev + 1;
+    if (arr[prev].t <= at && (next === arr.length || at < arr[next].t)) return prev;
+    if (next < arr.length && arr[next].t <= at
+        && (next + 1 === arr.length || at < arr[next + 1].t)) return next;
+  }
   let lo = 0, hi = arr.length - 1, idx = -1;
   while (lo <= hi) {                 // 二分，长歌词也不至于每帧线性扫
     const mid = (lo + hi) >> 1;
-    if (arr[mid].t <= t + 0.04) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+    if (arr[mid].t <= at) { idx = mid; lo = mid + 1; } else hi = mid - 1;
   }
   return idx;
 }
 
+let lyricPadTop;
 function centerLine(i) {
   const box = $('#lnInner');
   const col = box.parentElement;
@@ -1150,16 +1165,18 @@ function centerLine(i) {
   // (容器高 − 本行高)/2 算，长句折行时 padding 会突变，而 padding 不受
   // transition 管、transform 有 0.55s 过渡，两者叠在一起，切行时能看见
   // 歌词「先跳一下再滑过去」。固定半高后只有 transform 在动。
-  const pad = Math.max(0, Math.round(col.clientHeight / 2));
+  const height = col.clientHeight;
+  const pad = Math.max(0, Math.round(height / 2));
   if (box.dataset.pad !== String(pad)) {
     box.style.paddingTop = pad + 'px';
     box.style.paddingBottom = pad + 'px';
     box.dataset.pad = String(pad);
+    lyricPadTop = undefined;
   }
   // offsetTop 从列的 padding 盒算起，而中轴要的是整列（含 padding）的中线，
   // 少补这一项，窗口模式下每一句都会整体偏低 8px（列有 padding-top: 8px）
-  const padTop = parseFloat(getComputedStyle(col).paddingTop) || 0;
-  const y = el.offsetTop + el.offsetHeight / 2 + padTop - col.clientHeight / 2;
+  lyricPadTop ??= parseFloat(getComputedStyle(col).paddingTop) || 0;
+  const y = el.offsetTop + el.offsetHeight / 2 + lyricPadTop - height / 2;
   box.style.transform = 'translateY(' + (-y) + 'px)';
 }
 
@@ -1229,10 +1246,17 @@ function paintChars(i, chIdx, frac) {
   const spans = S.lnChars[i];
   const chars = S.lyrics[i] && S.lyrics[i].chars;
   if (!spans || !chars || !chars.length) return;
-  if (chIdx !== S.curCh) {
-    for (let j = 0; j < spans.length; j++) {
-      spans[j].style.setProperty('--p', (j < chIdx ? 100 : 0) + '%');
+  const sameLine = S.curChLine === i;
+  // 尚未开唱时沿用样式表的初始值，已填过的行在回跳时清空。
+  if (chIdx !== S.curCh || (!sameLine && chIdx >= 0)) {
+    if (sameLine && S.curCh >= 0 && chIdx > S.curCh && chIdx <= spans.length) {
+      for (let j = S.curCh; j < chIdx; j++) spans[j].style.setProperty('--p', '100%');
+    } else {
+      for (let j = 0; j < spans.length; j++) {
+        spans[j].style.setProperty('--p', j < chIdx ? '100%' : '0%');
+      }
     }
+    S.curChLine = i;
     S.curCh = chIdx;
     S.curFrac = -1;
   }
@@ -1250,8 +1274,7 @@ function paintChars(i, chIdx, frac) {
  * 再用 GAP_FADE 秒平滑收没 —— 不做放大缩小的脉冲，节奏完全由时间轴决定。
  * 透明度逐帧写、不交给 CSS transition：seek 之后要立刻对上，不能被过渡拖住。 */
 function paintGap(at, t, from, to) {
-  const node = S.lnNodes[at];
-  const gap = node && node.querySelector('.gap');
+  const gap = S.lnGaps[at] || S.lnNodes[at]?.querySelector('.gap');
   if (!gap) return;
   if (gap !== S.gapNode) {
     hideGap();                            // 换了一句：先把上一行的收掉
@@ -1298,6 +1321,7 @@ function updateLyric(t) {
       centerLine(i);
     }
     S.lastLy = i;
+    S.curChLine = -1;
     S.curCh = -2;
     S.curFrac = -1;
     if (i >= 0) centerAfterGrow(i);
@@ -2118,19 +2142,20 @@ function markCurrent() {
   if (markedEl) markedEl.classList.remove('on');
   markedEl = null;
   const t = S.i >= 0 ? curTrack() : null;
-  if (!t) { plSyncBadge(); return; }
   /* 曲库行按曲库下标定位（S.i 现在是队列下标，所以要先翻回曲库下标）；
    * 网易云的搜索/歌单列表没有下标，只能按曲目 id 找。 */
-  const libIdx = S.tracks.indexOf(t);
-  markedEl = (isNet(t) ? $(`#libList .item[data-ne="${t.netId}"]`) : null)
-    || (isBil(t) ? $(`#libList .item[data-bil="${esc(bilBvidOf(t))}"]`) : null)
-    || (libIdx >= 0 ? $(`#libList .item[data-i="${libIdx}"]`) : null);
+  if (t) {
+    const libIdx = libTrackPosition(t);
+    markedEl = (isNet(t) ? $(`#libList .item[data-ne="${t.netId}"]`) : null)
+      || (isBil(t) ? $(`#libList .item[data-bil="${esc(bilBvidOf(t))}"]`) : null)
+      || (libIdx >= 0 ? $(`#libList .item[data-i="${libIdx}"]`) : null);
+  }
   if (markedEl) markedEl.classList.add('on');
   if ($('#popPl').classList.contains('show') && PL.view === 'list') renderPlRows();
   plSyncBadge();
 }
 function updateRowDuration(t) {
-  const i = S.tracks.indexOf(t);
+  const i = libTrackPosition(t);
   const el = $(`#libList .r[data-dur="${i}"]`);
   if (el) el.textContent = durationText(t);
 }
@@ -2153,6 +2178,22 @@ const PL_BUF = 6;         // 上下各多画几行，滚动时不至于出现白
 const PL = { view: 'list', ask: null, busy: false, sources: [], cands: [] };
 
 const plItems = () => (Array.isArray(S.settings.playlist) ? S.settings.playlist : []);
+const plIdIndex = new Map();
+let plVersion = 0;
+let plIndexed = null;
+let plRendered = null;
+let plScrollRaf = null;
+
+function plIndexOf(id, items = plItems()) {
+  if (!plIndexed || plIndexed.items !== items || plIndexed.length !== items.length || plIndexed.version !== plVersion) {
+    plIdIndex.clear();
+    items.forEach((item, i) => {
+      if (!plIdIndex.has(item.id)) plIdIndex.set(item.id, i);
+    });
+    plIndexed = { items, length: items.length, version: plVersion };
+  }
+  return plIdIndex.get(id) ?? -1;
+}
 
 function plToItem(t) {
   const it = {
@@ -2192,19 +2233,21 @@ function plNormalize(list) {
 }
 
 function plSave() {
+  plVersion++;
   saveSettings();
   plSyncBadge();
 }
 
 /* 入口按钮上的角标 + 「当前曲目在列表里」的高亮 */
 function plSyncBadge() {
-  const n = plItems().length;
+  const items = plItems();
+  const n = items.length;
   const num = $('#plNum');
   if (num) num.textContent = n > 99 ? '99+' : String(n);
   const btn = $('#btnPl');
   if (btn) {
     const cur = curTrack();
-    btn.classList.toggle('live', !!cur && plItems().some(x => x.id === cur.path));
+    btn.classList.toggle('live', !!cur && plIndexOf(cur.path, items) >= 0);
   }
 }
 
@@ -2214,8 +2257,6 @@ function renderPl() {
   if (!pop.classList.contains('show')) return;
 
   const items = plItems();
-  const cur = curTrack();
-  const curId = cur ? cur.path : '';
   $('#plCount').textContent = items.length ? items.length + ' 首' : '空';
   $('#plClear').disabled = !items.length;
 
@@ -2226,6 +2267,9 @@ function renderPl() {
    *   「点了选择歌单、一滚又跳回播放列表，再点一下就开始放歌」。
    * - `#plAsk` 的确认条同理：从列表切到选择面板时不该还挂着上一步的确认。 */
   body.onscroll = null;
+  if (plScrollRaf !== null) cancelAnimationFrame(plScrollRaf);
+  plScrollRaf = null;
+  plRendered = null;
   if (PL.view === 'pick') { $('#plAsk').innerHTML = ''; return renderPlPick(body); }
   if (PL.view === 'add') { $('#plAsk').innerHTML = ''; return renderPlAdd(body); }
 
@@ -2235,12 +2279,15 @@ function renderPl() {
       + '<button class="ghost mini" data-pl="yes">' + esc(PL.ask.ok) + '</button></div></div>'
     : '';
 
-  if (!items.length) {
-    body.innerHTML = '<div class="pl-empty">播放列表是空的'
-      + '<small>「选择歌单」整单载入 · 「插入歌曲」逐首添加</small></div>';
-  } else {
-    renderPlRows();
-    body.onscroll = renderPlRows;       // 只重画可视窗口，滚动本身不再产生 DOM
+  renderPlRows();
+  if (items.length) {
+    body.onscroll = () => {
+      if (plScrollRaf !== null) return;
+      plScrollRaf = requestAnimationFrame(() => {
+        plScrollRaf = null;
+        if (pop.classList.contains('show') && PL.view === 'list') renderPlRows();
+      });
+    };
     scrollCurIntoView();
   }
   $('#plNote').textContent = '点条目播放 · ↑↓ 调顺序 · × 只从本列表移除，不改动源歌单';
@@ -2252,12 +2299,21 @@ function renderPlRows() {
   const body = $('#plBody');
   if (!body) return;
   const items = plItems();
-  if (!items.length) return;
+  if (!items.length) {
+    if (plRendered?.length === 0) return;
+    body.innerHTML = '<div class="pl-empty">播放列表是空的'
+      + '<small>「选择歌单」整单载入 · 「插入歌曲」逐首添加</small></div>';
+    plRendered = { length: 0 };
+    return;
+  }
   const cur = curTrack();
   const curId = cur ? cur.path : '';
   const viewH = body.clientHeight || 300;
-  const first = Math.max(0, Math.floor(body.scrollTop / PL_ROW_H) - PL_BUF);
+  const scrollTop = Math.min(body.scrollTop, Math.max(0, items.length * PL_ROW_H - viewH));
+  const first = Math.max(0, Math.floor(scrollTop / PL_ROW_H) - PL_BUF);
   const last = Math.min(items.length, first + Math.ceil(viewH / PL_ROW_H) + PL_BUF * 2);
+  if (plRendered && plRendered.first === first && plRendered.last === last && plRendered.curId === curId
+      && plRendered.items === items && plRendered.length === items.length && plRendered.version === plVersion) return;
 
   const parts = ['<div class="pl-pad" style="height:' + (first * PL_ROW_H) + 'px"></div>'];
   for (let i = first; i < last; i++) {
@@ -2273,14 +2329,14 @@ function renderPlRows() {
   }
   parts.push('<div class="pl-pad" style="height:' + Math.max(0, (items.length - last) * PL_ROW_H) + 'px"></div>');
   body.innerHTML = parts.join('');
+  plRendered = { first, last, curId, items, length: items.length, version: plVersion };
 }
 
 function scrollCurIntoView() {
   const body = $('#plBody');
-  const items = plItems();
   const cur = curTrack();
   if (!body || !cur) return;
-  const at = items.findIndex(x => x.id === cur.path);
+  const at = plIndexOf(cur.path);
   if (at < 0) return;
   const top = at * PL_ROW_H;
   if (top < body.scrollTop || top + PL_ROW_H > body.scrollTop + body.clientHeight) {
@@ -2970,11 +3026,14 @@ function patchBilCid(qi, k, cid) {
   const n = Number(cid) || 0;
   if (!n || !k || n === Number(k.bilCid)) return;
   const oldPath = k.path;
+  const libIdx = libTrackPosition(k);
   k.bilCid = n;
   k.path = 'bil:' + k.bilBvid + ':' + n;
   if (oldPath !== k.path && S.libIndex) {
     S.libIndex.delete(oldPath);
     S.libIndex.set(k.path, k);
+    if (S.libPosIndex.get(oldPath) === libIdx) S.libPosIndex.delete(oldPath);
+    if (libIdx >= 0 && libIdx < (S.libPosIndex.get(k.path) ?? Infinity)) S.libPosIndex.set(k.path, libIdx);
   }
   const row = S.q[qi];
   if (row) {
@@ -2983,7 +3042,7 @@ function patchBilCid(qi, k, cid) {
     indexQueue();  // 补齐 cid 后可能与另一行同名，仍以第一行为准
   }
   const list = plItems();
-  const at = list.findIndex(x => x.id === oldPath);
+  const at = plIndexOf(oldPath, list);
   if (at >= 0) { list[at] = plToItem(k); S.settings.playlist = list; plSave(); }
   if (S.shufPool) {
     if (S.shufPool.delete(oldPath)) S.shufPool.add(k.path);
@@ -3082,18 +3141,33 @@ function bilFavRowHTML(f) {
 
 /* 文件夹封面：与列表缩略图同一条路（bilCover 取 120px），失败就留着首字磁贴，
  * 不报错、不重试到死 —— 收藏夹的可用性不依赖封面。 */
+const bilFavCoverQueue = [];
+let bilFavCoverRunning = 0;
 function bilPaintFavCovers() {
   const els = $$('#bilHome .pth[data-cover]');
   for (const el of els) {
     const url = el.dataset.cover;
     if (!url || el.dataset.done) continue;
     el.dataset.done = '1';
+    bilFavCoverQueue.push([el, url]);
+  }
+  pumpBilFavCovers();
+}
+
+function pumpBilFavCovers() {
+  while (bilFavCoverRunning < 4 && bilFavCoverQueue.length) {
+    const [el, url] = bilFavCoverQueue.shift();
+    if (!el.isConnected) continue;
+    bilFavCoverRunning++;
     window.api.bilCover(url, 120).then(r => {
       if (r && r.ok && r.dataUrl && el.isConnected) {
         el.style.backgroundImage = 'url("' + r.dataUrl + '")';
         el.classList.add('img');
       }
-    }).catch(() => { /* 没封面不影响点进收藏夹 */ });
+    }).catch(() => { /* 没封面不影响点进收藏夹 */ }).finally(() => {
+      bilFavCoverRunning--;
+      pumpBilFavCovers();
+    });
   }
 }
 
@@ -3747,6 +3821,7 @@ function addTrack(t) {
   trackSearchKey(t);
   S.tracks.push(t);
   S.libIndex.set(t.path, t);        // 队列靠这张表解析曲目，新加的必须立刻可用
+  S.libPosIndex.set(t.path, S.tracks.length - 1);
   return S.tracks.length - 1;
 }
 
@@ -4331,7 +4406,7 @@ async function handleGaplessAdvanced(ev) {
   maybeQueueGaplessNext(false);
 
   // 异步刷新封面、主色与歌词（完整复用 playAt 的本地 / 网易云 / B站 / QQ / 酷狗封面逻辑）
-  try {
+  async function refreshArt() {
     let art = null;
     const net = isNet(k);
     const bilT = isBil(k);
@@ -4341,6 +4416,7 @@ async function handleGaplessAdvanced(ev) {
       try {
         const am = k.albumMid || albumMidOf(k, 'qq');
         const m = await window.api.accMeta(k.path, am);
+        if (seq !== loadSeq) return;
         if (m && m.ok) {
           art = m.cover || null;
           if (m.codec) k.codec = m.codec;
@@ -4373,9 +4449,9 @@ async function handleGaplessAdvanced(ev) {
     }
     if (S.i === ni && seq === loadSeq) paintMeta();
     renderMediaSession();
-  } catch {}
+  }
 
-  try {
+  async function refreshLyrics() {
     const cachedLy = lyricPrefetch.get(k.path);
     if (cachedLy) lyricPrefetch.delete(k.path);
     const ly = cachedLy || await window.api.trackLyric(k.path);
@@ -4386,7 +4462,9 @@ async function handleGaplessAdvanced(ev) {
     renderLyrics();
     if (S.lyrics.length) setTimeout(() => { if (seq === loadSeq) centerLine(0); }, 60);
     renderFmtPopover();
-  } catch {}
+  }
+
+  await Promise.allSettled([refreshArt(), refreshLyrics()]);
   if (seq === loadSeq) applyTheme();
 }
 
@@ -4979,9 +5057,9 @@ function mergeTracks(scanned, opt = {}) {
   // 曲库变了：重建 path→track 表，并把队列里还没解析出来的行补上。
   // 注意 S.i 是队列下标、不是曲库下标，排序前后都不用动它。
   if (added) {
+    if (sort) S.tracks.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN'));
     rebuildLibIndex();
     for (const row of S.q) if (!row.t) row.t = S.libIndex.get(row.id) || null;
-    if (sort) S.tracks.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN'));
   }
   renderLibrary();
   persistLibrary();
@@ -5174,6 +5252,17 @@ function toggleFullscreen() { setFullscreen(!isFs); }
 
 /* ------------------------------------------------------------------ 事件 */
 function bind() {
+  $('#lnInner').addEventListener('click', e => {
+    const node = e.target.closest('.ln');
+    const line = node && S.lyrics[Number(node.dataset.i)];
+    if (!line || (!audio.src && !(S.excl && S.excl.active) && !curTrack())) return;
+    const target = Math.max(0, line.t - curLyricOffset());
+    const dur = pbDuration() || target;
+    pbSeek(clamp(target, 0, Math.max(dur, target)));
+    syncClock();
+    renderFrameOnce();
+  });
+
   // 窗口
   $('#wMin').onclick = () => window.api.winMin();
   $('#wMax').onclick = () => window.api.winMax();

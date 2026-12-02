@@ -449,6 +449,12 @@ function invalidateUrl(id) {
 
 /* ---------------- 封面 ---------------- */
 const coverCache = new Map();   // url -> { dataUrl, bytes, at }
+let coverRevision = 0;
+
+function clearCoverCache() {
+  coverRevision++;
+  coverCache.clear();
+}
 
 /**
  * 封面下载：远程图统一转 data URL 交给渲染层。
@@ -462,6 +468,7 @@ async function coverData(raw, size = 500) {
   const hit = coverCache.get(u);
   if (hit && Date.now() - hit.at < COVER_TTL) return hit;
 
+  const revision = coverRevision;
   const r = await request(u, { timeout: 15000, maxBytes: COVER_MAX });
   if (r.status !== 200) throw new NeError('封面请求失败（HTTP ' + r.status + '）', 'NE_COVER_HTTP');
 
@@ -474,8 +481,10 @@ async function coverData(raw, size = 500) {
 
   const mime = type === 'image/jpg' ? 'image/jpeg' : type;
   const out = { dataUrl: 'data:' + mime + ';base64,' + r.buf.toString('base64'), bytes: r.buf.length, at: Date.now() };
-  coverCache.set(u, out);
-  while (coverCache.size > COVER_CACHE_MAX) coverCache.delete(coverCache.keys().next().value);
+  if (revision === coverRevision) {
+    coverCache.set(u, out);
+    while (coverCache.size > COVER_CACHE_MAX) coverCache.delete(coverCache.keys().next().value);
+  }
   return out;
 }
 
@@ -966,7 +975,7 @@ function setCookie(cookie) {
   dailyCache = { day: '', at: 0, value: null };
   urlRevision++;
   urlCache.clear();          // 换账号后可用音质会变，旧地址不能复用
-  coverCache.clear();
+  clearCoverCache();
 }
 const hasCookie = () => !!state.cookie;
 
@@ -974,7 +983,7 @@ module.exports = {
   NeError,
   setCookie, hasCookie,
   searchSongs, songDetail, playlistDetail, albumDetail, lyric,
-  songUrl, invalidateUrl, coverData,
+  songUrl, invalidateUrl, coverData, clearCoverCache,
   QUALITY, setQuality, getQuality,
   qrCreate, qrPoll, qrSvg, account,
   home, myPlaylists, pickedPlaylists, dailySongs, personalFm,

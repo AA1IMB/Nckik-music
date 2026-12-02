@@ -23,6 +23,11 @@
 
   function el(s) { return document.querySelector(s); }
 
+  const miniT = el('#miniT'), miniS = el('#miniS');
+  const miniCov = el('#miniCov'), miniImg = el('#miniImg'), miniPh = el('#miniPh');
+  const miniIcPlay = el('#miniIcPlay'), miniIcPause = el('#miniIcPause'), miniFill = el('#miniFill');
+  let lastMiniCoverPath, lastMiniCoverArt, lastMiniPlaying, lastMiniPh;
+
   /* ---------------- 省电 / 低动效模式 ---------------- */
   function applyLowMotion() {
     const on = !!(S.settings && S.settings.lowMotion);
@@ -89,32 +94,34 @@
   function syncMiniUI(showLyric = false) {
     const k = curTrack();
     const title = k ? (k.title || '未知曲目') : '未载入';
-    const tEl = el('#miniT');
-    const sEl = el('#miniS');
-    const cov = el('#miniCov');
-    const img = el('#miniImg');
-    const ph = el('#miniPh');
-    if (tEl && tEl.textContent !== title) tEl.textContent = title;
-    if (sEl) {
+    if (miniT && miniT.textContent !== title) miniT.textContent = title;
+    if (miniS) {
       const sub = showLyric && S.lyrics.length
         ? (S.lyrics[Math.max(0, S.lastLy)]?.text || (k ? title : 'Nckik′s music'))
         : (k ? ([k.artist, k.album].filter(Boolean).join(' · ') || '未知艺人') : 'Nckik′s music');
-      if (sEl.textContent !== sub) sEl.textContent = sub;
+      if (miniS.textContent !== sub) miniS.textContent = sub;
     }
-    if (cov && img) {
-      const art = k ? getCover(k.path) : '';
-      if (art) {
-        if (img.src !== art) img.src = art;
-        cov.classList.add('art');
-      } else {
-        cov.classList.remove('art');
-        img.removeAttribute('src');
-        if (ph) ph.textContent = k ? ((k.title || '♪').slice(0, 1)) : '♪';
+    if (miniCov && miniImg) {
+      const path = k ? k.path : '';
+      const art = k ? getCover(path) : null;
+      if (path !== lastMiniCoverPath || art !== lastMiniCoverArt) {
+        lastMiniCoverPath = path;
+        lastMiniCoverArt = art;
+        miniCov.classList.toggle('art', !!art);
+        if (art) miniImg.src = art;
+        else miniImg.removeAttribute('src');
+      }
+      if (!art && miniPh) {
+        const ph = (k?.title || '♪').slice(0, 1);
+        if (ph !== lastMiniPh) miniPh.textContent = lastMiniPh = ph;
       }
     }
-    const pIc = el('#miniIcPlay'), psIc = el('#miniIcPause');
-    if (pIc) pIc.style.display = S.playing ? 'none' : 'block';
-    if (psIc) psIc.style.display = S.playing ? 'block' : 'none';
+    const playing = !!S.playing;
+    if (playing !== lastMiniPlaying) {
+      lastMiniPlaying = playing;
+      if (miniIcPlay) miniIcPlay.style.display = playing ? 'none' : 'block';
+      if (miniIcPause) miniIcPause.style.display = playing ? 'block' : 'none';
+    }
   }
 
   /* ---------------- 桌面悬浮歌词 ---------------- */
@@ -196,7 +203,7 @@
     if (!force && (now - P2.lastDlyrAt) < 70) return;
     const snap = calcLineSnapshot(t);
     const k = curTrack();
-    const accent = getComputedStyle(document.body).getPropertyValue('--acInk').trim() || S.accent || '#8ab4ff';
+    const accent = document.body.style.getPropertyValue('--acInk').trim() || S.accent || '#8ab4ff';
     const key = `${snap.text}|${snap.tr}|${Math.round(snap.progress)}|${S.playing ? 1 : 0}|${accent}`;
     if (!force && key === P2.lastDlyrKey) return;
     P2.lastDlyrAt = now;
@@ -310,8 +317,7 @@
   function onFrame(t) {
     if (P2.mini) {
       const dur = typeof pbDuration === 'function' ? pbDuration() : (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0);
-      const mf = el('#miniFill');
-      if (mf) mf.style.transform = 'scaleX(' + (dur ? clamp((t || 0) / dur, 0, 1).toFixed(4) : '0') + ')';
+      if (miniFill) miniFill.style.transform = 'scaleX(' + (dur ? clamp((t || 0) / dur, 0, 1).toFixed(4) : '0') + ')';
       syncMiniUI(true);
     }
     if (P2.dlyrOpen) pushDlyr(t, false);
@@ -343,7 +349,6 @@
   function bindUI() {
     const btnMini = el('#btnMini');
     if (btnMini) btnMini.onclick = () => toggleMini();
-    const miniCov = el('#miniCov');
     if (miniCov) miniCov.onclick = () => setMini(false);
     const miniExp = el('#miniExpand');
     if (miniExp) miniExp.onclick = () => setMini(false);

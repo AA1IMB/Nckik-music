@@ -28,6 +28,8 @@
     "appId": "com.nckik.music",
     "productName": "Nckik's music",
     "copyright": "Copyright © 2026 Nckik",
+    "electronLanguages": ["zh-CN", "en-US"],
+    "compression": "maximum",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -52,8 +54,13 @@
       "renderer/**/*",
       "build/icon.png",
       "assets/**/*",
+      "!accounts/dist/renderer/**",
       "!accounts/src/**/*",
       "!accounts/renderer/**/*",
+      "!node_modules/qrcode-generator/experiment/**",
+      "!node_modules/qrcode-generator/dist/qrcode_SJIS*",
+      "!node_modules/qrcode-generator/dist/*.mjs",
+      "!node_modules/qrcode-generator/web-test-runner.config.mjs",
       "!demo/**",
       "!screenshots/**",
       "!tools/**",

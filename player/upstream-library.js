@@ -108,9 +108,12 @@ function fail(code, message) {
 
 /* 曲目 id → 专辑 mid 的缓存：老播放列表里没有 albumMid 时据此反查 */
 const ALBUM_CACHE = new Map();
+const ALBUM_CACHE_MAX = 2000;
 function rememberAlbum(items) {
   for (const it of items || []) {
-    if (it && it.albumMid) ALBUM_CACHE.set(String(it.id), String(it.albumMid));
+    if (!it || !it.albumMid) continue;
+    ALBUM_CACHE.set(String(it.id), String(it.albumMid));
+    if (ALBUM_CACHE.size > ALBUM_CACHE_MAX) ALBUM_CACHE.delete(ALBUM_CACHE.keys().next().value);
   }
 }
 function albumMidOf(id) {

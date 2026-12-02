@@ -341,6 +341,7 @@ class WavDecoder final : public AudioDecoder {
   uint64_t readOffset_ = 0;
   uint32_t blockAlign_ = 0;
   bool is64Float_ = false;
+  std::vector<double> float64Scratch_;
 
   static uint16_t rd16(const uint8_t* p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
   static uint32_t rd32(const uint8_t* p) {
@@ -443,14 +444,14 @@ public:
       eof = (readOffset_ >= dataSize_);
       return true;
     }
-    std::vector<double> tmp((size_t)(toRead / 8));
-    size_t got = std::fread(tmp.data(), 1, (size_t)toRead, fp_);
+    float64Scratch_.resize((size_t)(toRead / 8));
+    size_t got = std::fread(float64Scratch_.data(), 1, (size_t)toRead, fp_);
     got -= (got % blockAlign_);
     uint32_t frames = (uint32_t)(got / blockAlign_);
     size_t samples = (size_t)frames * fmt_.channels;
     outBytes.resize(samples * 4);
     float* dst = reinterpret_cast<float*>(outBytes.data());
-    for (size_t i = 0; i < samples; i++) dst[i] = (float)tmp[i];
+    for (size_t i = 0; i < samples; i++) dst[i] = (float)float64Scratch_[i];
     readOffset_ += got;
     outFrames = frames;
     eof = (readOffset_ >= dataSize_);
@@ -601,6 +602,7 @@ public:
     outFrames = 0;
     eof = false;
     const size_t wantBytes = (size_t)maxFrames * srcBlockAlign_;
+    outBytes.reserve(wantBytes);
 
     while (outBytes.size() < wantBytes) {
       if (leftoverPos_ < leftover_.size()) {
@@ -750,6 +752,99 @@ static HwFormat makeHwFormat(uint32_t rate, uint16_t ch, uint16_t containerBits,
   return f;
 }
 
+enum class SampleFormat { Pcm16, Pcm24, Pcm32, Float32, Pcm24In32 };
+
+template<SampleFormat Format>
+static double readSample(const uint8_t* src) {
+  if constexpr (Format == SampleFormat::Float32) {
+    float sample;
+    std::memcpy(&sample, src, sizeof(sample));
+    return (double)sample;
+  } else if constexpr (Format == SampleFormat::Pcm16) {
+    int16_t sample;
+    std::memcpy(&sample, src, sizeof(sample));
+    return (double)sample / 32768.0;
+  } else if constexpr (Format == SampleFormat::Pcm24) {
+    int32_t sample = (int32_t)((uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16));
+    if (sample & 0x800000) sample |= ~0xFFFFFF;
+    return (double)sample / 8388608.0;
+  } else {
+    int32_t sample;
+    std::memcpy(&sample, src, sizeof(sample));
+    return (double)sample / 2147483648.0;
+  }
+}
+
+template<SampleFormat Format>
+static void writeSample(uint8_t* dst, double norm) {
+  if (norm > 0.9999999) norm = 0.9999999;
+  else if (norm < -1.0) norm = -1.0;
+
+  if constexpr (Format == SampleFormat::Float32) {
+    const float sample = (float)norm;
+    std::memcpy(dst, &sample, sizeof(sample));
+  } else if constexpr (Format == SampleFormat::Pcm16) {
+    const int32_t iv = (int32_t)std::llround(norm * 32767.0);
+    const int16_t sample = (int16_t)std::clamp(iv, -32768, 32767);
+    std::memcpy(dst, &sample, sizeof(sample));
+  } else if constexpr (Format == SampleFormat::Pcm24 || Format == SampleFormat::Pcm24In32) {
+    const int32_t iv = (int32_t)std::llround(norm * 8388607.0);
+    const uint32_t sample = (uint32_t)std::clamp(iv, -8388608, 8388607);
+    if constexpr (Format == SampleFormat::Pcm24) {
+      dst[0] = (uint8_t)sample;
+      dst[1] = (uint8_t)(sample >> 8);
+      dst[2] = (uint8_t)(sample >> 16);
+    } else {
+      const uint32_t packed = sample << 8;
+      std::memcpy(dst, &packed, sizeof(packed));
+    }
+  } else {
+    const int64_t iv = std::llround(norm * 2147483647.0);
+    const int32_t sample = (int32_t)std::clamp<int64_t>(iv, INT32_MIN, INT32_MAX);
+    std::memcpy(dst, &sample, sizeof(sample));
+  }
+}
+
+template<SampleFormat Src, SampleFormat Dst>
+static void convertSampleBlock(const uint8_t* src, uint32_t srcStride, uint8_t* dst, uint32_t dstStride,
+                               uint32_t frames, size_t ch, double& curGain, double targetGain, double rampStep) {
+  auto convert = [&](size_t samples, double gain) {
+    for (size_t i = 0; i < samples; i++) {
+      writeSample<Dst>(dst, readSample<Src>(src) * gain);
+      src += srcStride;
+      dst += dstStride;
+    }
+  };
+
+  // 斜坡按帧推进，同一帧各声道共用增益；收敛后按连续样本处理剩余块。
+  while (frames > 0 && curGain != targetGain) {
+    if (std::abs(targetGain - curGain) <= rampStep) {
+      curGain = targetGain;
+    } else if (targetGain > curGain) {
+      curGain += rampStep;
+    } else {
+      curGain -= rampStep;
+    }
+    convert(ch, curGain);
+    --frames;
+  }
+  convert((size_t)frames * ch, curGain);
+}
+
+template<SampleFormat Src>
+static void convertToHardwareFormat(const uint8_t* src, uint32_t srcStride, uint8_t* dst, const HwFormat& hf,
+                                    uint32_t frames, size_t ch, double& curGain, double targetGain, double rampStep) {
+  const uint32_t dstStride = hf.containerBits / 8;
+  auto convert = [&]<SampleFormat Dst>() {
+    convertSampleBlock<Src, Dst>(src, srcStride, dst, dstStride, frames, ch, curGain, targetGain, rampStep);
+  };
+  if (hf.isFloat) convert.template operator()<SampleFormat::Float32>();
+  else if (hf.containerBits == 16) convert.template operator()<SampleFormat::Pcm16>();
+  else if (hf.containerBits == 24) convert.template operator()<SampleFormat::Pcm24>();
+  else if (hf.containerBits == 32 && hf.validBits == 24) convert.template operator()<SampleFormat::Pcm24In32>();
+  else convert.template operator()<SampleFormat::Pcm32>();
+}
+
 static void convertSamples(const uint8_t* src, const SourceFormat& sf,
                            uint8_t* dst, const HwFormat& hf,
                            uint32_t frames, double& curGain, double targetGain, double rampStep) {
@@ -793,71 +888,19 @@ static void convertSamples(const uint8_t* src, const SourceFormat& sf,
     }
   }
 
-  for (uint32_t f = 0; f < frames; f++) {
-    // 按帧平滑斜坡跟踪目标增益（约 15ms），同一帧各声道使用同一增益保持声像对齐
-    if (std::abs(targetGain - curGain) <= rampStep) {
-      curGain = targetGain;
-    } else if (targetGain > curGain) {
-      curGain += rampStep;
-    } else {
-      curGain -= rampStep;
-    }
-    const double g = curGain;
-
-    for (size_t c = 0; c < ch; c++) {
-      const size_t i = (size_t)f * ch + c;
-      double norm = 0.0; // 归一化至 [-1.0, 1.0)
-      const uint8_t* sp = src + i * srcStride;
-      if (sf.isFloat) {
-        float fv = 0.0f;
-        std::memcpy(&fv, sp, sizeof(float));
-        norm = (double)fv;
-      } else if (sf.bitsPerSample == 16) {
-        int16_t v = 0;
-        std::memcpy(&v, sp, 2);
-        norm = (double)v / 32768.0;
-      } else if (sf.bitsPerSample == 24) {
-        int32_t v = (int32_t)((uint32_t)sp[0] | ((uint32_t)sp[1] << 8) | ((uint32_t)sp[2] << 16));
-        if (v & 0x800000) v |= ~0xFFFFFF;
-        norm = (double)v / 8388608.0;
-      } else {
-        int32_t v = 0;
-        std::memcpy(&v, sp, 4);
-        norm = (double)v / 2147483648.0;
-      }
-
-      norm *= g;
-      if (norm > 0.9999999) norm = 0.9999999;
-      else if (norm < -1.0) norm = -1.0;
-
-      uint8_t* dp = dst + i * dstStride;
-      if (hf.isFloat) {
-        float fv = (float)norm;
-        std::memcpy(dp, &fv, 4);
-      } else if (hf.containerBits == 16) {
-        int32_t iv = (int32_t)std::llround(norm * 32767.0);
-        iv = std::clamp(iv, -32768, 32767);
-        int16_t s16 = (int16_t)iv;
-        std::memcpy(dp, &s16, 2);
-      } else if (hf.containerBits == 24) {
-        int32_t iv = (int32_t)std::llround(norm * 8388607.0);
-        iv = std::clamp(iv, -8388608, 8388607);
-        dp[0] = (uint8_t)(iv & 0xFF);
-        dp[1] = (uint8_t)((iv >> 8) & 0xFF);
-        dp[2] = (uint8_t)((iv >> 16) & 0xFF);
-      } else if (hf.containerBits == 32 && hf.validBits == 24) {
-        int32_t iv = (int32_t)std::llround(norm * 8388607.0);
-        iv = std::clamp(iv, -8388608, 8388607);
-        int32_t packed = iv << 8;
-        std::memcpy(dp, &packed, 4);
-      } else {
-        int64_t iv = std::llround(norm * 2147483647.0);
-        iv = std::clamp<int64_t>(iv, INT32_MIN, INT32_MAX);
-        int32_t s32 = (int32_t)iv;
-        std::memcpy(dp, &s32, 4);
-      }
-    }
+  if (curGain <= 1e-9 && targetGain <= 1e-9) {
+    curGain = 0.0;
+    std::memset(dst, 0, (size_t)frames * ch * dstStride);
+    return;
   }
+
+  auto convert = [&]<SampleFormat Src>() {
+    convertToHardwareFormat<Src>(src, srcStride, dst, hf, frames, ch, curGain, targetGain, rampStep);
+  };
+  if (sf.isFloat) convert.template operator()<SampleFormat::Float32>();
+  else if (sf.bitsPerSample == 16) convert.template operator()<SampleFormat::Pcm16>();
+  else if (sf.bitsPerSample == 24) convert.template operator()<SampleFormat::Pcm24>();
+  else convert.template operator()<SampleFormat::Pcm32>();
 }
 
 /* ---------------- 热插拔通知监听器 ---------------- */
@@ -917,6 +960,8 @@ class AudioEngine {
   uint32_t curWarmFrames_ = 0;
   uint32_t curWarmPos_ = 0;
   bool curWarmEof_ = false;
+  std::vector<uint8_t> renderPcmBuf_;
+  std::vector<uint8_t> readScratchBuf_;
 
   std::mutex nextMtx_;
   std::unique_ptr<QueuedTrack> nextTrack_;
@@ -983,6 +1028,8 @@ class AudioEngine {
     curWarmFrames_ = 0;
     curWarmPos_ = 0;
     curWarmEof_ = false;
+    renderPcmBuf_.clear();
+    readScratchBuf_.clear();
     {
       std::lock_guard<std::mutex> nlk(nextMtx_);
       nextTrack_.reset();
@@ -1049,6 +1096,10 @@ class AudioEngine {
   }
 
   bool readCurrentFrames(uint32_t maxFrames, std::vector<uint8_t>& outBytes, uint32_t& outFrames, bool& eof) {
+    if (decoder_ && curWarmPos_ >= curWarmFrames_) {
+      return decoder_->readFrames(maxFrames, outBytes, outFrames, eof);
+    }
+
     outBytes.clear();
     outFrames = 0;
     eof = false;
@@ -1080,15 +1131,14 @@ class AudioEngine {
     }
 
     uint32_t rem = maxFrames - outFrames;
-    std::vector<uint8_t> more;
     uint32_t moreFrames = 0;
     bool moreEof = false;
-    if (!decoder_->readFrames(rem, more, moreFrames, moreEof)) {
+    if (!decoder_->readFrames(rem, readScratchBuf_, moreFrames, moreEof)) {
       if (outFrames > 0) return true;
       return false;
     }
-    if (moreFrames > 0 && !more.empty()) {
-      outBytes.insert(outBytes.end(), more.begin(), more.end());
+    if (moreFrames > 0 && !readScratchBuf_.empty()) {
+      outBytes.insert(outBytes.end(), readScratchBuf_.begin(), readScratchBuf_.end());
       outFrames += moreFrames;
     }
     eof = moreEof;
@@ -1290,15 +1340,14 @@ class AudioEngine {
 
     uint32_t writtenTotal = 0;
     while (writtenTotal < framesToWrite) {
-      std::vector<uint8_t> pcm;
       uint32_t gotFrames = 0;
       bool eof = false;
-      if (!readCurrentFrames(framesToWrite - writtenTotal, pcm, gotFrames, eof)) {
+      if (!readCurrentFrames(framesToWrite - writtenTotal, renderPcmBuf_, gotFrames, eof)) {
         streamErr = true;
         break;
       }
       if (gotFrames > 0) {
-        convertSamples(pcm.data(), decoder_->format(),
+        convertSamples(renderPcmBuf_.data(), decoder_->format(),
                        dst + (size_t)writtenTotal * frameBytes,
                        hwFmt_, gotFrames, curGain_, targetGain, rampStep);
         writtenTotal += gotFrames;
@@ -1668,6 +1717,11 @@ public:
       decoder_->seek(seekTo, actualSec);
       posAnchorSec_ = actualSec;
     }
+
+    // 在启动渲染线程前预留一块 PCM，兼顾下一首无缝切换到更宽的源容器。
+    const size_t pcmBytes = (size_t)bufferFrames_ * sf.channels * std::max<size_t>(sizeof(uint32_t), sf.bitsPerSample / 8);
+    renderPcmBuf_.reserve(pcmBytes);
+    readScratchBuf_.reserve(pcmBytes);
 
     stopThread_ = false;
     playing_ = autoplay;

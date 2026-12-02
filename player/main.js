@@ -387,6 +387,8 @@ function parseBilId(url) {
  * 但同一 track 在 90 秒内复用结果，避免 Range 请求把接口打爆。
  */
 const UP_HEAD_TIMEOUT = 15000;
+const UP_CACHE_TTL = 90_000;
+const UP_CACHE_MAX = 200;
 const upCache = new Map();
 let upRevision = 0;
 const VALID_QUALITIES = new Set(['standard', 'higher', 'exhigh', 'lossless']);
@@ -420,18 +422,15 @@ function parseUpId(url) {
  * 配了就走上游取流，VIP 曲由上游那个合法身份决定；没配就走本地免费链路。 */
 function upstreamCookieOf(provider) {
   try {
-    const st = readJSON(settingsPath, {});
-    return String((st && st.upstream && st.upstream[provider + 'Cookie']) || '').trim();
+    const { upstream } = playbackSettings();
+    return String(upstream?.[provider + 'Cookie'] || '').trim();
   } catch { return ''; }
 }
 
 function upstreamOf(provider) {
   const env = process.env['NCKK_' + String(provider).toUpperCase() + '_UPSTREAM'] || '';
-  let saved = '';
-  try {
-    const st = readJSON(settingsPath, {});
-    saved = (st && st.upstream && st.upstream[provider]) || '';
-  } catch { saved = ''; }
+  const { upstream } = playbackSettings();
+  const saved = upstream?.[provider];
   return String(saved || env || '').trim();
 }
 
@@ -440,7 +439,7 @@ async function upResolve(provider, id, qualityOverride) {
   const key = provider + ':' + id + ':' + q;
   const now = Date.now();
   const hit = upCache.get(key);
-  if (hit && now - hit.at < 90_000) return hit.info;
+  if (hit && now - hit.at < UP_CACHE_TTL) return hit.info;
 
   const revision = upRevision;
   const cred = credOf(provider);
@@ -460,7 +459,15 @@ async function upResolve(provider, id, qualityOverride) {
       'https://ws.stream.qqmusic.qq.com/' + path
     ];
   }
-  if (revision === upRevision) upCache.set(key, { at: now, info });
+  if (revision === upRevision) {
+    const writtenAt = Date.now();
+    for (const [oldKey, entry] of upCache) {
+      if (writtenAt - entry.at >= UP_CACHE_TTL) upCache.delete(oldKey);
+    }
+    upCache.delete(key);
+    upCache.set(key, { at: now, info });
+    while (upCache.size > UP_CACHE_MAX) upCache.delete(upCache.keys().next().value);
+  }
   return info;
 }
 
@@ -792,6 +799,17 @@ let isQuitting = false;
 let isMini = false;
 let preMini = null;
 let cachedCloseAction = 'exit';
+let cachedPlaybackSettings = null;
+function playbackSettings() {
+  return cachedPlaybackSettings || readJSON(settingsPath, {}) || {};
+}
+function refreshPlaybackSettings(s) {
+  cachedPlaybackSettings = {
+    upstream: s?.upstream || {},
+    dlyrLocked: !!s?.dlyrLocked,
+    dlyrBounds: s?.dlyrBounds || null
+  };
+}
 let elevatedPromise = null;
 function checkElevated() {
   if (elevatedPromise) return elevatedPromise;
@@ -822,6 +840,15 @@ function guessFromName(file) {
 
 /* 同目录的通用封面只读一次：一张 cover.jpg 被整张专辑共享，没必要每首读一遍 */
 const dirCoverCache = new Map();
+const DIR_COVER_MAX_BYTES = 32 * 1024 * 1024;
+let dirCoverBytes = 0;
+let dirCoverRevision = 0;
+
+function clearDirCoverCache() {
+  dirCoverRevision++;
+  dirCoverCache.clear();
+  dirCoverBytes = 0;
+}
 
 async function readImage(dir, name) {
   const ext = path.extname(name).toLowerCase();
@@ -834,6 +861,7 @@ async function readImage(dir, name) {
 }
 
 async function sidecarCover(file) {
+  const revision = dirCoverRevision;
   const dir = path.dirname(file);
   let files;
   try { files = await fsp.readdir(dir); } catch { return null; }
@@ -847,7 +875,12 @@ async function sidecarCover(file) {
     if (real) { const data = await readImage(dir, real); if (data) return data; }
   }
   // 2) 目录通用封面：整目录共享，按目录缓存，避免 N 首重复读同一张图
-  if (dirCoverCache.has(dir)) return dirCoverCache.get(dir);
+  const cached = dirCoverCache.get(dir);
+  if (cached) {
+    dirCoverCache.delete(dir);
+    dirCoverCache.set(dir, cached);
+    return cached;
+  }
   let found = null;
   for (const n of SIDECAR_NAMES) {
     const real = lower.get(n);
@@ -855,9 +888,17 @@ async function sidecarCover(file) {
   }
   // 只缓存「读到了」的结果：之前这里把 null 也按目录写死，只要第一次读的时候封面还没就位
   // （正在拷文件、刚改完名），整个会话里这一整个目录都不会再有封面。
-  if (found) {
+  // data URL 仅含 ASCII，按字符串长度估算缓存占用。
+  if (found && revision === dirCoverRevision && found.length <= DIR_COVER_MAX_BYTES) {
+    dirCoverBytes -= dirCoverCache.get(dir)?.length || 0;
+    dirCoverCache.delete(dir);
     dirCoverCache.set(dir, found);
-    while (dirCoverCache.size > 200) dirCoverCache.delete(dirCoverCache.keys().next().value);
+    dirCoverBytes += found.length;
+    while (dirCoverBytes > DIR_COVER_MAX_BYTES) {
+      const oldest = dirCoverCache.keys().next().value;
+      dirCoverBytes -= dirCoverCache.get(oldest).length;
+      dirCoverCache.delete(oldest);
+    }
   }
   return found;
 }
@@ -1014,8 +1055,8 @@ const appTray = createAppTray({
   onShowMain: showMainWindow,
   onToggleMini: () => setMiniMode(!isMini),
   onToggleDlyr: () => {
-    const st = readJSON(settingsPath, {}) || {};
-    desktopLyric.toggle({ locked: !!st.dlyrLocked, bounds: st.dlyrBounds || null });
+    const { dlyrLocked, dlyrBounds } = playbackSettings();
+    desktopLyric.toggle({ locked: !!dlyrLocked, bounds: dlyrBounds || null });
   },
   onQuit: () => {
     isQuitting = true;
@@ -1296,7 +1337,7 @@ ipcMain.handle('track:lyric', async (_e, file) => {
    * 渲染层不用为「歌词从哪来」分叉。 */
   if (typeof file === 'string' && /^(kg|qq):/.test(file)) {
     try {
-      const meta = await upstreamMetaOf(file);
+      const meta = await upstreamMetaOf(file, '', { needCover: false });
       const toLrc = arr => (arr || []).map(l => `[${String(Math.floor(l.t / 60)).padStart(2, '0')}:${String(Math.floor(l.t % 60)).padStart(2, '0')}.${String(Math.round((l.t % 1) * 100)).padStart(2, '0')}]${l.text}`).join('\n');
       const text = toLrc(meta.lyric);
       /* 译文与原文同形（都是 LRC 文本），渲染层用既有的 mergeTranslation 按时间轴对齐 */
@@ -1344,6 +1385,7 @@ ipcMain.handle('settings:get', () => {
   return st;
 });
 function applySavedSettings(s) {
+  refreshPlaybackSettings(s);
   // 音质档位不只是界面开关：neaudio / upaudio / 回环微代理在解析地址时共用主进程这一份。
   if (s && s.quality) setGlobalQuality(s.quality);
   if (s && (s.closeAction === 'tray' || s.closeAction === 'exit')) cachedCloseAction = s.closeAction;
@@ -1839,25 +1881,23 @@ function credOf(provider) {
 }
 
 /* 上游曲目的封面/歌词统一入口；fail-safe：任何异常都回空，不影响播放。 */
-async function upstreamMetaOf(key, albumMid) {
+async function upstreamMetaOf(key, albumMid, { needCover = true } = {}) {
   const s = String(key || '');
+  let m, referer;
   if (s.startsWith('kg:')) {
-    const m = await upmeta.kgMeta(s.slice(3));
-    /* 酷狗封面是 http 地址，渲染层 CSP 只放行 https/data：在这里换成 data URL，
-     * 否则「有封面但一片空白」。 */
-    if (m && m.cover) m.cover = await upmeta.coverDataUrl(m.cover, 'https://www.kugou.com/');
-    return m;
-  }
-  if (s.startsWith('qq:')) {
+    m = await upmeta.kgMeta(s.slice(3));
+    referer = 'https://www.kugou.com/';
+  } else if (s.startsWith('qq:')) {
     const cred = credOf('qqapp') || {};
     const extra = cred.extra || {};
     /* albumMid 由渲染层带下来；没有也没关系 —— qqMeta 会按 songmid 自己反查专辑。 */
-    const am = albumMid || '';
-    const m = await upmeta.qqMeta(s.slice(3), { uin: extra.uin, musickey: extra.musickey }, am);
-    if (m && m.cover) m.cover = await upmeta.coverDataUrl(m.cover, 'https://y.qq.com/');
-    return m;
+    m = await upmeta.qqMeta(s.slice(3), { uin: extra.uin, musickey: extra.musickey }, albumMid || '');
+    referer = 'https://y.qq.com/';
   }
-  return { cover: '', lyric: [] };
+  if (!m) return { cover: '', lyric: [] };
+  // 酷狗原始封面可能是 HTTP，渲染层需要 HTTPS 或 data URL。
+  const cover = needCover && m.cover ? await upmeta.coverDataUrl(m.cover, referer) : m.cover;
+  return { ...m, cover };
 }
 
 ipcMain.handle('acc:meta', async (_e, key, albumMid) => {
@@ -2162,7 +2202,10 @@ ipcMain.handle('cache:clear', async () => {
   const before = await buildCacheInfo();
   try { await session.defaultSession.clearCache(); } catch {}
   try { thumbCache.clear(); } catch {}
-  try { dirCoverCache.clear(); } catch {}
+  clearDirCoverCache();
+  upmeta.clearCache();
+  ne.clearCoverCache();
+  bil.clearCoverCache();
   invalidateUpstreamAudio();
   const dirs = new Set([path.resolve(getConfiguredCacheDir()), path.resolve(startupCacheDir)]);
   for (const d of dirs) {
@@ -2250,7 +2293,7 @@ function setupAccounts() {
       refreshLibrary: async (provider) => {
         invalidateUpstreamAudio();
         thumbCache.clear();
-        dirCoverCache.clear();
+        clearDirCoverCache();
         try { accAccounts.manager.invalidateStreams(provider); } catch (e) { /* 忽略 */ }
         const name = provider === 'kugou' ? '酷狗音乐' : 'QQ 音乐';
         return {
@@ -2285,6 +2328,7 @@ app.whenReady().then(() => {
     sessdata: bil.sessdataShape()
   });
   const initSt = readJSON(settingsPath, {}) || {};
+  refreshPlaybackSettings(initSt);
   setGlobalQuality(initSt.quality); // 上次选的音质同步给全部在线音源（网易云/QQ/酷狗等）
   cachedCloseAction = initSt.closeAction === 'tray' ? 'tray' : 'exit';
   setupAccounts();

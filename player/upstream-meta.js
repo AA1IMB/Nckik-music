@@ -12,13 +12,21 @@ const MUSICU = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 
 const cache = new Map();
 const TTL = 10 * 60 * 1000;
+const MAX_ENTRIES = 120;
+let cacheRevision = 0;
+
+function clearCache() {
+  cacheRevision++;
+  cache.clear();
+}
 
 function get(key) {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL) return hit.value;
   return null;
 }
-function put(key, value) {
+function put(key, value, revision) {
+  if (revision !== cacheRevision) return value;
   const now = Date.now();
   // 按写入时间排列，写新曲目时顺手释放过期的封面与歌词。
   for (const [oldKey, entry] of cache) {
@@ -27,6 +35,7 @@ function put(key, value) {
   }
   cache.delete(key);
   cache.set(key, { at: now, value });
+  while (cache.size > MAX_ENTRIES) cache.delete(cache.keys().next().value);
   return value;
 }
 
@@ -53,6 +62,7 @@ function parseLrc(text) {
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 async function coverDataUrl(url, referer) {
   if (!url) return '';
+  if (/^data:/i.test(url)) return url;
   const abs = String(url).replace(/^http:\/\//i, 'https://');
   try {
     const r = await fetch(abs, { headers: { 'User-Agent': UA, Referer: referer || 'https://www.kugou.com/' } });
@@ -72,6 +82,7 @@ async function kgMeta(hash, durationSec) {
   const key = 'kg:' + h;
   const hit = get(key);
   if (hit) return hit;
+  const revision = cacheRevision;
 
   let cover = '';
   let durSec = Number(durationSec || 0) || 0;
@@ -96,7 +107,7 @@ async function kgMeta(hash, durationSec) {
     lyric = parseLrc(text);
   } catch { /* 歌词同理 */ }
 
-  return put(key, { cover, lyric });
+  return put(key, { cover, lyric }, revision);
 }
 
 /* ---------------- QQ 音乐 ---------------- */
@@ -132,41 +143,25 @@ async function qqTrans(songmid) {
   } catch { return ''; }
 }
 
-async function qqMeta(mid, cred, albumMid) {
-  const m = String(mid || '').trim();
-  if (!/^[0-9A-Za-z]{8,24}$/.test(m)) return { cover: '', lyric: [], trans: [] };
-  const key = 'qq:' + m + (albumMid ? '|' + albumMid : '');
-  const hit = get(key);
-  if (hit) return hit;
+/* 旧播放列表条目可能没有专辑 mid，按歌曲 mid 反查。 */
+async function qqAlbumMid(mid) {
+  try {
+    const u = 'https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=' + encodeURIComponent(mid)
+      + '&format=json&platform=yqq&outCharset=utf-8&pcachetime=' + Date.now();
+    const r = await fetch(u, {
+      headers: { 'User-Agent': QQ_UA, Referer: 'https://y.qq.com/portal/player.html' }
+    });
+    const j = await r.json();
+    return String(j?.data?.[0]?.album?.mid || '');
+  } catch { return ''; }
+}
 
-  /* 封面：QQ 官方图床按「专辑 mid」拼，歌曲 mid 拼不出来。
-   * 正常情况 album mid 由歌单曲目列表带下来；但从「播放列表」播旧条目时没有这个字段，
-   * 这时用单曲信息接口按 songmid 反查一次（一次请求，结果进缓存）。 */
-  let am = String(albumMid || '');
-  if (!am) {
-    try {
-      const u = 'https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=' + encodeURIComponent(m)
-        + '&format=json&platform=yqq&outCharset=utf-8&pcachetime=' + Date.now();
-      const r = await fetch(u, {
-        headers: { 'User-Agent': QQ_UA, Referer: 'https://y.qq.com/portal/player.html' }
-      });
-      const j = await r.json();
-      const d = (j && j.data && j.data[0]) || null;
-      am = String((d && d.album && d.album.mid) || '');
-    } catch { /* 查不到就退回占位图 */ }
-  }
-  let cover = am
-    ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + am + '.jpg'
-    : '';
-
-  /* 歌词走「旧版歌词接口」，和 folia 用的是同一条：
-   *   /lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=…&format=json&outCharset=utf-8
-   * 返回的 lyric 是 **base64 的 UTF-8 文本**，不是 URL 编码；
-   * musicu 的 PlayLyricInfo 在这里静默回空，别再用它。 */
+/* 旧版歌词接口返回 base64 编码的 UTF-8 歌词。 */
+async function qqLyrics(mid) {
   let lyric = [];
   let trans = [];
   try {
-    const u = 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=' + encodeURIComponent(m)
+    const u = 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=' + encodeURIComponent(mid)
       + '&format=json&outCharset=utf-8&nobase64=0&g_tk=5381&pcachetime=' + Date.now();
     const r = await fetch(u, {
       headers: {
@@ -186,12 +181,24 @@ async function qqMeta(mid, cred, albumMid) {
      * GetPlayLyricInfo 带 crypt:0/trans:1 会回可读的 base64 LRC 翻译，
      * 用匿名精简版身份即可，不需要会话。 */
     let rawTr = String(j.trans || '');
-    if (!rawTr) rawTr = await qqTrans(m);
+    if (!rawTr) rawTr = await qqTrans(mid);
     if (rawTr) trans = parseLrc(Buffer.from(rawTr, 'base64').toString('utf8'));
   } catch { /* 歌词拿不到就留空，界面会明确写「没有提供歌词」 */ }
 
-  put(key, { cover, lyric, trans });
-  return { cover, lyric, trans };
+  return { lyric, trans };
+}
+
+async function qqMeta(mid, cred, albumMid) {
+  const m = String(mid || '').trim();
+  if (!/^[0-9A-Za-z]{8,24}$/.test(m)) return { cover: '', lyric: [], trans: [] };
+  const key = 'qq:' + m + (albumMid ? '|' + albumMid : '');
+  const hit = get(key);
+  if (hit) return hit;
+  const revision = cacheRevision;
+
+  const [am, { lyric, trans }] = await Promise.all([String(albumMid || '') || qqAlbumMid(m), qqLyrics(m)]);
+  const cover = am ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + am + '.jpg' : '';
+  return put(key, { cover, lyric, trans }, revision);
 }
 
 function decodeURIComponentSafe(s) {
@@ -200,4 +207,4 @@ function decodeURIComponentSafe(s) {
 }
 
 module.exports = {
-  coverDataUrl, kgMeta, qqMeta, parseLrc };
+  coverDataUrl, kgMeta, qqMeta, parseLrc, clearCache };

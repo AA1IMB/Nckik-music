@@ -14,10 +14,8 @@
 const https = require('node:https');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const qrcode = require('qrcode-generator');
 
 const API = 'https://api.bilibili.com';
-const PASSPORT = 'https://passport.bilibili.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const REFERER = 'https://www.bilibili.com/';
 
@@ -49,10 +47,8 @@ const state = {
   nickname: '',
   verified: false,
   expired: false,     // 凭证过期/失效：界面据此引导重新扫码，而不是当成「未登录」或「正常」
-  /* 设备指纹：B 站的账号接口会看 buvid3/buvid4。扫码那一段必须和后面取数据
-   * 用同一对值，否则 SESSDATA 会被判「不是这台机器登的」（nav 回 -101）。 */
-  device: { buvid3: '', buvid4: '' },
-  qr: null
+  /* 设备指纹：B 站的账号接口会校验 Cookie 里的 buvid3/buvid4。 */
+  device: { buvid3: '', buvid4: '' }
 };
 
 function request(target, { method = 'GET', headers = {}, timeout = REQ_TIMEOUT, maxBytes = JSON_MAX, body = null } = {}) {
@@ -419,6 +415,12 @@ function invalidateUrl(bvid, cid) {
 
 /* ---------------- 封面 ---------------- */
 const coverCache = new Map();   // url@size -> { dataUrl, at }
+let coverRevision = 0;
+
+function clearCoverCache() {
+  coverRevision++;
+  coverCache.clear();
+}
 
 async function coverData(rawUrl, size = 300) {
   const src = httpsify(String(rawUrl || ''));
@@ -430,106 +432,18 @@ async function coverData(rawUrl, size = 300) {
 
   // B 站图片 CDN 支持 @<宽>w_<高>h 后缀缩放，省流量也省解码时间
   const u = /@\d+w_\d+h/.test(src) ? src : src + '@' + px + 'w_' + px + 'h.jpg';
+  const revision = coverRevision;
   const r = await request(u, { maxBytes: COVER_MAX });
   if (r.status === 404) throw new BilError('封面不存在', 'BIL_NO_COVER');
   if (r.status !== 200) throw new BilError('封面下载失败（' + r.status + '）', 'BIL_COVER_HTTP');
   const type = String(r.headers['content-type'] || 'image/jpeg');
   if (!/^image\//.test(type)) throw new BilError('封面不是图片：' + type, 'BIL_COVER_TYPE');
   const dataUrl = 'data:' + type + ';base64,' + r.body.toString('base64');
-  coverCache.set(key, { dataUrl, at: Date.now() });
-  while (coverCache.size > COVER_CACHE_MAX) coverCache.delete(coverCache.keys().next().value);
+  if (revision === coverRevision) {
+    coverCache.set(key, { dataUrl, at: Date.now() });
+    while (coverCache.size > COVER_CACHE_MAX) coverCache.delete(coverCache.keys().next().value);
+  }
   return dataUrl;
-}
-
-/* ---------------- 扫码登录 ---------------- */
-const QR_TTL = 180 * 1000;
-const QR_GUARD = 20 * 1000;
-
-function qrSvg(text) {
-  const qr = qrcode(0, 'M');
-  qr.addData(String(text));
-  qr.make();
-  const n = qr.getModuleCount();
-  const margin = 3;
-  const total = n + margin * 2;
-  let d = '';
-  for (let y = 0; y < n; y++) {
-    let x = 0;
-    while (x < n) {
-      if (!qr.isDark(y, x)) { x++; continue; }
-      let w = 1;
-      while (x + w < n && qr.isDark(y, x + w)) w++;
-      d += 'M' + (x + margin) + ' ' + (y + margin) + 'h' + w + 'v1h-' + w + 'z';
-      x += w;
-    }
-  }
-  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + total + ' ' + total +
-    '" shape-rendering="crispEdges" role="img" aria-label="哔哩哔哩登录二维码">' +
-    '<rect width="' + total + '" height="' + total + '" fill="#ffffff"/>' +
-    '<path d="' + d + '" fill="#111111"/></svg>';
-}
-
-async function qrCreate() {
-  /* 先备好设备指纹，并让 generate/poll 都带着它 —— B 站把 SESSDATA 绑在 buvid3 上，
-   * 换一对新 buvid3 再取数据会被判 -101（这就是「扫码成功但收藏夹打不开」的真因）。 */
-  await ensureDeviceCookie();
-  const dev = deviceCookieHeader();
-  const { json } = await getJSON(PASSPORT + '/x/passport-login/web/qrcode/generate',
-    dev ? { headers: { Cookie: dev } } : {});
-  const d = (json && json.data) || {};
-  if (json.code !== 0 || !d.url || !d.qrcode_key) {
-    throw new BilError('没能取到二维码（code=' + json.code + '）', 'BIL_QR_KEY');
-  }
-  state.qr = { key: d.qrcode_key, at: Date.now() };
-  return { key: d.qrcode_key, url: d.url, ttl: QR_TTL };
-}
-
-function cookieFromSetCookie(list) {
-  const arr = Array.isArray(list) ? list : (list ? [list] : []);
-  const keep = new Map();
-  for (const line of arr) {
-    const first = String(line).split(';')[0].trim();
-    const i = first.indexOf('=');
-    if (i <= 0) continue;
-    const k = first.slice(0, i).trim();
-    const v = first.slice(i + 1).trim();
-    if (!k) continue;
-    keep.set(k, v);                // 同名后者覆盖前者，避免拼出半截旧值
-  }
-  return [...keep.entries()].map(([k, v]) => k + '=' + v).join('; ');
-}
-
-async function qrPoll() {
-  const q = state.qr;
-  if (!q || !q.key) throw new BilError('二维码已失效，请重新获取', 'BIL_QR_GONE');
-  if (Date.now() - q.at > QR_TTL + QR_GUARD) {
-    state.qr = null;
-    throw new BilError('二维码已过期，请重新获取', 'BIL_QR_EXPIRED');
-  }
-  const dev = deviceCookieHeader();
-  const { json, headers } = await getJSON(
-    PASSPORT + '/x/passport-login/web/qrcode/poll?qrcode_key=' + encodeURIComponent(q.key),
-    dev ? { headers: { Cookie: dev } } : {}
-  );
-  const d = (json && json.data) || {};
-  const code = Number(d.code);
-  const out = { code, message: String(d.message || '') };
-
-  if (code === 0) {
-    state.qr = null;
-    const cookie = cookieFromSetCookie(headers['set-cookie']);
-    if (!/(^|;\s*)SESSDATA=/.test(cookie)) {
-      throw new BilError('登录成功但没拿到 SESSDATA，请重新扫码', 'BIL_QR_NO_COOKIE');
-    }
-    /* 把同一对 buvid 拼进会话串：以后取数据必须用这一对，否则又会被判异地 */
-    const withDev = deviceCookieHeader();
-    const merged = withDev ? (/\bbuvid3=/.test(cookie) ? cookie : withDev + '; ' + cookie) : cookie;
-    applyAuth(merged);
-    out.cookie = merged;
-  } else if (code === 86101) out.state = 'waiting';
-  else if (code === 86090) out.state = 'scanned';
-  else if (code === 86038) out.state = 'expired';
-  return out;
 }
 
 /* ---------------- 凭证 ---------------- */
@@ -637,15 +551,6 @@ async function ensureDeviceCookie() {
   return state.device;
 }
 
-/* 只带设备指纹的 Cookie 头：扫码那两步要它，才不会让会话绑到一个「无设备」上 */
-function deviceCookieHeader() {
-  const d = state.device || {};
-  const parts = [];
-  if (d.buvid3) parts.push('buvid3=' + d.buvid3);
-  if (d.buvid4) parts.push('buvid4=' + d.buvid4);
-  return parts.join('; ');
-}
-
 /* 校验：nav 带 Cookie 请求，code=0 且 isLogin=true 才算真的登录上了。
  * 只判断「有没有 SESSDATA」是不够的 —— 过期的 SESSDATA 也能拼出字符串。 */
 async function verify() {
@@ -689,9 +594,8 @@ function logout() {
 module.exports = {
   sessdataShape,
   BilError, request, getJSON,
-  searchVideos, viewInfo, playUrl, invalidateUrl, coverData,
+  searchVideos, viewInfo, playUrl, invalidateUrl, coverData, clearCoverCache,
   sortPinned, isPinnedUp, favFolders, favList, mapFavItem,
-  qrCreate, qrPoll, qrSvg,
   applyAuth, authInfo, status, verify, logout, loggedIn, parseCookiePairs, cookieHeader,
   mapVideo, parseCookie, httpsify
 };
