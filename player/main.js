@@ -3,6 +3,8 @@ const { app, BrowserWindow, ipcMain, dialog, protocol, globalShortcut, shell, ne
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
+const { fileURLToPath } = require('node:url');
 const { execFile } = require('node:child_process');
 const { Readable } = require('node:stream');
 const ne = require('./netease');
@@ -49,6 +51,7 @@ if (app.getPath('userData') === nameDefaultDir) {
 const userDir = app.getPath('userData');
 const settingsPath = path.join(userDir, 'settings.json');
 const libraryPath = path.join(userDir, 'library.json');
+const userListsPath = path.join(userDir, 'user-lists.json');
 const playPosPath = path.join(userDir, 'playpos.json');
 const cacheConfigPath = path.join(userDir, 'cache-config.json');
 const defaultCacheDir = path.join(userDir, 'Cache');
@@ -1245,6 +1248,161 @@ ipcMain.handle('dialog:folder', async () => {
   return r.canceled ? [] : r.filePaths;
 });
 
+/* ---------------- 歌单文件 ---------------- */
+const PLAYLIST_JSON_EXT = '.nckik-pl.json';
+const PLAYLIST_FILTERS = [
+  { name: 'Nckik 跨源歌单', extensions: ['nckik-pl.json'] },
+  { name: 'M3U8 播放列表', extensions: ['m3u8'] }
+];
+const PLAYLIST_ONLINE_ID = /^(?:ne:\d+|bil:BV[0-9A-Za-z]{10}(?::\d+)?|qq:[0-9A-Za-z]{8,24}|kg:[0-9A-Fa-f]{32})$/;
+const textField = value => typeof value === 'string' ? value : '';
+const durationSeconds = value => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const ipcResultError = (e, code) => ({
+  ok: false, error: { code: e?.code || code, message: e?.message || String(e) }
+});
+
+function normalizePlaylistFileItems(list) {
+  const seen = new Set();
+  const items = [];
+  for (const row of list) {
+    const id = textField(row?.id);
+    if (!id || /[\0\r\n]/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const item = {
+      id, title: textField(row.title) || '未知曲目', artist: textField(row.artist),
+      album: textField(row.album), albumMid: textField(row.albumMid), duration: durationSeconds(row.duration)
+    };
+    if (/^(?:https?:)?\/\//i.test(textField(row.coverUrl))) item.coverUrl = row.coverUrl;
+    items.push(item);
+  }
+  return items;
+}
+
+function encodePlaylist(items, format) {
+  if (format === 'json') {
+    return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), items }, null, 2) + '\n';
+  }
+  const oneLine = value => value.replace(/[\r\n]+/g, ' ');
+  const lines = ['#EXTM3U'];
+  for (const { id, title, artist, duration } of items) {
+    lines.push('#EXTINF:' + duration + ',' + oneLine(artist) + ' - ' + oneLine(title), id);
+  }
+  return lines.join('\n') + '\n';
+}
+
+function decodePlaylist(text, format, filePath) {
+  const body = text.replace(/^\uFEFF/, '');
+  if (format === 'json') {
+    const document = JSON.parse(body);
+    if (document?.version !== 1 || !Array.isArray(document.items)) throw new Error('无效的 Nckik 歌单');
+    return normalizePlaylistFileItems(document.items);
+  }
+  const rows = [];
+  let info = null;
+  for (const raw of body.split(/\r\n|[\r\n]/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#')) {
+      const match = /^#EXTINF\s*:\s*(-?\d+(?:\.\d+)?)\s*,(.*)$/i.exec(line);
+      if (match) {
+        const label = match[2];
+        const cut = label.indexOf(' - ');
+        info = {
+          title: (cut < 0 ? label : label.slice(cut + 3)).trim(),
+          artist: cut < 0 ? '' : label.slice(0, cut).trim(),
+          duration: durationSeconds(match[1])
+        };
+      }
+      continue;
+    }
+    const meta = info;
+    info = null;
+    if (line.includes('\0')) continue;
+    let id = line;
+    if (!PLAYLIST_ONLINE_ID.test(id)) {
+      try {
+        if (/^file:\/\//i.test(id)) id = fileURLToPath(id);
+        else if (/^[a-z][a-z\d+.-]*:\/\//i.test(id) && !/^[a-z]:/i.test(id)) continue;
+        else if (!/^(?:[a-z]:[\\/]|\\\\)/i.test(id)) id = path.resolve(path.dirname(filePath), id);
+      } catch { continue; }
+    }
+    rows.push({
+      ...meta, id,
+      title: meta?.title || (PLAYLIST_ONLINE_ID.test(id) ? id : path.win32.parse(path.basename(id)).name)
+    });
+  }
+  return normalizePlaylistFileItems(rows);
+}
+
+/* 先写完所有临时文件，再用同目录重命名发布，读取方始终只看到完整的文件。 */
+async function writeTextFiles(files) {
+  const pending = [];
+  const published = [];
+  try {
+    for (const [filePath, text] of files) {
+      const tmp = path.join(path.dirname(filePath), '.nckik-' + randomUUID() + '.tmp');
+      const file = await fsp.open(tmp, 'wx');
+      pending.push([tmp, filePath]);
+      try { await file.writeFile(text, 'utf8'); }
+      finally { await file.close(); }
+    }
+    for (const [tmp, filePath] of pending.slice(0, -1)) {
+      const old = await fsp.readFile(filePath).catch(e => {
+        if (e.code !== 'ENOENT') throw e;
+        return null;
+      });
+      await fsp.rename(tmp, filePath);
+      published.push([filePath, old]);
+    }
+    await fsp.rename(...pending.at(-1));
+  } catch (e) {
+    // 原词发布失败时还原先发布的译文，保留重试前的两份歌词。
+    for (const [filePath, old] of published.reverse()) {
+      if (old === null) await fsp.unlink(filePath);
+      else await writeTextFiles([[filePath, old]]);
+    }
+    throw e;
+  } finally {
+    await Promise.all(pending.map(([tmp]) => fsp.unlink(tmp).catch(() => {})));
+  }
+}
+
+ipcMain.handle('playlist:export', async (_e, arg) => {
+  if (!win || win.isDestroyed()) return { ok: true, canceled: true };
+  try {
+    if (!Array.isArray(arg?.items)) throw new Error('歌单曲目格式无效');
+    const items = normalizePlaylistFileItems(arg.items);
+    const r = await dialog.showSaveDialog(win, {
+      title: '导出播放列表', defaultPath: '播放列表', filters: PLAYLIST_FILTERS
+    });
+    if (r.canceled || !r.filePath) return { ok: true, canceled: true };
+    let filePath = r.filePath;
+    const format = /\.m3u8$/i.test(filePath) ? 'm3u8' : 'json';
+    if (format === 'json' && !filePath.toLowerCase().endsWith(PLAYLIST_JSON_EXT)) filePath += PLAYLIST_JSON_EXT;
+    await writeTextFiles([[filePath, encodePlaylist(items, format)]]);
+    return { ok: true, filePath, count: items.length, format };
+  } catch (e) { return ipcResultError(e, 'E_PLAYLIST_EXPORT'); }
+});
+
+ipcMain.handle('playlist:import', async () => {
+  if (!win || win.isDestroyed()) return { ok: true, canceled: true };
+  try {
+    const r = await dialog.showOpenDialog(win, {
+      title: '导入播放列表', properties: ['openFile'],
+      filters: [PLAYLIST_FILTERS[0], { name: 'M3U 播放列表', extensions: ['m3u8', 'm3u'] }]
+    });
+    if (r.canceled || !r.filePaths?.length) return { ok: true, canceled: true };
+    const [filePath] = r.filePaths;
+    const format = filePath.toLowerCase().endsWith(PLAYLIST_JSON_EXT) ? 'json' : 'm3u8';
+    if (format === 'm3u8' && !/\.m3u8?$/i.test(filePath)) throw new Error('不支持这种歌单格式');
+    const items = decodePlaylist(await fsp.readFile(filePath, 'utf8'), format, filePath);
+    return { ok: true, items, format, filePath };
+  } catch (e) { return ipcResultError(e, 'E_PLAYLIST_IMPORT'); }
+});
+
 ipcMain.handle('scan:cancel', () => { scanState.abort = true; return true; });
 
 ipcMain.handle('lib:scan', async (_e, { files = [], dirs = [] } = {}) => {
@@ -1332,16 +1490,25 @@ ipcMain.handle('up:check', async (_e, key) => {
   }
 });
 
+function upstreamLyricLrc(lines) {
+  return (lines || []).map(l => {
+    const ticks = Math.round(l.t * 100);
+    const minute = String(Math.floor(ticks / 6000)).padStart(2, '0');
+    const second = String(Math.floor(ticks / 100) % 60).padStart(2, '0');
+    const fraction = String(ticks % 100).padStart(2, '0');
+    return `[${minute}:${second}.${fraction}]${l.text}`;
+  }).join('\n');
+}
+
 ipcMain.handle('track:lyric', async (_e, file) => {
   /* 上游曲目（kg:<hash> / qq:<mid>）的歌词同样在这里返回，
    * 渲染层不用为「歌词从哪来」分叉。 */
   if (typeof file === 'string' && /^(kg|qq):/.test(file)) {
     try {
       const meta = await upstreamMetaOf(file, '', { needCover: false });
-      const toLrc = arr => (arr || []).map(l => `[${String(Math.floor(l.t / 60)).padStart(2, '0')}:${String(Math.floor(l.t % 60)).padStart(2, '0')}.${String(Math.round((l.t % 1) * 100)).padStart(2, '0')}]${l.text}`).join('\n');
-      const text = toLrc(meta.lyric);
+      const text = upstreamLyricLrc(meta.lyric);
       /* 译文与原文同形（都是 LRC 文本），渲染层用既有的 mergeTranslation 按时间轴对齐 */
-      const tr = toLrc(meta.trans);
+      const tr = upstreamLyricLrc(meta.trans);
       return { text, tr, source: file.slice(0, 2) === 'kg' ? '酷狗' : 'QQ 音乐', note: text ? '' : '这首歌上游没有提供歌词' };
     } catch (e) {
       return { text: '', source: '', note: String((e && e.message) || e) };
@@ -1425,6 +1592,60 @@ ipcMain.on('settings:set-sync', (e, s) => {
 });
 ipcMain.on('library:set-sync', (e, list) => {
   if (Array.isArray(list)) writeJSON(libraryPath, list.map(({ cover, ...rest }) => rest), false);
+  e.returnValue = true;
+});
+
+function normalizeUserLists(raw) {
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const cleanText = (v, limit) => typeof v === 'string' ? v.slice(0, limit) : '';
+  const cleanNumber = v => Number.isFinite(v) && v >= 0 ? v : 0;
+  const sources = ['local', 'netease', 'bilibili', 'qqapp', 'kugou'];
+  const sourceByPrefix = new Map([['ne', 'netease'], ['bil', 'bilibili'], ['qq', 'qqapp'], ['kg', 'kugou']]);
+  const cleanList = (list, timestamp, limit) => {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const items = [];
+    for (const row of list) {
+      if (!row || typeof row !== 'object') continue;
+      const { id } = row;
+      if (typeof id !== 'string' || !id.trim() || seen.has(id)) continue;
+      seen.add(id);
+      const prefix = id.slice(0, Math.max(0, id.indexOf(':')));
+      const item = {
+        id,
+        title: cleanText(row.title, 120) || '未知曲目',
+        artist: cleanText(row.artist, 80),
+        duration: cleanNumber(row.duration),
+        source: sourceByPrefix.get(prefix) || (sources.includes(row.source) ? row.source : 'local')
+      };
+      for (const [field, max] of [['album', 120], ['albumMid', 40]]) {
+        const value = cleanText(row[field], max);
+        if (value) item[field] = value;
+      }
+      if (typeof row.coverUrl === 'string' && /^(?:https?:)?\/\//i.test(row.coverUrl)) {
+        item.coverUrl = row.coverUrl.slice(0, 2048);
+      }
+      if (Number.isFinite(row[timestamp]) && row[timestamp] >= 0) item[timestamp] = row[timestamp];
+      items.push(item);
+      if (items.length >= limit) break;
+    }
+    return items;
+  };
+  return {
+    version: 1,
+    updatedAt: cleanNumber(data.updatedAt),
+    favorites: cleanList(data.favorites, 'addedAt', Infinity),
+    history: cleanList(data.history, 'playedAt', 200)
+  };
+}
+
+ipcMain.handle('lists:get', () => normalizeUserLists(readJSON(userListsPath, null)));
+ipcMain.handle('lists:set', async (_e, data) => {
+  await writeJSONAsync(userListsPath, normalizeUserLists(data), false);
+  return true;
+});
+ipcMain.on('lists:set-sync', (e, data) => {
+  writeJSON(userListsPath, normalizeUserLists(data), false);
   e.returnValue = true;
 });
 
@@ -1899,6 +2120,126 @@ async function upstreamMetaOf(key, albumMid, { needCover = true } = {}) {
   const cover = needCover && m.cover ? await upmeta.coverDataUrl(m.cover, referer) : m.cover;
   return { ...m, cover };
 }
+
+/* ---------------- 本地曲目的在线配词 ---------------- */
+const QQ_LYRIC_KEY = /^qq:[0-9A-Za-z]{8,24}$/;
+const NE_LYRIC_KEY = /^ne:[1-9]\d*$/;
+const lyricMatchKey = value => textField(value).normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+
+function lyricCandidateScore(item, title, artist, duration) {
+  const candidateTitle = lyricMatchKey(item.title);
+  const candidateArtist = lyricMatchKey(item.artist);
+  const similarity = (a, b) => {
+    if (!a || !b) return 0;
+    if (a === b) return 3;
+    return a.includes(b) || b.includes(a) ? 2 : 0;
+  };
+  const titleScore = similarity(title, candidateTitle) * 4;
+  const queryScore = title && (candidateTitle + candidateArtist).includes(title) ? 6 : 0;
+  const gap = duration && item.duration ? Math.abs(duration - item.duration) : Infinity;
+  return Math.max(titleScore, queryScore) + similarity(artist, candidateArtist) * 2 + (gap <= 5 ? 6 - gap : 0);
+}
+
+function rankLyricCandidates(neTracks, qqTracks, { title, artist, duration }) {
+  const candidates = [];
+  const seen = new Set();
+  const normTitle = lyricMatchKey(title);
+  const normArtist = lyricMatchKey(artist);
+  const seconds = durationSeconds(duration);
+  for (const [tracks, source, sourceLabel] of [[neTracks, 'netease', '网易云'], [qqTracks, 'qqapp', 'QQ 音乐']]) {
+    for (const t of tracks) {
+      const key = source === 'netease' ? (t?.path || 'ne:' + (t?.netId || t?.id || '')) : t?.id;
+      if (!(source === 'netease' ? NE_LYRIC_KEY : QQ_LYRIC_KEY).test(key) || seen.has(key)) continue;
+      seen.add(key);
+      const item = {
+        source, sourceLabel, key, title: textField(t.title), artist: textField(t.artist),
+        album: textField(t.album), duration: durationSeconds(t.duration)
+      };
+      candidates.push({ item, score: lyricCandidateScore(item, normTitle, normArtist, seconds) });
+    }
+  }
+  return candidates.sort((a, b) => b.score - a.score).slice(0, 6).map(x => x.item);
+}
+
+ipcMain.handle('lyric:search', async (_e, arg) => {
+  const title = textField(arg?.title).trim();
+  const artist = textField(arg?.artist).trim().replace(/^未知艺人$/, '');
+  const q = [title, artist].filter(Boolean).join(' ');
+  if (!q) return { ok: true, items: [] };
+  const cred = credOf('qqapp');
+  const [nr, qr] = await Promise.allSettled([
+    ne.searchSongs(q, 6), cred ? upstream.qqSearch(cred, q, 1) : []
+  ]);
+  const items = rankLyricCandidates(nr.value || [], qr.value || [], { title, artist, duration: arg?.duration });
+  if (!items.length && nr.status === 'rejected') return ipcResultError(nr.reason, 'E_LYRIC_SEARCH');
+  return { ok: true, items };
+});
+
+function yrcToLrc(yrc) {
+  const lines = [];
+  for (const raw of textField(yrc).split(/\r?\n/)) {
+    const line = /^\[(\d+),\d+\](.*)$/.exec(raw.trim());
+    if (!line) continue;
+    const text = line[2].replace(/\(\d+,\d+,-?\d+\)/g, '').trim();
+    if (text) lines.push({ t: Number(line[1]) / 1000, text });
+  }
+  return upstreamLyricLrc(lines);
+}
+
+ipcMain.handle('lyric:fetchCandidate', async (_e, arg) => {
+  const key = textField(arg?.key);
+  try {
+    if (NE_LYRIC_KEY.test(key)) {
+      const { text, yrc, tr, source } = await ne.lyric(Number(key.slice(3)));
+      return { ok: true, text: text || yrcToLrc(yrc), tr: tr || '', source: source || '网易云' };
+    }
+    if (QQ_LYRIC_KEY.test(key)) {
+      const meta = await upstreamMetaOf(key, '', { needCover: false });
+      return { ok: true, text: upstreamLyricLrc(meta.lyric), tr: upstreamLyricLrc(meta.trans), source: 'QQ 音乐' };
+    }
+    return { ok: false, error: { code: 'E_LYRIC_KEY', message: '无效的歌词候选' } };
+  } catch (e) { return ipcResultError(e, 'E_LYRIC_FETCH'); }
+});
+
+const sidecarWrites = new Map();
+async function saveLyricSidecar(arg) {
+  const audioPath = textField(arg?.audioPath);
+  const text = textField(arg?.text);
+  const driveRelative = process.platform === 'win32' && !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(audioPath);
+  if (driveRelative || !path.isAbsolute(audioPath) || !AUDIO_EXT.has(path.extname(audioPath).toLowerCase())) {
+    throw new Error('请选择已存在的本地音频文件');
+  }
+  if (!text.trim()) throw new Error('歌词为空');
+  const file = path.resolve(audioPath);
+  const { dir, name, root } = path.parse(file);
+  if (process.platform === 'win32' && file.slice(root.length).includes(':')) {
+    throw new Error('无效的音频文件路径');
+  }
+  const lrcPath = path.join(dir, name + '.lrc');
+  const tr = textField(arg?.tr);
+  const trPath = arg?.saveTr === true && tr.trim() ? path.join(dir, name + '.zh.lrc') : '';
+  // 同一目录的旁挂文件可能重名，串行保存以避免两次写入交错。
+  const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+  const previous = sidecarWrites.get(key) || Promise.resolve();
+  const writing = previous.catch(() => {}).then(async () => {
+    if (!(await fsp.lstat(file)).isFile()) throw new Error('请选择已存在的本地音频文件');
+    const files = trPath ? [[trPath, tr], [lrcPath, text]] : [[lrcPath, text]];
+    for (const [target] of files) {
+      const stat = await fsp.lstat(target).catch(e => { if (e.code !== 'ENOENT') throw e; });
+      if (stat && !stat.isFile()) throw new Error('同名歌词路径已被占用：' + path.basename(target));
+    }
+    await writeTextFiles(files);
+  });
+  sidecarWrites.set(key, writing);
+  try { await writing; }
+  finally { if (sidecarWrites.get(key) === writing) sidecarWrites.delete(key); }
+  return { ok: true, lrcPath, trPath };
+}
+
+ipcMain.handle('lyric:saveSidecar', async (_e, arg) => {
+  try { return await saveLyricSidecar(arg); }
+  catch (e) { return ipcResultError(e, 'E_LYRIC_SIDECAR'); }
+});
 
 ipcMain.handle('acc:meta', async (_e, key, albumMid) => {
   try { return { ok: true, ...(await upstreamMetaOf(key, albumMid)) }; }

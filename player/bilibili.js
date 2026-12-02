@@ -24,6 +24,8 @@ const JSON_MAX = 16 * 1024 * 1024;
 const COVER_MAX = 8 * 1024 * 1024;
 const COVER_CACHE_MAX = 60;
 const COVER_TTL = 10 * 60 * 1000;
+const VIEW_CACHE_MAX = 60;
+const VIEW_TTL = 5 * 60 * 1000;
 const URL_TTL = 100 * 60 * 1000;        // 官方约 2h，留一小时余量
 const WBI_TTL = 20 * 60 * 1000;         // 混表 key 官方 20 分钟一换
 
@@ -202,9 +204,34 @@ async function searchVideos(kw, { page = 1, order = 'click' } = {}) {
 }
 
 /* ---------------- 详情（多 P 展开） ---------------- */
+const viewCache = new Map();
+
 async function viewInfo(bvid) {
   const id = String(bvid || '');
   if (!/^BV[0-9A-Za-z]{10}$/.test(id)) throw new BilError('视频号不合法', 'BIL_BAD_ID');
+  const hit = viewCache.get(id);
+  if (hit && Date.now() < hit.expiresAt) {
+    viewCache.delete(id);
+    viewCache.set(id, hit);
+    return hit.promise;
+  }
+
+  // 未完成的请求也可复用，五分钟从成功返回时开始计算。
+  const entry = { promise: fetchViewInfo(id), expiresAt: Infinity };
+  viewCache.delete(id);
+  viewCache.set(id, entry);
+  if (viewCache.size > VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value);
+  try {
+    const info = await entry.promise;
+    entry.expiresAt = Date.now() + VIEW_TTL;
+    return info;
+  } catch (e) {
+    if (viewCache.get(id) === entry) viewCache.delete(id);
+    throw e;
+  }
+}
+
+async function fetchViewInfo(id) {
   const { json } = await getJSON(API + '/x/web-interface/view?bvid=' + encodeURIComponent(id));
   if (json.code !== 0 || !json.data) throw new BilError(String(json.message || '取不到视频详情'), 'BIL_VIEW');
   const d = json.data;

@@ -72,11 +72,15 @@
 
     <section class="lyrcol">
       <div class="ln-inner" id="lnInner"></div>
-      <div class="lyr-empty" id="lyrEmpty">暂无歌词 · 同目录放置同名 .lrc 即可</div>
+      <div class="lyr-empty" id="lyrEmpty">
+        <span id="lyrEmptyHint">暂无歌词 · 同目录放置同名 .lrc 即可</span>
+        <button type="button" class="lyr-match-link" id="btnLyrEmptyMatch" hidden>在线匹配歌词</button>
+      </div>
       <div class="lyr-tools" id="lyrTools" aria-label="歌词时间微调">
         <button type="button" id="btnLyrMinus" title="歌词延后 0.5 秒">−0.5s</button>
         <button type="button" class="lyr-off" id="btnLyrReset" title="点击复位歌词偏移">0.0s</button>
         <button type="button" id="btnLyrPlus" title="歌词提前 0.5 秒">+0.5s</button>
+        <button type="button" id="btnLyrMatch" title="在线匹配歌词" hidden>配词</button>
       </div>
     </section>
   </main>
@@ -174,10 +178,28 @@
     <button class="ghost mini" id="plSelect" title="用某个歌单整体覆盖播放列表">选择歌单</button>
     <button class="ghost mini" id="plInsert" title="挑一首歌追加到末尾">插入歌曲</button>
     <button class="ghost mini" id="plClear" title="清空（不改动源歌单）">清空</button>
+    <button type="button" class="ghost mini" id="plImport" title="从歌单文件导入">导入</button>
+    <button type="button" class="ghost mini" id="plExport" title="导出为歌单文件">导出</button>
   </div>
   <div id="plAsk"></div>
   <div class="pl-body" id="plBody"></div>
   <div class="pop-note" id="plNote">点条目播放 · × 只从本列表移除，不改动源歌单</div>
+</div>
+
+<!-- 本地曲目配词 -->
+<div class="pop lyr-match" id="popLyrMatch" role="dialog" aria-labelledby="lyrMatchTitle">
+  <div class="pop-head" id="lyrMatchTitle">在线匹配歌词</div>
+  <form class="lyr-match-search" id="lyrMatchForm">
+    <label class="search"><input id="lyrMatchQuery" type="search" aria-label="歌名或艺人" placeholder="歌名或艺人" autocomplete="off"></label>
+    <button type="submit" class="ghost mini" id="lyrMatchSearch">搜索</button>
+  </form>
+  <div class="lyr-match-results" id="lyrMatchResults"></div>
+  <div class="lyr-match-feedback" id="lyrMatchStatus" role="status"></div>
+  <label class="lyr-match-tr" id="lyrMatchTr" hidden><input type="checkbox" id="lyrMatchSaveTr" checked> 同时保存译文 .zh.lrc</label>
+  <div class="lyr-match-actions">
+    <button type="button" class="ghost mini" id="lyrMatchCancel" title="恢复原歌词">取消</button>
+    <button type="button" class="ghost mini" id="lyrMatchSave" disabled>保存为 .lrc</button>
+  </div>
 </div>
 
 <!-- 曲库抽屉 -->
@@ -188,6 +210,10 @@
   </div>
   <div class="dr-body">
     <div class="seg srcseg" id="segSrc"><b data-s="local" class="on">本地</b><b data-s="net">网易云</b><b data-s="bil">哔哩哔哩</b><b data-s="qqapp">QQ 音乐</b><b data-s="kugou">酷狗</b></div>
+    <div class="lib-quick" id="libQuick" role="group" aria-label="跨源曲库">
+      <button type="button" class="sleep-chip" data-qsrc="fav" aria-pressed="false" title="按 F 收藏当前曲目"><span aria-hidden="true">♥</span> 红心收藏 <span class="lib-quick-count">0</span></button>
+      <button type="button" class="sleep-chip" data-qsrc="recent" aria-pressed="false">最近播放 <span class="lib-quick-count">0</span></button>
+    </div>
     <div class="search">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6L20 20"/></svg>
       <input id="q" placeholder="搜索曲名 / 艺人 / 专辑">
