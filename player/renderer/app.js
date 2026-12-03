@@ -8,12 +8,18 @@ const {
   isTrialPlayback, buildShufflePool, pickShuffleId, findShuffleHistoryPosition,
   computeStepIndex, computeNextIndex, MODES, migratePlayMode
 } = window.NckikCore.queue;
+const { sunTimes, resolveAutoThemeMode, formatSunHour } = window.NckikCore.solar;
+const { clamp, mixHex: mix, contrast, FG, BG, extractAccentFromRgba } = window.NckikCore.palette;
+const { FONT_FAMILIES, THEME_PRESETS, normalizeCustomTheme, resolveThemeTokens } = window.NckikCore.theme;
+// 探针也通过 window.inkFor 读取取色算法。
+var { inkFor } = window.NckikCore.palette;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
 const audio = new Audio();
 audio.preload = 'auto';
+audio.crossOrigin = 'anonymous';
 
 /* 统一播放后端读写（HTML5 <audio> 与 WASAPI 独占子进程共用） */
 const isLocalFile = k => typeof k?.path === 'string' && !!k.path
@@ -126,6 +132,7 @@ const S = {
   lyIdx: -1,
   lyricSrc: '',
   accent: '#5b5b66',
+  coverAccent: '#5b5b66',
   accentInk: '',
   idn: { current: '', providers: [] },   // 当前账号（标题栏右上角头像）
   up: { qqapp: { status: 'idle', items: [], err: '' }, kugou: { status: 'idle', items: [], err: '' } },
@@ -444,47 +451,6 @@ const fmt = t => {
     ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
     : `${m}:${String(s).padStart(2, '0')}`;
 };
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-
-const hex2rgb = h => {
-  const s = h.replace('#', '');
-  const n = s.length === 3 ? s.split('').map(c => c + c).join('') : s;
-  return [parseInt(n.slice(0, 2), 16), parseInt(n.slice(2, 4), 16), parseInt(n.slice(4, 6), 16)];
-};
-const rgb2hex = (r, g, b) =>
-  '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
-const mix = (a, b, t) => {
-  const A = hex2rgb(a), B = hex2rgb(b);
-  return rgb2hex(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t);
-};
-function rgb2hsl(r, g, b) {
-  r /= 255; g /= 255; b /= 255;
-  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-  let h = 0, s = 0;
-  const l = (mx + mn) / 2;
-  if (mx !== mn) {
-    const d = mx - mn;
-    s = l > .5 ? d / (2 - mx - mn) : d / (mx + mn);
-    if (mx === r) h = ((g - b) / d + (g < b ? 6 : 0));
-    else if (mx === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    h /= 6;
-  }
-  return [h, s, l];
-}
-function hsl2rgb(h, s, l) {
-  if (s === 0) { const v = Math.round(l * 255); return [v, v, v]; }
-  const hue2 = (p, q, t) => {
-    if (t < 0) t += 1; if (t > 1) t -= 1;
-    if (t < 1 / 6) return p + (q - p) * 6 * t;
-    if (t < 1 / 2) return q;
-    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-    return p;
-  };
-  const q = l < .5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  return [hue2(p, q, h + 1 / 3) * 255, hue2(p, q, h) * 255, hue2(p, q, h - 1 / 3) * 255];
-}
 
 /* 账号切换/登录/退出：主进程推来的 revision 一变就作废该平台的相关缓存。
  * 这里只做「失效」，真正重新拉取由各平台自己的 ensureXxx() 在需要时触发，
@@ -511,103 +477,280 @@ function toast(msg, ms = 2200) {
 }
 
 /* ------------------------------------------------------------------ 主题 */
-function sunTimes(lat, lon, date = new Date()) {
-  const rad = Math.PI / 180;
-  const start = new Date(date.getFullYear(), 0, 0);
-  const n = Math.floor((date - start) / 86400000);
-  const lngHour = lon / 15;
-  const one = rise => {
-    const t = n + ((rise ? 6 : 18) - lngHour) / 24;
-    const M = 0.9856 * t - 3.289;
-    let L = M + 1.916 * Math.sin(M * rad) + 0.020 * Math.sin(2 * M * rad) + 282.634;
-    L = (L + 360) % 360;
-    let RA = Math.atan(0.91764 * Math.tan(L * rad)) / rad;
-    RA = (RA + 360) % 360;
-    const Lq = Math.floor(L / 90) * 90, RAq = Math.floor(RA / 90) * 90;
-    RA = (RA + Lq - RAq) / 15;   // 与 L 对齐象限：RA + (Lq - RAq)
-    const sinDec = 0.39782 * Math.sin(L * rad);
-    const cosDec = Math.cos(Math.asin(sinDec));
-    const cosH = ((rise ? -1 : 1) * Math.cos(90.833 * rad) - sinDec * Math.sin(lat * rad)) / (cosDec * Math.cos(lat * rad));
-    if (cosH > 1 || cosH < -1) return null;           // 极昼 / 极夜
-    let H = rise ? 360 - Math.acos(cosH) / rad : Math.acos(cosH) / rad;
-    H /= 15;
-    const T = H + RA - 0.06571 * t - 6.622;
-    return (T - lngHour + 24) % 24;                    // UTC 小时
-  };
-  const toLocal = ut => (ut === null ? null : (((ut * 60 - date.getTimezoneOffset()) / 60) % 24 + 24) % 24);
-  return { rise: toLocal(one(true)), set: toLocal(one(false)) };
+function applyAccentTokens(tokens) {
+  const body = document.body.style;
+  S.accent = tokens.accent;
+  S.accentInk = tokens.acInk;
+  body.setProperty('--ac', tokens.accent);
+  body.setProperty('--acDeep', tokens.acDeep);
+  body.setProperty('--acRgb', tokens.acRgb);
+  body.setProperty('--acInk', tokens.acInk);
+  $('#acTxt').textContent = tokens.accent.toUpperCase();
 }
 
-/* 相对亮度与对比度：只用于判断擦除色能不能和歌词文字分开 */
-const relLum = h => {
-  const [r, g, b] = hex2rgb(h).map(v => {
-    v /= 255;
-    return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4);
+let themeBgPath, themeBgRevision = 0;
+function applyThemeBackground(filePath) {
+  if (filePath === themeBgPath) return;
+  themeBgPath = filePath;
+  const revision = ++themeBgRevision;
+  const photo = $('#bgPhotoLayer');
+  photo.hidden = true;
+  photo.onerror = null;
+  photo.removeAttribute('src');
+  if (!filePath) return;
+  window.api.readThemeBg(filePath).catch(() => ({ ok: false })).then(result => {
+    if (revision !== themeBgRevision) return;
+    if (!result?.ok) { $('#themeStatus').textContent = '图片无法读取，请选择 8 MB 以内的本机图片'; return; }
+    photo.onerror = () => {
+      if (revision !== themeBgRevision) return;
+      photo.hidden = true;
+      $('#themeStatus').textContent = '图片无法显示，请重新选择';
+    };
+    photo.src = result.dataUrl;
+    photo.hidden = false;
   });
-  return .2126 * r + .7152 * g + .0722 * b;
-};
-const contrast = (a, b) => {
-  const l1 = relLum(a), l2 = relLum(b);
-  return (Math.max(l1, l2) + .05) / (Math.min(l1, l2) + .05);
-};
-const FG = { dark: '#f5f5f7', light: '#141418' };   // 与 --fg 同步
-const BG = { dark: '#0b0b0e', light: '#f6f6f8' };   // 与 --base 同步
-const INK_MIN_FG = 2.2;                             // 36px 大字与未唱文字分界下限
-const INK_MIN_BG = 3.0;                             // WCAG AA 大字对背景对比度下限
-
-/**
- * 擦除色 = 封面主色，同时满足对前景字色（--fg >= 2.2）与页面底色（--base >= 3.0）
- * 的双边对比度约束，确保无论极亮封面（暗色模式）还是极暗封面（浅色模式），
- * 歌词已唱部分都既能与未唱文字区分、又不与背景融为一体；始终沿封面原色相调明度。
- */
-function inkFor(accent, dark) {
-  const fg = dark ? FG.dark : FG.light;
-  const bg = dark ? BG.dark : BG.light;
-  const toward = dark ? '#ffffff' : '#000000';
-  const base = mix(accent, toward, dark ? .12 : .18);
-  if (contrast(base, fg) >= INK_MIN_FG && contrast(base, bg) >= INK_MIN_BG) return base;
-
-  const [h, s, origL] = rgb2hsl(...hex2rgb(accent));
-  let bestOk = null, bestDist = Infinity;
-  let bestFb = base, bestScore = -1;
-  for (let l = 0.08; l <= 0.9201; l += 0.02) {
-    const cand = rgb2hex(...hsl2rgb(h, s, l));
-    const cf = contrast(cand, fg);
-    const cb = contrast(cand, bg);
-    if (cf >= INK_MIN_FG && cb >= INK_MIN_BG) {
-      const dist = Math.abs(l - origL);
-      if (dist < bestDist) { bestDist = dist; bestOk = cand; }
-    }
-    const score = Math.min(cf / INK_MIN_FG, cb / INK_MIN_BG);
-    if (score > bestScore) { bestScore = score; bestFb = cand; }
-  }
-  return bestOk || bestFb;
 }
 
-function syncAccentInk() {
-  const dark = document.body.dataset.theme === 'dark';
-  S.accentInk = inkFor(S.accent, dark);
-  document.body.style.setProperty('--acInk', S.accentInk);
+const themeFont = { filePath: '', revision: 0, face: null, name: '', readout: '未导入字体' };
+const importedFontFamily = 'NckikImportedFont';
+
+async function loadThemeFont(filePath) {
+  const result = await window.api.readThemeFont(filePath);
+  if (!result?.ok) throw new Error('无法读取字体，请选择 32 MB 以内的本机字体');
+  try {
+    const face = new FontFace(importedFontFamily, result.bytes);
+    return { face: await face.load(), name: result.name };
+  } catch {
+    throw new Error('字体损坏或格式不受支持，请重新选择');
+  }
+}
+
+function setThemeFont(filePath, imported = null) {
+  if (themeFont.face) document.fonts.delete(themeFont.face);
+  if (imported) document.fonts.add(imported.face);
+  themeFont.filePath = filePath;
+  themeFont.face = imported?.face ?? null;
+  themeFont.name = imported?.name ?? '';
+  themeFont.readout = imported?.name ?? (filePath ? '正在加载字体…' : '未导入字体');
+}
+
+function resetThemeFont() {
+  themeFont.revision++;
+  setThemeFont('');
+}
+
+function syncThemeFont(filePath) {
+  if (filePath === themeFont.filePath) return;
+  const revision = ++themeFont.revision;
+  setThemeFont(filePath);
+  if (!filePath) return;
+  loadThemeFont(filePath).then(imported => {
+    if (revision !== themeFont.revision) return;
+    setThemeFont(filePath, imported);
+    applyThemeTypography(S.settings.customTheme);
+  }, () => {
+    if (revision !== themeFont.revision) return;
+    themeFont.readout = '无法加载字体，已使用系统默认';
+    applyThemeTypography(S.settings.customTheme);
+  });
+}
+
+function applyThemeTypography({ fontFile, fontFamily, fontScale }) {
+  const root = document.documentElement.style;
+  const body = document.body.style;
+  const family = fontFile ? (themeFont.face ? importedFontFamily : '') : fontFamily;
+  const typography = ['system-ui', 'sans-serif', 'serif', 'monospace'].includes(family)
+    ? family : family ? '"' + family + '", var(--font-sys)' : 'var(--font-sys)';
+  const changed = root.getPropertyValue('--font-scale') !== String(fontScale)
+    || body.getPropertyValue('--font-ui') !== typography;
+  root.setProperty('--font-scale', fontScale);
+  body.setProperty('--font-ui', typography);
+  $('#aboutFont').textContent = themeFont.face
+    ? '已导入（' + themeFont.name + '）' : family || '系统默认（Microsoft YaHei UI）';
+  const readout = $('#themeFontName');
+  if (readout.textContent !== themeFont.readout) readout.textContent = themeFont.readout;
+  if (changed && S.lyIdx >= 0) centerAfterGrow(S.lyIdx);
 }
 
 function applyTheme() {
   const st = S.settings;
-  const { rise, set } = sunTimes(st.lat, st.lon);   // 一次算出，模式判断与显示共用
-  let mode = st.theme;
-  if (mode === 'auto') {
-    if (rise === null || set === null) mode = 'dark';
-    else {
-      const now = new Date();
-      const h = now.getHours() + now.getMinutes() / 60;
-      mode = h >= rise && h < set ? 'light' : 'dark';
+  const now = new Date();
+  const { rise, set } = sunTimes(st.lat, st.lon, now);
+  const mode = st.theme === 'auto' ? resolveAutoThemeMode(st.lat, st.lon, now) : st.theme;
+  const tokens = resolveThemeTokens(st.customTheme, { resolvedMode: mode, coverAccent: S.coverAccent });
+  const body = document.body;
+  const tone = contrast(tokens.fg, '#000000') > contrast(tokens.fg, '#ffffff') ? 'dark' : 'light';
+  body.dataset.theme = mode;
+  body.dataset.tone = tone;
+  const barScale = String(tokens.rhythm.barScale);
+  const barScaleChanged = body.style.getPropertyValue('--rhy-bar-scale') !== barScale;
+  for (const [key, value] of Object.entries({
+    '--base': tokens.base, '--panel': tokens.panel, '--fg': tokens.fg, '--r': tokens.radius + 'px',
+    '--acA1': (tone === 'dark' ? .34 : .26) * tokens.glowStrength,
+    '--acA2': (tone === 'dark' ? .18 : .14) * tokens.glowStrength,
+    '--bg-blur': tokens.bgBlur + 'px', '--bg-opacity': tokens.bgOpacity, '--rhy-bar-scale': barScale
+  })) body.style.setProperty(key, value);
+  syncThemeFont(tokens.fontFile);
+  applyThemeTypography(tokens);
+  applyAccentTokens(tokens);
+  applyThemeBackground(tokens.bgImage);
+  syncThemeMotion();
+  if (barScaleChanged) sizeRhythmCanvas();
+  syncThemeControls(tokens);
+  $$('#segTheme b').forEach(b => b.classList.toggle('on', b.dataset.t === st.theme));
+  $('#sunTxt').textContent = rise === null || set === null
+    ? '极昼 / 极夜'
+    : formatSunHour(rise) + ' · ' + formatSunHour(set);
+}
+
+const themeSegments = { segThemePreset: 'preset', segAccentMode: 'accentMode', segRhythmStyle: 'style' };
+const themeColors = { inpThemeBase: 'customBase', inpThemePanel: 'customPanel', inpThemeAccent: 'accentColor' };
+const themeRanges = {
+  rngGlowStrength: ['glowStrength', 100, '%'], rngThemeRadius: ['radius', 1, ' px'],
+  rngLyricBlur: ['lyricBlur', 100, '%'], rngFontScale: ['fontScale', 100, '%'],
+  rngBgBlur: ['bgBlur', 1, ' px'], rngBgOpacity: ['bgOpacity', 100, '%'],
+  rngRhythmIntensity: ['intensity', 1, ''], rngRhythmSmooth: ['smoothing', 1, ''],
+  rngRhythmSize: ['barScale', 100, '%']
+};
+const isRhythmField = key => ['style', 'enabled', 'intensity', 'smoothing', 'barScale'].includes(key);
+
+function syncThemeControls(tokens) {
+  const theme = S.settings.customTheme;
+  for (const [id, key] of Object.entries(themeSegments)) {
+    const value = (isRhythmField(key) ? theme.rhythm : theme)[key];
+    for (const button of $$('#' + id + ' button')) {
+      const active = button.dataset.value === value;
+      button.classList.toggle('on', active);
+      button.setAttribute('aria-pressed', String(active));
     }
   }
-  document.body.dataset.theme = mode;
-  syncAccentInk();
-  $$('#segTheme b').forEach(b => b.classList.toggle('on', b.dataset.t === st.theme));
+  $('#themeCustomColors').hidden = theme.preset !== 'custom';
+  $('#themeFixedColor').hidden = theme.accentMode !== 'fixed';
+  $('#inpThemeBase').value = theme.customBase || tokens.base;
+  $('#inpThemePanel').value = theme.customPanel || THEME_PRESETS.default[tokens.mode].panel;
+  $('#inpThemeAccent').value = theme.accentColor;
+  const fontSelect = $('#selThemeFont');
+  fontSelect.options[0].hidden = !theme.fontFile;
+  fontSelect.value = theme.fontFile ? 'imported' : theme.fontFamily;
+  $('#btnThemeFontClear').disabled = !theme.fontFile;
+  $('#btnThemeBgClear').disabled = !theme.bgImage;
+  const sw = $('#swRhythm');
+  sw.classList.toggle('on', theme.rhythm.enabled);
+  sw.setAttribute('aria-checked', String(theme.rhythm.enabled));
+  for (const [id, [key, scale, suffix]] of Object.entries(themeRanges)) {
+    const input = $('#' + id);
+    const value = (isRhythmField(key) ? theme.rhythm : theme)[key];
+    const exact = String(Number((value * scale).toFixed(2)));
+    input.value = exact;
+    const label = (key === 'barScale' ? exact : input.value) + suffix;
+    input.nextElementSibling.value = label;
+    if (suffix) input.setAttribute('aria-valuetext', label);
+  }
+}
 
-  const hm = h => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
-  $('#sunTxt').textContent = rise === null ? '极昼 / 极夜' : `${hm(rise)} · ${hm(set)}`;
+function bindThemeSettings() {
+  const fontSelect = $('#selThemeFont');
+  const importedOption = new Option('已导入字体', 'imported');
+  importedOption.disabled = true;
+  fontSelect.add(importedOption);
+  for (const font of FONT_FAMILIES) fontSelect.add(new Option(font || '系统默认', font));
+  const status = $('#themeStatus');
+  function commit(value) {
+    S.settings.customTheme = normalizeCustomTheme(value);
+    applyTheme();
+    saveSettings();
+  }
+  function change(key, value) {
+    const theme = S.settings.customTheme;
+    commit(isRhythmField(key) ? { ...theme, rhythm: { ...theme.rhythm, [key]: value } } : { ...theme, [key]: value });
+  }
+  for (const [id, key] of Object.entries(themeSegments)) {
+    for (const button of $$('#' + id + ' button')) button.onclick = () => change(key, button.dataset.value);
+  }
+  for (const [id, key] of Object.entries(themeColors)) {
+    $('#' + id).oninput = event => change(key, event.target.value);
+  }
+  for (const [id, [key, scale]] of Object.entries(themeRanges)) {
+    $('#' + id).oninput = event => change(key, event.target.valueAsNumber / scale);
+  }
+  fontSelect.onchange = () => {
+    resetThemeFont();
+    commit({ ...S.settings.customTheme, fontFamily: fontSelect.value, fontFile: '' });
+  };
+  $('#swRhythm').onclick = () => {
+    const rhythm = S.settings.customTheme.rhythm;
+    commit({ ...S.settings.customTheme, rhythm: {
+      ...rhythm, enabled: !rhythm.enabled, style: rhythm.style === 'off' ? 'ambient' : rhythm.style
+    } });
+  };
+
+  const actions = $$('.theme-actions button');
+  function run(action) {
+    return async () => {
+      for (const button of actions) button.disabled = true;
+      status.textContent = '';
+      try { await action(); }
+      catch (error) { status.textContent = error.message || '主题操作失败'; }
+      finally {
+        for (const button of actions) button.disabled = false;
+        $('#btnThemeBgClear').disabled = !S.settings.customTheme.bgImage;
+        $('#btnThemeFontClear').disabled = !S.settings.customTheme.fontFile;
+      }
+    };
+  }
+  $('#btnThemeFontPick').onclick = run(async () => {
+    const revision = themeFont.revision;
+    let picked, imported;
+    try {
+      picked = await window.api.pickThemeFont();
+      if (revision !== themeFont.revision) return;
+      if (picked.error) throw new Error(picked.error);
+      if (!picked.ok) return;
+      imported = await loadThemeFont(picked.filePath);
+    } catch (error) {
+      if (revision !== themeFont.revision) return;
+      // 在字体有效之前保留当前外观，错误紧邻导入控件展示。
+      themeFont.readout = [error.message, themeFont.name].filter(Boolean).join(' · ');
+      applyThemeTypography(S.settings.customTheme);
+      return;
+    }
+    if (revision !== themeFont.revision) return;
+    themeFont.revision++;
+    setThemeFont(picked.filePath, imported);
+    change('fontFile', picked.filePath);
+  });
+  $('#btnThemeFontClear').onclick = run(() => change('fontFile', ''));
+  $('#btnThemeBgPick').onclick = run(async () => {
+    const filePath = await window.api.pickThemeBg();
+    if (filePath) {
+      themeBgPath = undefined;
+      change('bgImage', filePath);
+    }
+  });
+  $('#btnThemeBgClear').onclick = run(() => change('bgImage', ''));
+  $('#btnThemeExport').onclick = run(async () => {
+    const result = await window.api.exportTheme({ customTheme: S.settings.customTheme });
+    if (!result.canceled) status.textContent = result.ok ? '主题已导出' : result.error;
+  });
+  $('#btnThemeImport').onclick = run(async () => {
+    const result = await window.api.importTheme();
+    if (result.canceled) return;
+    if (result.ok) {
+      resetThemeFont();
+      commit(result.theme);
+    }
+    status.textContent = result.ok ? '主题已导入' : result.error;
+  });
+  $('#btnThemeReset').onclick = run(() => {
+    resetThemeFont();
+    commit(undefined);
+    status.textContent = '已恢复默认外观';
+  });
+}
+
+function syncThemeMotion() {
+  document.body.style.setProperty('--lyr-blur-mul', S.settings.lowMotion ? 0 : S.settings.customTheme.lyricBlur);
+  syncRhythm();
 }
 
 function commitGeo() {
@@ -650,46 +793,28 @@ async function accentFrom(src) {
     c.width = c.height = 28;
     const x = c.getContext('2d', { willReadFrequently: true });
     x.drawImage(img, 0, 0, 28, 28);
-    const d = x.getImageData(0, 0, 28, 28).data;
-    let r = 0, g = 0, b = 0, w = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const R = d[i], G = d[i + 1], B = d[i + 2];
-      const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-      const lum = (R * .299 + G * .587 + B * .114) / 255;
-      if (lum < .07 || lum > .95) continue;                 // 剔纯黑纯白
-      const sat = (mx - mn) / 255;
-      const wt = .12 + sat * 1.9;                           // 优先取饱和像素
-      r += R * wt; g += G * wt; b += B * wt; w += wt;
-    }
-    if (!w) return null;
-    let [h, s, l] = rgb2hsl(r / w, g / w, b / w);
-    if (s < .10) {                                          // 低饱和封面降级为中性灰
-      const grey = Math.round(clamp(l, .30, .55) * 255);
-      return rgb2hex(grey, grey, grey);
-    }
-    s = clamp(s, .44, .74);
-    l = clamp(l, .40, .56);
-    const [R, G, B] = hsl2rgb(h, s, l);
-    return rgb2hex(R, G, B);
+    return extractAccentFromRgba(x.getImageData(0, 0, 28, 28).data);
   } catch { return null; }   // canvas 被污染 / 显存不足
 }
 
 let acTween = 0;
 function applyAccentVars(hex) {
-  S.accent = hex;
-  const b = document.body.style;
-  b.setProperty('--ac', hex);
-  b.setProperty('--acDeep', mix(hex, '#000000', .52));
-  b.setProperty('--acRgb', hex2rgb(hex).join(','));
-  syncAccentInk();
-  $('#acTxt').textContent = hex.toUpperCase();
+  S.coverAccent = hex;
+  if (S.settings.customTheme.accentMode === 'cover') {
+    applyAccentTokens(resolveThemeTokens(S.settings.customTheme, {
+      resolvedMode: document.body.dataset.theme, coverAccent: hex
+    }));
+  }
 }
 /* 主色做一次短补间：渐变 background 无法被 CSS transition 平滑插值，
  * 直接换变量会"跳一下"，所以在 JS 里插值 --ac。 */
 function setAccent(hex, animate = true) {
   cancelAnimationFrame(acTween);
-  const from = S.accent;
-  if (!animate || from === hex) { applyAccentVars(hex); return; }
+  const from = S.coverAccent;
+  if (!animate || from === hex || S.settings.lowMotion || S.settings.customTheme.accentMode !== 'cover') {
+    applyAccentVars(hex);
+    return;
+  }
   const t0 = performance.now(), dur = 380;
   const step = now => {
     const k = Math.min(1, (now - t0) / dur);
@@ -697,6 +822,183 @@ function setAccent(hex, animate = true) {
     if (k < 1) acTween = requestAnimationFrame(step);
   };
   acTween = requestAnimationFrame(step);
+}
+
+/* ------------------------------------------------------------------ 音乐律动 */
+const rhythm = {
+  backend: '', style: '', frame: 0, lastFrame: 0, lastPacket: 0, targetBass: 0, bass: 0,
+  target: new Float32Array(16), bands: new Float32Array(16),
+  context: null, contextPlaying: null, source: null, analyser: null, frequency: null, analysing: false,
+  pen: null
+};
+
+function activeRhythmBackend() {
+  const settings = S.settings?.customTheme?.rhythm;
+  if (!settings?.enabled || settings.style === 'off' || S.settings.lowMotion
+      || isPlayerWindowBackground() || !S.playing || pbPaused()) return '';
+  return S.excl.active ? 'exclusive' : 'shared';
+}
+
+function setSharedAnalysis(enabled) {
+  if (enabled && !rhythm.source) {
+    if (!window.AudioContext) return;
+    try {
+      rhythm.context = new AudioContext({ sinkId: audio.sinkId || '' });
+      rhythm.analyser = rhythm.context.createAnalyser();
+      rhythm.analyser.fftSize = 256;
+      rhythm.analyser.smoothingTimeConstant = 0;
+      rhythm.analyser.minDecibels = -90;
+      rhythm.analyser.maxDecibels = -20;
+      rhythm.frequency = new Uint8Array(rhythm.analyser.frequencyBinCount);
+      rhythm.source = rhythm.context.createMediaElementSource(audio);
+      // 保留媒体元素的直出链路，休眠只断开并行的分析器。
+      rhythm.source.connect(rhythm.context.destination);
+    } catch {
+      if (!rhythm.source) {
+        rhythm.context?.close().catch(() => {});
+        rhythm.context = null;
+      }
+      return;
+    }
+  }
+  if (rhythm.source && enabled !== rhythm.analysing) {
+    if (enabled) rhythm.source.connect(rhythm.analyser);
+    else rhythm.source.disconnect(rhythm.analyser);
+    rhythm.analysing = enabled;
+  }
+}
+
+function syncSharedAudioContext() {
+  if (!rhythm.source) return;
+  const playing = !S.excl.active && !audio.paused && !audio.ended;
+  if (rhythm.contextPlaying === playing) return;
+  rhythm.contextPlaying = playing;
+  const result = playing ? rhythm.context.resume() : rhythm.context.suspend();
+  result.catch(() => { if (rhythm.contextPlaying === playing) rhythm.contextPlaying = null; });
+}
+
+function clearRhythmCanvas() {
+  if (!rhythm.pen) return;
+  const { canvas } = rhythm.pen;
+  rhythm.pen.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function stopRhythm() {
+  if (!rhythm.backend) return;
+  const wasExclusive = rhythm.backend === 'exclusive';
+  rhythm.backend = '';
+  rhythm.style = '';
+  cancelAnimationFrame(rhythm.frame);
+  rhythm.frame = rhythm.lastFrame = rhythm.lastPacket = 0;
+  rhythm.bass = rhythm.targetBass = 0;
+  rhythm.bands.fill(0);
+  rhythm.target.fill(0);
+  delete document.body.dataset.rhythm;
+  document.body.style.setProperty('--rhy-glow', '0');
+  document.body.style.setProperty('--rhy-bass', '0');
+  clearRhythmCanvas();
+  setSharedAnalysis(false);
+  if (wasExclusive) window.api.exclTelemetry(false).catch(() => {});
+}
+
+function sizeRhythmCanvas() {
+  if (rhythm.style !== 'bars') return;
+  const canvas = $('#rhyCanvas');
+  const { width, height } = canvas.getBoundingClientRect();
+  const pixelsWide = Math.round(width * devicePixelRatio), pixelsHigh = Math.round(height * devicePixelRatio);
+  if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+  if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+  rhythm.pen ||= canvas.getContext('2d');
+}
+
+function syncRhythm() {
+  const backend = activeRhythmBackend();
+  const style = backend && S.settings.customTheme.rhythm.style;
+  if (backend !== rhythm.backend) {
+    stopRhythm();
+    rhythm.backend = backend;
+    if (backend === 'exclusive') window.api.exclTelemetry(true).catch(() => {});
+    else if (backend === 'shared') setSharedAnalysis(true);
+  }
+  syncSharedAudioContext();
+  if (!backend) return;
+  if (style !== rhythm.style) {
+    clearRhythmCanvas();
+    rhythm.style = style;
+    document.body.dataset.rhythm = style;
+    sizeRhythmCanvas();
+  }
+  if (!rhythm.frame) rhythm.frame = requestAnimationFrame(drawRhythm);
+}
+
+function readRhythmPacket(event) {
+  if (rhythm.backend !== 'exclusive' || activeRhythmBackend() !== 'exclusive'
+      || !Array.isArray(event.bands) || event.bands.length !== 16) return;
+  const unit = value => Number.isFinite(value) ? clamp(value, 0, 1) : 0;
+  rhythm.targetBass = unit(event.bass);
+  for (let i = 0; i < 16; i++) rhythm.target[i] = unit(event.bands[i]);
+  rhythm.lastPacket = performance.now();
+}
+
+function readSharedRhythm() {
+  if (!rhythm.analysing || rhythm.context.state !== 'running') return;
+  const { analyser, frequency, target } = rhythm;
+  analyser.getByteFrequencyData(frequency);
+  rhythm.targetBass = Math.max(frequency[1], frequency[2]) / 255;
+  for (let band = 0; band < 16; band++) {
+    let peak = 0;
+    for (let bin = Math.max(1, band * 8); bin < (band + 1) * 8; bin++) peak = Math.max(peak, frequency[bin]);
+    target[band] = peak / 255;
+  }
+}
+
+function paintRhythmBars() {
+  const pen = rhythm.pen;
+  if (!pen) return;
+  const { width, height } = pen.canvas;
+  const pitch = width / 16;
+  const barWidth = Math.min(pitch * .24, height * .16);
+  if (!barWidth) return;
+  const minHeight = Math.max(1, height * .04);
+  const radius = barWidth * .5;
+  pen.clearRect(0, 0, width, height);
+  pen.fillStyle = S.accentInk || S.accent;
+  pen.globalAlpha = .3;
+  pen.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const h = rhythm.bands[i] * height;
+    if (h >= height * .016) {
+      const barHeight = Math.max(h, minHeight);
+      pen.roundRect((i + .5) * pitch - radius, height - barHeight, barWidth, barHeight, Math.min(radius, barHeight / 2));
+    }
+  }
+  pen.fill();
+}
+
+function drawRhythm(now) {
+  rhythm.frame = 0;
+  if (activeRhythmBackend() !== rhythm.backend) { syncRhythm(); return; }
+  if (!rhythm.backend) return;
+  if (rhythm.backend === 'shared') readSharedRhythm();
+  else if (now - rhythm.lastPacket > 150) {
+    rhythm.targetBass = 0;
+    rhythm.target.fill(0);
+  }
+  const settings = S.settings.customTheme.rhythm;
+  const intensity = clamp(settings.intensity, .2, 1.5);
+  const smoothing = clamp(settings.smoothing, .4, .92);
+  const delta = rhythm.lastFrame ? now - rhythm.lastFrame : 16.7;
+  rhythm.lastFrame = now;
+  const keep = Math.pow(smoothing, delta / 16.7);
+  rhythm.bass = rhythm.bass * keep + clamp(rhythm.targetBass * intensity, 0, 1) * (1 - keep);
+  for (let i = 0; i < 16; i++) {
+    rhythm.bands[i] = rhythm.bands[i] * keep + clamp(rhythm.target[i] * intensity, 0, 1) * (1 - keep);
+  }
+  const bass = rhythm.bass.toFixed(3);
+  document.body.style.setProperty('--rhy-bass', bass);
+  document.body.style.setProperty('--rhy-glow', rhythm.style === 'ambient' ? bass : '0');
+  if (rhythm.style === 'bars') paintRhythmBars();
+  rhythm.frame = requestAnimationFrame(drawRhythm);
 }
 
 /* ------------------------------------------------------------------ 封面缓存 */
@@ -4499,7 +4801,7 @@ function onNeAction(e) {
 }
 
 function neGotoLogin() {
-  openDrawer($('#dSet'));
+  openDrawer($('#dSet'), 'secAcc');
   if (!qrShown()) setTimeout(qrStart, 80);
 }
 
@@ -5049,6 +5351,7 @@ async function playAt(qi, opts = {}) {
     if (!fallback) S.libDirty = true;
   }
   S.prefetchedFor = '';
+  stopRhythm();
   cancelAudioFade();
   // 随机模式下，「手点」或自动续播落到的那首也算本轮已播：
   // 否则本轮洗牌里还能再抽到它，听感就是「随机又切回刚才那首」。
@@ -5501,6 +5804,7 @@ async function handleGaplessAdvanced(ev) {
   const k = qTrack(ni);
   if (!k) return;
 
+  stopRhythm();
   finishHistoryPlayback(true, S.excl.dur || S.excl.pos, S.excl.dur);
   prepareHistoryPlayback(k);
   armHistoryPlayback(true, 0);
@@ -5660,6 +5964,7 @@ function syncPlayIcon() {
   $('#icPause').style.display = S.playing ? 'block' : 'none';
   syncTaskbarState();
   if (window.P2) window.P2.syncPlay();
+  syncRhythm();
 }
 
 function togglePlay() {
@@ -5954,7 +6259,8 @@ async function loadDevices() {
       el.onclick = async () => {
         const id = el.dataset.id;
         try {
-          await audio.setSinkId(id || '');
+          if (rhythm.context) await rhythm.context.setSinkId(id || '');
+          else await audio.setSinkId(id || '');
           S.settings.sinkId = id;
           saveSettings();
           $('#setDev').textContent = el.firstChild.textContent;
@@ -6086,11 +6392,30 @@ function openPop(pop, anchor) {
 function closeDrawers() {
   cancelKeyRecording();
   closePlaylistPicker();
+  const restoreSettingsFocus = $('#dSet').contains(document.activeElement);
   $$('.drawer').forEach(d => d.classList.remove('show'));
   $('#scrim').classList.remove('show');
   qrStop();                       // 抽屉一关就不再轮询，别让请求在后台空转
+  if (restoreSettingsFocus) $('#btnSet').focus();
 }
-function openDrawer(el) {
+function showSettingsPane(secId) {
+  const panes = $$('#popSet .set-pane');
+  const target = panes.find(pane => pane.dataset.pane === secId);
+  if (!target) return false;
+  if (secId !== 'secPlay') cancelKeyRecording();
+  const focusedNav = $('#setNav button:focus');
+  if (focusedNav && focusedNav.dataset.sec !== secId) focusedNav.blur();
+  for (const pane of panes) pane.classList.toggle('active', pane === target);
+  for (const button of $$('#setNav button[data-sec]')) {
+    const active = button.dataset.sec === secId;
+    button.classList.toggle('on', active);
+    if (active) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+  $('#setBody').scrollTop = 0;
+  return true;
+}
+function openDrawer(el, settingsPane) {
   closeDrawers();
   el.classList.add('show');
   $('#scrim').classList.add('show');
@@ -6101,6 +6426,9 @@ function openDrawer(el) {
   }
   // 设置重新打开时，如果二维码面板还开着就换一张新码：旧 key 很可能已经过期
   else if (el.id === 'dSet') {
+    if (settingsPane) showSettingsPane(settingsPane);
+    if (!$('#popSet .set-pane.active')) showSettingsPane('secTheme');
+    $('#setNav .on').focus();
     if (qrShown()) setTimeout(qrStart, 60);
     /* 重启后是「先恢复凭证、后补验」：这一段回来时设置面板往往已经画过了，
      * 所以打开面板就再取一次状态，否则会一直显示上一次的「未登录」。 */
@@ -6671,6 +6999,7 @@ function isPlayerWindowBackground() {
 }
 
 function syncFrameVisibility() {
+  syncRhythm();
   if (isPlayerWindowBackground()) {
     stopFrame();
     finishAudioFade?.();
@@ -6987,10 +7316,13 @@ function bind() {
   document.addEventListener('visibilitychange', () => {
     if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
   });
+  window.addEventListener('resize', sizeRhythmCanvas);
   if (window.api && window.api.onExclEvent) {
     window.api.onExclEvent(ev => {
       if (!ev || typeof ev !== 'object') return;
-      if (ev.ev === 'tick') {
+      if (ev.ev === 'rhythm') {
+        readRhythmPacket(ev);
+      } else if (ev.ev === 'tick') {
         if (!S.excl.active) return;
         const nextPos = Number(ev.pos) || 0;
         S.excl.pos = nextPos;
@@ -7032,6 +7364,7 @@ function bind() {
       } else if (ev.ev === 'ended') {
         if (!S.excl.active) return;
         S.excl.playing = false;
+        stopRhythm();
         S.excl.pos = S.excl.dur || S.excl.pos;
         window.P2?.syncBgLoop();
         finishHistoryPlayback(true, S.excl.pos, S.excl.dur);
@@ -7100,6 +7433,7 @@ function bind() {
   }
   /* 播完自动续：睡眠定时「播完当前曲」优先停止；单曲循环重播当前；其余交给 stepIndex */
   audio.addEventListener('ended', () => {
+    stopRhythm();
     finishHistoryPlayback(false, audio.currentTime, pbDuration());
     if (window.P2 && window.P2.onTrackEnded()) return;
     if (S.settings.playMode === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
@@ -7120,6 +7454,7 @@ function bind() {
   /* 坏文件不能把整条播放链掐断：跳过去继续放，连续失败 3 次才停 */
   audio.addEventListener('error', () => {
     if (!audio.src) return;
+    stopRhythm();
     const k = curTrack();
     if (recoverFallbackStream(k)) return;
     const name = (k && k.title) || '该曲目';
@@ -7295,38 +7630,12 @@ function bind() {
   if (btnLyrReset) btnLyrReset.onclick = () => setLyricOffset(0);
   bindLyricMatch();
 
-  // 设置抽屉顶部锚点导航
-  const setNav = $('#setNav');
-  const setBody = $('#setBody');
-  if (setNav && setBody) {
-    const navBtns = $$('button[data-sec]', setNav);
-    const setNavActive = id => navBtns.forEach(b => b.classList.toggle('on', b.dataset.sec === id));
-    navBtns.forEach(btn => {
-      btn.onclick = () => {
-        const target = document.getElementById(btn.dataset.sec);
-        if (!target) return;
-        setNavActive(btn.dataset.sec);
-        const top = Math.max(0, target.offsetTop - (setNav.offsetHeight || 40) - 10);
-        setBody.scrollTo({ top, behavior: 'smooth' });
-      };
-    });
-    let navRaf = 0;
-    setBody.addEventListener('scroll', () => {
-      if (navRaf) return;
-      navRaf = requestAnimationFrame(() => {
-        navRaf = 0;
-        const pos = setBody.scrollTop + (setNav.offsetHeight || 40) + 22;
-        let active = navBtns[0] ? navBtns[0].dataset.sec : '';
-        for (const b of navBtns) {
-          const el = document.getElementById(b.dataset.sec);
-          if (el && el.offsetTop <= pos) active = b.dataset.sec;
-        }
-        if (active) setNavActive(active);
-      });
-    }, { passive: true });
+  for (const button of $$('#setNav button[data-sec]')) {
+    button.onclick = () => showSettingsPane(button.dataset.sec);
   }
   cacheBind();
   bindBackup();
+  bindThemeSettings();
   updBind();
 
   // 网易云：扫码登录。二维码由主进程生成，这里只管开关与状态文案
@@ -7354,9 +7663,7 @@ function bind() {
   };
   // 列表上方的未登录提示直接跳到扫码，少一步「先找到设置」
   $('#neNote').onclick = () => {
-    if (S.ne.loggedIn) return;
-    openDrawer($('#dSet'));
-    if (!qrShown()) setTimeout(qrStart, 80);   // 否则 openDrawer 里已经换过码了
+    if (!S.ne.loggedIn) neGotoLogin();
   };
 
   // 哔哩哔哩：扫码 / 导入 Cookie / 退出
@@ -7396,10 +7703,12 @@ function bind() {
   $('#bilNote').onclick = () => {
     const st = S.bil.status;
     if (st && st.loggedIn) return;
-    openDrawer($('#dSet'));
+    openDrawer($('#dSet'), 'secAcc');
     setTimeout(() => {
       const w = $('#bilQrWrap');
-      if (w && !w.classList.contains('show')) bilQrStart();
+      if (!$('#dSet.show [data-pane="secAcc"].active')) return;
+      if (!w.classList.contains('show')) bilQrStart();
+      w.scrollIntoView({ block: 'nearest' });
     }, 80);
   };
 
@@ -7525,6 +7834,7 @@ function applyImportedBackup(result) {
   saveTimer = null;
   const old = S.settings;
   S.settings = { ...old, ...result.settings, playlist: old.playlist };
+  if (result.mode === 'overwrite' || (themeFont.filePath && !themeFont.face)) resetThemeFont();
   if ((old.playPos?.at || 0) > (S.settings.playPos?.at || 0)) S.settings.playPos = old.playPos;
   S.settings.playMode = migratePlayMode(S.settings);
   installUserLists(result.userLists);
@@ -8211,6 +8521,7 @@ function idnInit() {
   if (!S.settings || typeof S.settings !== 'object') S.settings = { ...FALLBACK_SETTINGS };
   S.settings = { ...FALLBACK_SETTINGS, ...S.settings };
   S.settings.keyMap = M7Settings.normalizeKeyMap(S.settings.keyMap);
+  S.settings.customTheme = normalizeCustomTheme(S.settings.customTheme);
   // 手改过 settings.json 的人什么都能写出来：只保留类型/范围可信的值，
   // 否则 audio.volume 超范围会直接抛 IndexSizeError。
   S.settings.volume = clamp(Number(S.settings.volume), 0, 1);

@@ -19,4 +19,4 @@
 
 ## 字体
 
-`player/assets/fonts/PingFangSC-Medium.woff2` 目前仅保留作内部过渡排版字体。该字体不在本项目 MIT 许可证的授权范围内。当前打包规则会将 `assets/` 纳入安装包，计划在 v2.0 公开双端版本前换用允许公开再分发的中文字体，候选包括采用 SIL Open Font License 1.1 的思源黑体。 [思源黑体许可证](https://github.com/adobe-fonts/source-han-sans/blob/master/LICENSE.txt)
+项目已移除过渡用的苹方字体。应用界面与桌面歌词默认使用 Microsoft YaHei UI、Segoe UI 等系统字体。安装包不再随包分发受限的第三方字体文件。

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "cases": [
+    {"name": "单曲循环自动播放", "operation": "computeNextIndex", "args": [3, 1, "one", {"automatic": true}], "expected": 1},
+    {"name": "单曲循环手动切歌", "operation": "computeNextIndex", "args": [3, 1, "one"], "expected": 2},
+    {"name": "列表循环往前跨端", "operation": "computePrevIndex", "args": [3, 0, "loop"], "expected": 2},
+    {"name": "顺序播放到末端", "operation": "computeNextIndex", "args": [3, 2, "seq"], "expected": -1},
+    {"name": "跳过末尾无效历史", "operation": "findShuffleHistoryPosition", "args": [[0, 2, -1, 9], 4], "expected": 1},
+    {"name": "试听严格小于原曲的 55%", "operation": "isTrialPlayback", "args": [{"duration": 80}, {"ok": true, "durationMs": 44000}], "expected": false},
+    {"name": "旧设置随机优先", "operation": "migratePlayMode", "args": [{"shuffle": true, "repeat": "one"}], "expected": "shuffle"}
+  ]
+}

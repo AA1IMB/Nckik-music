@@ -1,11 +1,12 @@
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const commonJS = typeof module === 'object' && module.exports;
+  const api = factory(commonJS ? require('./theme.js') : root.NckikCore.theme);
+  if (commonJS) module.exports = api;
   if (root) {
     root.NckikCore = root.NckikCore || {};
     root.NckikCore.playlistCodec = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme) {
   'use strict';
 
   const PLAYLIST_JSON_EXT = '.nckik-pl.json';
@@ -248,7 +249,7 @@
   }
 
   const BACKUP_SETTINGS_ALLOWLIST = Object.freeze([
-    'theme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
+    'theme', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
     'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
     'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
     'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback'
@@ -290,6 +291,11 @@
         settings.lyricOffsets = Object.fromEntries(Object.entries(value)
           .filter(([id, offset]) => onlineTrackId.test(id) && Number.isFinite(offset))
           .map(([id, offset]) => [id, Math.max(-15, Math.min(15, offset))]));
+      } else if (key === 'customTheme' && isRecord(value)) {
+        const cleaned = theme.normalizeCustomTheme(value, { stripLocal: true });
+        delete cleaned.bgImage;
+        delete cleaned.fontFile;
+        settings.customTheme = cleaned;
       } else if (key === 'dlyrStyle' && isRecord(value)) {
         settings.dlyrStyle = normalizeDlyrStyle(value);
       } else if (key === 'keyMap' && isRecord(value)) {
@@ -459,6 +465,14 @@
       for (const key of BACKUP_SETTINGS_ALLOWLIST) settings[key] = defaultSettings[key];
     }
     Object.assign(settings, incoming);
+    if (mode === 'merge' && Object.hasOwn(incoming, 'customTheme')) {
+      const { bgImage, fontFile } = theme.normalizeCustomTheme(current.customTheme);
+      settings.customTheme = {
+        ...incoming.customTheme,
+        ...(bgImage && { bgImage }),
+        ...(fontFile && { fontFile })
+      };
+    }
     if (mode === 'merge' && Object.hasOwn(incoming, 'lyricOffsets')) {
       settings.lyricOffsets = { ...current.lyricOffsets, ...incoming.lyricOffsets };
     }

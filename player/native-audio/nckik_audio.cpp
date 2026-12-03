@@ -1,12 +1,11 @@
 // nckik-audio.exe — Nckik's music WASAPI Exclusive 轻量原生音频子进程
 // 职责：枚举音频渲染端点、本地音频无损/有损解码（WAV 直解 + Media Foundation）、
 //       WASAPI Exclusive（事件驱动优先 + 定时模式回退）自适应采样率/位深直通、
-//       硬件音量查询/软件高精度缩放、精确 IAudioClock 时钟锚点与热插拔安全停播。
+//       软件高精度音量缩放、精确播放时钟与热插拔安全停播。
 
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
-#include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <avrt.h>
 #include <mfapi.h>
@@ -33,6 +32,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -45,10 +45,6 @@
 #ifndef AUDCLNT_E_DEVICE_INVALIDATED
 #define AUDCLNT_E_DEVICE_INVALIDATED ((HRESULT)0x88890004)
 #endif
-#ifndef ENDPOINT_HARDWARE_SUPPORT_VOLUME
-#define ENDPOINT_HARDWARE_SUPPORT_VOLUME 0x00000001
-#endif
-
 static std::mutex g_outMtx;
 
 static std::string wideToUtf8(const wchar_t* w, int len = -1) {
@@ -95,9 +91,13 @@ static std::string jsonEscape(const std::string& s) {
   return out;
 }
 
-static void emitLine(const std::string& line) {
+static void writeStdout(std::string_view text) {
+  std::fwrite(text.data(), 1, text.size(), stdout);
+}
+
+static void emitLine(std::string_view line) {
   std::lock_guard<std::mutex> lk(g_outMtx);
-  std::fwrite(line.data(), 1, line.size(), stdout);
+  writeStdout(line);
   std::fputc('\n', stdout);
   std::fflush(stdout);
 }
@@ -775,6 +775,94 @@ static double readSample(const uint8_t* src) {
   }
 }
 
+/* 与 Web Audio 一样使用 256 点 Blackman 窗和 16 段频谱。只读取解码器提供的帧。 */
+class RhythmSpectrum {
+  static constexpr size_t N = 256;
+  double samples_[N]{}, window_[N]{}, cos_[N / 2]{}, sin_[N / 2]{};
+  size_t end_ = 0;
+  size_t filled_ = 0;
+
+  template<SampleFormat Format>
+  void readFrames(const uint8_t* pcm, size_t frames, size_t channels, size_t stride) {
+    if (frames > N) {
+      pcm += (frames - N) * channels * stride;
+      frames = N;
+    }
+    for (size_t frame = 0; frame < frames; ++frame) {
+      double sum = 0;
+      for (size_t ch = 0; ch < channels; ++ch, pcm += stride) {
+        const double sample = readSample<Format>(pcm);
+        if (std::isfinite(sample)) sum += sample;
+      }
+      samples_[end_] = std::clamp(sum / channels, -1.0, 1.0);
+      end_ = (end_ + 1) % N;
+    }
+    filled_ = std::min(N, filled_ + frames);
+  }
+
+public:
+  struct Packet { uint16_t bass = 0, level = 0, bands[16]{}; };
+
+  RhythmSpectrum() {
+    constexpr double tau = 6.283185307179586;
+    for (size_t i = 0; i < N; ++i) {
+      const double phase = tau * i / N;
+      window_[i] = .42 - .5 * std::cos(phase) + .08 * std::cos(2 * phase);
+      if (i < N / 2) { cos_[i] = std::cos(phase); sin_[i] = -std::sin(phase); }
+    }
+  }
+
+  void reset() { filled_ = end_ = 0; }
+  bool ready() const { return filled_ == N; }
+
+  void push(const uint8_t* pcm, uint32_t frames, const SourceFormat& fmt) {
+    if (fmt.isFloat && fmt.bitsPerSample == 32) readFrames<SampleFormat::Float32>(pcm, frames, fmt.channels, 4);
+    else if (fmt.bitsPerSample == 16) readFrames<SampleFormat::Pcm16>(pcm, frames, fmt.channels, 2);
+    else if (fmt.bitsPerSample == 24) readFrames<SampleFormat::Pcm24>(pcm, frames, fmt.channels, 3);
+    else if (fmt.bitsPerSample == 32) readFrames<SampleFormat::Pcm32>(pcm, frames, fmt.channels, 4);
+  }
+
+  Packet measure() const {
+    double re[N], im[N]{};
+    double power = 0;
+    for (size_t i = 0, reversed = 0; i < N; ++i) {
+      const double sample = samples_[(end_ + i) % N];
+      re[reversed] = sample * window_[i];
+      power += sample * sample;
+      // 按位反转索引，把蝶形运算所需的采样提前排好。
+      for (size_t bit = N / 2; bit; bit >>= 1) {
+        reversed ^= bit;
+        if (reversed & bit) break;
+      }
+    }
+    for (size_t width = 2; width <= N; width *= 2) {
+      const size_t half = width / 2;
+      for (size_t base = 0; base < N; base += width) {
+        for (size_t i = 0; i < half; ++i) {
+          const size_t phase = i * (N / width);
+          const size_t lo = base + i, hi = lo + half;
+          const double r = re[hi] * cos_[phase] - im[hi] * sin_[phase];
+          const double j = re[hi] * sin_[phase] + im[hi] * cos_[phase];
+          re[hi] = re[lo] - r;
+          im[hi] = im[lo] - j;
+          re[lo] += r;
+          im[lo] += j;
+        }
+      }
+    }
+    Packet result;
+    result.level = static_cast<uint16_t>(std::lround(std::sqrt(power / N) * 1000));
+    for (size_t bin = 1; bin < N / 2; ++bin) {
+      const double magnitude = std::sqrt(re[bin] * re[bin] + im[bin] * im[bin]) / N;
+      const double db = 20 * std::log10(std::max(1e-9, magnitude));
+      const auto rounded = static_cast<uint16_t>(std::lround(1000 * std::clamp((db + 90) / 70, 0.0, 1.0)));
+      result.bands[bin / 8] = std::max(result.bands[bin / 8], rounded);
+      if (bin <= 2) result.bass = std::max(result.bass, rounded);
+    }
+    return result;
+  }
+};
+
 template<SampleFormat Format>
 static void writeSample(uint8_t* dst, double norm) {
   if (norm > 0.9999999) norm = 0.9999999;
@@ -945,6 +1033,7 @@ class AudioEngine {
 
   struct QueuedTrack {
     std::string trackId;
+    std::string jsonTrackId;
     std::unique_ptr<AudioDecoder> decoder;
     std::vector<uint8_t> warmPcm;
     uint32_t warmFrames = 0;
@@ -962,6 +1051,24 @@ class AudioEngine {
   bool curWarmEof_ = false;
   std::vector<uint8_t> renderPcmBuf_;
   std::vector<uint8_t> readScratchBuf_;
+  std::mutex decodeMtx_;
+  std::condition_variable decodeCv_;
+  std::thread decodeThread_;
+  uint32_t decodeRequest_ = 0, decodeFrames_ = 0;
+  bool decodeQuit_ = false, decodeOk_ = false, decodeEof_ = false;
+  std::unique_ptr<QueuedTrack> retiredTrack_;
+
+  std::atomic<bool> telemetryEnabled_{false};
+  std::atomic<uint64_t> telemetryRevision_{0};
+  RhythmSpectrum spectrum_;
+  uint64_t spectrumRevision_ = 0;
+  ULONGLONG lastRhythmMs_ = 0;
+  std::mutex telemetryMtx_;
+  std::condition_variable telemetryCv_;
+  std::thread telemetryThread_;
+  RhythmSpectrum::Packet telemetryPacket_;
+  uint64_t packetRevision_ = 0;
+  bool packetPending_ = false, telemetryQuit_ = false;
 
   std::mutex nextMtx_;
   std::unique_ptr<QueuedTrack> nextTrack_;
@@ -971,26 +1078,25 @@ class AudioEngine {
   ComPtr<IAudioClient> client_;
   ComPtr<IAudioRenderClient> renderClient_;
   ComPtr<IAudioClock> clock_;
-  ComPtr<IAudioEndpointVolume> epVol_;
   HANDLE eventHandle_ = nullptr;
 
   std::string activeDeviceId_;
+  std::string activeDeviceJson_;
   HwFormat hwFmt_{};
   UINT32 bufferFrames_ = 0;
   bool eventDriven_ = true;
-  bool hwVolSupported_ = false;
   std::atomic<double> volume_{0.78};
   std::atomic<bool> muted_{false};
   std::atomic<double> rgGain_{1.0};
   double curGain_ = 1.0;
-  double posAnchorSec_ = 0.0;
+  std::atomic<double> posAnchorSec_{0.0};
   std::atomic<uint64_t> decodedFramesWritten_{0};
   std::atomic<LONGLONG> lastWriteQpc_{0};
   LONGLONG qpcFreq_ = 0;
   std::atomic<bool> streamStarted_{false};
   bool preRollDone_ = false;
   UINT64 clockFreq_ = 0;
-  bool endedState_ = false;
+  std::atomic<bool> endedState_{false};
 
   std::string propStr(IPropertyStore* store, const PROPERTYKEY& key) {
     if (!store) return {};
@@ -1005,6 +1111,7 @@ class AudioEngine {
   }
 
   void releaseSessionLocked() {
+    disableTelemetry();
     stopThread_ = true;
     if (eventHandle_) SetEvent(eventHandle_);
     if (renderThread_.joinable()) {
@@ -1015,12 +1122,13 @@ class AudioEngine {
     if (client_) {
       try { client_->Stop(); } catch (...) {}
     }
-    epVol_.reset();
+    stopDecoder();
     clock_.reset();
     renderClient_.reset();
     client_.reset();
     device_.reset();
     decoder_.reset();
+    retiredTrack_.reset();
     {
       std::lock_guard<std::mutex> dlk(decInfoMtx_);
       curSrcFmt_ = SourceFormat{};
@@ -1041,6 +1149,7 @@ class AudioEngine {
       eventHandle_ = nullptr;
     }
     activeDeviceId_.clear();
+    activeDeviceJson_.clear();
     playing_ = false;
     endedState_ = false;
     posAnchorSec_ = 0.0;
@@ -1156,6 +1265,104 @@ class AudioEngine {
     return true;
   }
 
+  // MF 的系统解码和缓冲扩容都留在解码线程。渲染线程只接收已经解码的 PCM。
+  void decodeLoop() {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::unique_lock<std::mutex> lk(decodeMtx_);
+    for (;;) {
+      decodeCv_.wait(lk, [&] { return decodeQuit_ || decodeRequest_ != 0; });
+      if (decodeQuit_) break;
+      const auto frames = decodeRequest_;
+      lk.unlock();
+      retiredTrack_.reset();
+      try { decodeOk_ = readCurrentFrames(frames, renderPcmBuf_, decodeFrames_, decodeEof_); }
+      catch (...) { decodeOk_ = false; }
+      lk.lock();
+      decodeRequest_ = 0;
+      decodeCv_.notify_one();
+    }
+    lk.unlock();
+    if (SUCCEEDED(com)) CoUninitialize();
+  }
+
+  bool getDecodedFrames(uint32_t frames, uint32_t& written, bool& eof) {
+    std::unique_lock<std::mutex> lk(decodeMtx_);
+    decodeRequest_ = frames;
+    decodeCv_.notify_one();
+    decodeCv_.wait(lk, [&] { return decodeRequest_ == 0; });
+    written = decodeFrames_;
+    eof = decodeEof_;
+    return decodeOk_;
+  }
+
+  void stopDecoder() {
+    if (!decodeThread_.joinable()) return;
+    {
+      std::lock_guard<std::mutex> lk(decodeMtx_);
+      decodeQuit_ = true;
+    }
+    decodeCv_.notify_one();
+    decodeThread_.join();
+    decodeQuit_ = false;
+  }
+
+  void disableTelemetry() {
+    if (telemetryEnabled_.exchange(false)) telemetryRevision_.fetch_add(1);
+  }
+
+  void collectRhythm(const uint8_t* pcm, uint32_t frames, const SourceFormat& fmt) {
+    if (!telemetryEnabled_.load()) return;
+    const auto revision = telemetryRevision_.load();
+    if (revision != spectrumRevision_) {
+      spectrumRevision_ = revision;
+      lastRhythmMs_ = 0;
+      spectrum_.reset();
+    }
+    spectrum_.push(pcm, frames, fmt);
+  }
+
+  void publishRhythm() {
+    if (!telemetryEnabled_.load() || !spectrum_.ready() || spectrumRevision_ != telemetryRevision_.load()) return;
+    const auto now = GetTickCount64();
+    if (now - lastRhythmMs_ < 35) return;
+    std::unique_lock<std::mutex> lk(telemetryMtx_, std::try_to_lock);
+    if (!lk) return;
+    lastRhythmMs_ = now;
+    telemetryPacket_ = spectrum_.measure();
+    packetRevision_ = spectrumRevision_;
+    packetPending_ = true;
+    telemetryCv_.notify_one();
+  }
+
+  void telemetryLoop() {
+    std::unique_lock<std::mutex> lk(telemetryMtx_);
+    for (;;) {
+      telemetryCv_.wait(lk, [&] { return telemetryQuit_ || packetPending_; });
+      if (telemetryQuit_) return;
+      const auto packet = telemetryPacket_;
+      const auto revision = packetRevision_;
+      packetPending_ = false;
+      lk.unlock();
+      char line[192];
+      int length = std::snprintf(line, sizeof(line),
+          "{\"ev\":\"rhythm\",\"bass\":%u.%03u,\"level\":%u.%03u,\"bands\":[",
+          packet.bass / 1000u, packet.bass % 1000u, packet.level / 1000u, packet.level % 1000u);
+      for (size_t i = 0; i < 16; ++i) {
+        length += std::snprintf(line + length, sizeof(line) - length, "%s%u.%03u",
+            i ? "," : "", packet.bands[i] / 1000u, packet.bands[i] % 1000u);
+      }
+      {
+        // 串行化 stdout，并在写入前再次确认旧播放周期的遥测已经失效。
+        std::lock_guard<std::mutex> out(g_outMtx);
+        if (telemetryEnabled_.load() && playing_.load() && !stopThread_.load() && revision == telemetryRevision_.load()) {
+          writeStdout({line, static_cast<size_t>(length)});
+          writeStdout("]}\n");
+        }
+      }
+      lk.lock();
+    }
+  }
+
   const char* currentVolumeMode() const {
     return bypassVolume(muted_.load(), volume_.load(), rgGain_.load()) ? "bypass" : "software";
   }
@@ -1178,6 +1385,7 @@ class AudioEngine {
     LPWSTR realIdW = nullptr;
     if (SUCCEEDED(device_->GetId(&realIdW)) && realIdW) {
       activeDeviceId_ = wideToUtf8(realIdW);
+      activeDeviceJson_ = jsonEscape(activeDeviceId_);
       CoTaskMemFree(realIdW);
     }
 
@@ -1317,15 +1525,6 @@ class AudioEngine {
       clock_->GetFrequency(&clockFreq_);
     }
 
-    hwVolSupported_ = false;
-    if (SUCCEEDED(device_->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)epVol_.put())) && epVol_) {
-      DWORD mask = 0;
-      if (SUCCEEDED(epVol_->QueryHardwareSupport(&mask)) && (mask & ENDPOINT_HARDWARE_SUPPORT_VOLUME)) {
-        hwVolSupported_ = true;
-      }
-      // 绝不改写系统/DAC 主音量或静音状态，避免外接 USB DAC 音量被强制拉高或反复跳变
-      epVol_.reset();
-    }
     return true;
   }
 
@@ -1360,14 +1559,16 @@ class AudioEngine {
     while (writtenTotal < framesToWrite) {
       uint32_t gotFrames = 0;
       bool eof = false;
-      if (!readCurrentFrames(framesToWrite - writtenTotal, renderPcmBuf_, gotFrames, eof)) {
+      if (!getDecodedFrames(framesToWrite - writtenTotal, gotFrames, eof)) {
         streamErr = true;
         break;
       }
       if (gotFrames > 0) {
-        convertSamples(renderPcmBuf_.data(), decoder_->format(),
+        const auto& fmt = decoder_->format();
+        convertSamples(renderPcmBuf_.data(), fmt,
                        dst + (size_t)writtenTotal * frameBytes,
                        hwFmt_, gotFrames, curGain_, targetGain, rampStep, bypass);
+        collectRhythm(renderPcmBuf_.data(), gotFrames, fmt);
         writtenTotal += gotFrames;
         decodedFramesWritten_.fetch_add(gotFrames, std::memory_order_relaxed);
       }
@@ -1382,15 +1583,16 @@ class AudioEngine {
               nxt = std::move(nextTrack_);
               rgGain_.store(nextRgGain_);
             } else {
-              nextTrack_.reset();
+              retiredTrack_ = std::move(nextTrack_);
             }
           }
         }
         if (nxt) {
+          disableTelemetry();
           // 同一缓冲区余下的帧立即采用下一曲目标增益，保留上一曲的实际增益供平滑过渡。
           updateGain();
-          decoder_ = std::move(nxt->decoder);
-          curWarmPcm_ = std::move(nxt->warmPcm);
+          decoder_.swap(nxt->decoder);
+          curWarmPcm_.swap(nxt->warmPcm);
           curWarmFrames_ = nxt->warmFrames;
           curWarmPos_ = nxt->warmPos;
           curWarmEof_ = nxt->warmEof;
@@ -1403,26 +1605,23 @@ class AudioEngine {
           posAnchorSec_ = 0.0;
           decodedFramesWritten_.store(0, std::memory_order_relaxed);
           bool bp = isBitPerfectFor(nsf);
-          std::ostringstream oss;
-          oss << "{\"ev\":\"gapless_advanced\","
-              << "\"trackId\":\"" << jsonEscape(nxt->trackId) << "\","
-              << "\"duration\":" << nsf.duration << ","
-              << "\"pos\":0,"
-              << "\"srcRate\":" << nsf.sampleRate << ","
-              << "\"srcBits\":" << nsf.bitsPerSample << ","
-              << "\"srcChannels\":" << nsf.channels << ","
-              << "\"srcLossy\":" << (nsf.isLossy ? "true" : "false") << ","
-              << "\"hwRate\":" << hwFmt_.sampleRate << ","
-              << "\"hwBits\":" << hwFmt_.validBits << ","
-              << "\"hwContainerBits\":" << hwFmt_.containerBits << ","
-              << "\"hwChannels\":" << hwFmt_.channels << ","
-              << "\"driverMode\":\"" << (eventDriven_ ? "event" : "timer") << "\","
-              << "\"volumeMode\":\"" << currentVolumeMode() << "\","
-              << "\"rgGain\":" << rgGain_.load() << ","
-              << "\"hwVolumeAvailable\":" << (hwVolSupported_ ? "true" : "false") << ","
-              << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
-              << "\"deviceId\":\"" << jsonEscape(activeDeviceId_) << "\"}";
-          emitLine(oss.str());
+          char fields[512];
+          std::snprintf(fields, sizeof(fields),
+              "\",\"duration\":%.9g,\"pos\":0,\"srcRate\":%u,\"srcBits\":%u,\"srcChannels\":%u,\"srcLossy\":%s,"
+              "\"hwRate\":%u,\"hwBits\":%u,\"hwContainerBits\":%u,\"hwChannels\":%u,\"driverMode\":\"%s\","
+              "\"volumeMode\":\"%s\",\"rgGain\":%.9g,\"hwVolumeAvailable\":false,\"bitPerfect\":%s,\"deviceId\":\"",
+              nsf.duration, nsf.sampleRate, unsigned(nsf.bitsPerSample), unsigned(nsf.channels), nsf.isLossy ? "true" : "false",
+              hwFmt_.sampleRate, unsigned(hwFmt_.validBits), unsigned(hwFmt_.containerBits), unsigned(hwFmt_.channels),
+              eventDriven_ ? "event" : "timer", currentVolumeMode(), rgGain_.load(), bp ? "true" : "false");
+          {
+            std::lock_guard<std::mutex> out(g_outMtx);
+            writeStdout("{\"ev\":\"gapless_advanced\",\"trackId\":\"");
+            writeStdout(nxt->jsonTrackId);
+            writeStdout(fields);
+            writeStdout(activeDeviceJson_);
+            writeStdout("\"}\n");
+          }
+          retiredTrack_ = std::move(nxt);
           continue;
         }
         decEof = true;
@@ -1439,6 +1638,7 @@ class AudioEngine {
       LARGE_INTEGER qpc{};
       QueryPerformanceCounter(&qpc);
       lastWriteQpc_.store(qpc.QuadPart, std::memory_order_relaxed);
+      publishRhythm();
     }
   }
 
@@ -1454,8 +1654,9 @@ class AudioEngine {
 
     while (!stopThread_.load()) {
       if (deviceLostFlag_.load()) {
-        emitLine("{\"ev\":\"device_lost\",\"code\":\"DEVICE_INVALIDATED\",\"message\":\"USB 音频设备已断开，已暂停播放\"}");
         playing_ = false;
+        disableTelemetry();
+        emitLine("{\"ev\":\"device_lost\",\"code\":\"DEVICE_INVALIDATED\",\"message\":\"USB 音频设备已断开，已暂停播放\"}");
         break;
       }
 
@@ -1495,6 +1696,7 @@ class AudioEngine {
         }
         if (FAILED(shr)) {
           playing_ = false;
+          disableTelemetry();
           emitLine("{\"ev\":\"error\",\"code\":\"START_FAILED\",\"message\":\"无法启动独占音频流\"}");
           continue;
         }
@@ -1534,6 +1736,7 @@ class AudioEngine {
       if (streamErr) {
         double pos = currentPosLockedUnsafe();
         playing_ = false;
+        disableTelemetry();
         if (client_) client_->Stop();
         started = false;
         streamStarted_ = false;
@@ -1547,6 +1750,7 @@ class AudioEngine {
       if (decEof && silentAfterEof >= bufferFrames_) {
         double dur = currentDurationSafe();
         playing_ = false;
+        disableTelemetry();
         endedState_ = true;
         if (client_) client_->Stop();
         started = false;
@@ -1624,6 +1828,14 @@ public:
     {
       std::lock_guard<std::mutex> lk(ctrlMtx_);
       releaseSessionLocked();
+    }
+    if (telemetryThread_.joinable()) {
+      {
+        std::lock_guard<std::mutex> lk(telemetryMtx_);
+        telemetryQuit_ = true;
+      }
+      telemetryCv_.notify_one();
+      telemetryThread_.join();
     }
     if (enumerator_ && notify_) {
       enumerator_->UnregisterEndpointNotificationCallback(notify_);
@@ -1750,6 +1962,7 @@ public:
     stopThread_ = false;
     playing_ = autoplay;
     endedState_ = false;
+    decodeThread_ = std::thread(&AudioEngine::decodeLoop, this);
     renderThread_ = std::thread(&AudioEngine::renderLoop, this);
 
     bool bp = isBitPerfectNow();
@@ -1768,7 +1981,7 @@ public:
         << "\"driverMode\":\"" << (eventDriven_ ? "event" : "timer") << "\","
         << "\"volumeMode\":\"" << currentVolumeMode() << "\","
         << "\"rgGain\":" << rgGain_.load() << ","
-        << "\"hwVolumeAvailable\":" << (hwVolSupported_ ? "true" : "false") << ","
+        << "\"hwVolumeAvailable\":false,"
         << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
         << "\"deviceId\":\"" << jsonEscape(activeDeviceId_) << "\"}";
     return oss.str();
@@ -1776,7 +1989,7 @@ public:
 
   std::string cmdPlay(int64_t id) {
     std::lock_guard<std::mutex> lk(ctrlMtx_);
-    if (!client_ || !decoder_) {
+    if (!client_) {
       return "{\"id\":" + std::to_string(id) + ",\"ok\":false,\"code\":\"NOT_LOADED\",\"message\":\"未加载音频\"}";
     }
     if (endedState_) {
@@ -1809,7 +2022,8 @@ public:
 
   std::string cmdPause(int64_t id) {
     std::lock_guard<std::mutex> lk(ctrlMtx_);
-    if (!client_ || !decoder_) return "{\"id\":" + std::to_string(id) + ",\"ok\":true}";
+    disableTelemetry();
+    if (!client_) return "{\"id\":" + std::to_string(id) + ",\"ok\":true}";
     playing_ = false;
     double cur = currentPosLockedUnsafe();
     emitLine("{\"ev\":\"state\",\"playing\":false}");
@@ -1826,15 +2040,14 @@ public:
 
   std::string cmdSeek(int64_t id, const JVal& req) {
     std::lock_guard<std::mutex> lk(ctrlMtx_);
-    if (!client_ || !decoder_) {
+    if (!client_) {
       return "{\"id\":" + std::to_string(id) + ",\"ok\":false,\"code\":\"NOT_LOADED\",\"message\":\"未加载音频\"}";
     }
     double target = std::max(0.0, req.getNum("time", 0.0));
-    double dur = decoder_->format().duration;
-    if (dur > 0.0) target = std::min(target, std::max(0.0, dur - 0.05));
 
     bool wasPlaying = playing_.load();
     stopThread_ = true;
+    telemetryRevision_.fetch_add(1);
     if (eventHandle_) SetEvent(eventHandle_);
     if (renderThread_.joinable()) {
       ctrlMtx_.unlock();
@@ -1842,6 +2055,8 @@ public:
       ctrlMtx_.lock();
     }
 
+    const double dur = decoder_->format().duration;
+    if (dur > 0.0) target = std::min(target, std::max(0.0, dur - 0.05));
     client_->Stop();
     client_->Reset();
     curWarmPcm_.clear();
@@ -1883,7 +2098,7 @@ public:
         << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
         << "\"volumeMode\":\"" << currentVolumeMode() << "\","
         << "\"rgGain\":" << rgGain_.load() << ","
-        << "\"hwVolumeAvailable\":" << (hwVolSupported_ ? "true" : "false") << "}";
+        << "\"hwVolumeAvailable\":false}";
     return oss.str();
   }
 
@@ -1897,7 +2112,7 @@ public:
     uint16_t curCh = 0;
     {
       std::lock_guard<std::mutex> lk(ctrlMtx_);
-      if (!client_ || !decoder_) {
+      if (!client_) {
         return "{\"id\":" + std::to_string(id) + ",\"ok\":false,\"code\":\"NOT_LOADED\",\"message\":\"当前无活动独占会话\"}";
       }
       curRate = hwFmt_.sampleRate;
@@ -1925,6 +2140,7 @@ public:
 
     auto qt = std::make_unique<QueuedTrack>();
     qt->trackId = trackId;
+    qt->jsonTrackId = jsonEscape(trackId);
     uint32_t warmGot = 0;
     bool warmEof = false;
     if (nd->readFrames(4096, qt->warmPcm, warmGot, warmEof)) {
@@ -1951,6 +2167,16 @@ public:
     nextTrack_.reset();
     return "{\"id\":" + std::to_string(id) + ",\"ok\":true}";
   }
+
+  std::string cmdTelemetry(int64_t id, const JVal& req) {
+    if (req.getBool("enabled", false) && playing_.load()) {
+      if (!telemetryThread_.joinable()) telemetryThread_ = std::thread(&AudioEngine::telemetryLoop, this);
+      telemetryEnabled_ = true;
+    } else {
+      disableTelemetry();
+    }
+    return "{\"id\":" + std::to_string(id) + ",\"ok\":true}";
+  }
 };
 
 HRESULT STDMETHODCALLTYPE NotificationClient::OnDeviceStateChanged(LPCWSTR pwstrDeviceId, DWORD dwNewState) {
@@ -1975,7 +2201,7 @@ HRESULT STDMETHODCALLTYPE NotificationClient::OnDefaultDeviceChanged(EDataFlow f
 int main() {
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
-  setvbuf(stdout, nullptr, _IONBF, 0);
+  setvbuf(stdout, NULL, _IONBF, 0);
 
   HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   MFStartup(MF_VERSION);
@@ -1998,7 +2224,7 @@ int main() {
       int64_t id = req.getInt("id", 0);
       std::string cmd = req.getStr("cmd");
       if (cmd == "ping") {
-        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"1.5.0\"}");
+        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"1.6.0\"}");
       } else if (cmd == "devices") {
         emitLine(engine.cmdDevices(id));
       } else if (cmd == "load") {
@@ -2017,6 +2243,8 @@ int main() {
         emitLine(engine.cmdQueueNext(id, req));
       } else if (cmd == "clear_next") {
         emitLine(engine.cmdClearNext(id));
+      } else if (cmd == "telemetry") {
+        emitLine(engine.cmdTelemetry(id, req));
       } else if (cmd == "quit") {
         emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true}");
         return false;

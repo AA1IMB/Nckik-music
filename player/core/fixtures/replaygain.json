@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "原生标签补齐无效的通用 peak",
+      "operation": "parseReplayGain",
+      "args": [{
+        "common": {"replaygain_track_gain": "-3 dB", "replaygain_track_peak": "1 dB"},
+        "native": {"ID3": [{"id": "TXXX/REPLAYGAIN_TRACK_PEAK", "value": ".8"}]}
+      }],
+      "expected": {"tg": -3, "tp": 0.8, "ag": null, "ap": null}
+    },
+    {
+      "name": "共享模式曲目增益加前级",
+      "operation": "computeRgGain",
+      "args": [{"rg": {"tg": -8, "tp": 0.9}}, {"replayGain": "track", "rgPreamp": 2}, {"isExclusive": false, "vol": 0.7, "muted": false}],
+      "expected": {"active": true, "gain": 0.5011872336272722, "db": -6, "mode": "track", "bypassed": false},
+      "tolerance": 1e-9
+    },
+    {
+      "name": "独占专辑增益受 peak 约束",
+      "operation": "computeRgGain",
+      "args": [{"rg": {"ag": 10, "ap": 1.25}}, {"replayGain": "album"}, {"isExclusive": true, "vol": 0.7, "muted": false}],
+      "expected": {"active": true, "gain": 0.8, "db": -1.938200260161128, "mode": "album", "bypassed": false},
+      "tolerance": 1e-9
+    },
+    {
+      "name": "独占满音量旁路",
+      "operation": "computeRgGain",
+      "args": [{"rg": {"tg": -5}}, {"replayGain": "track", "rgBypassBitPerfect": true}, {"isExclusive": true, "vol": 0.999, "muted": false}],
+      "expected": {"active": false, "gain": 1, "db": 0, "mode": "off", "bypassed": true}
+    }
+  ]
+}

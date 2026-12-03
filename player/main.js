@@ -23,6 +23,7 @@ const { createAudioExclusive } = require('./audio-exclusive');
 const { createExclusiveStreamProxy } = require('./exclusive-proxy');
 const { upstreamLyricLrc, yrcToLrc } = require('./core/lyrics.js');
 const { parseReplayGain } = require('./core/replaygain.js');
+const themeCore = require('./core/theme.js');
 const {
   PLAYLIST_JSON_EXT, textField, durationSeconds, isRecord, normalizePlaylistFileItems, encodePlaylist, decodePlaylist,
   normalizeUserLists, normalizeFallbackCandidates, excludedFallbackSources, createBackup, decodeBackup, backupSummary,
@@ -128,12 +129,9 @@ const APP_VERSION = (() => {
 /* media 是本地文件；neaudio 是网易云音频，bilaudio 是哔哩哔哩音频（都由主进程代理，
  * 带 Range 透传）。远程地址会过期，且 http/https 混杂，交给自建协议统一处理：
  * 渲染层始终只看到 neaudio://s/<id> / bilaudio://s/<bvid>:<cid>，音频源换了服务器也不用改前端。 */
-protocol.registerSchemesAsPrivileged([
-  { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } },
-  { scheme: 'neaudio', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } },
-  { scheme: 'bilaudio', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } },
-  { scheme: 'upaudio', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } }
-]);
+protocol.registerSchemesAsPrivileged(['media', 'neaudio', 'bilaudio', 'upaudio'].map(scheme => ({
+  scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true }
+})));
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.env.SHOT_DPR) app.commandLine.appendSwitch('force-device-scale-factor', process.env.SHOT_DPR);
@@ -206,8 +204,17 @@ if (pidState === 'claimed') {
 }
 
 /* ---------------- 本地媒体协议：带 Range 支持，保证拖动进度条可 seek ---------------- */
+function handleAudioProtocol(scheme, handler) {
+  protocol.handle(scheme, async request => {
+    const response = await handler(request);
+    // file: 渲染页的 Origin 为 null，授权给媒体分析器时也保留原有的响应状态。
+    response.headers.set('Access-Control-Allow-Origin', 'null');
+    return response;
+  });
+}
+
 function registerMediaProtocol() {
-  protocol.handle('media', async (request) => {
+  handleAudioProtocol('media', async request => {
     let filePath;
     try {
       // searchParams.get 已经做过百分号解码，这里绝不能再 decode 一次：
@@ -317,7 +324,7 @@ function proxyBody(res, ctrl, id) {
 }
 
 function registerNeProtocol() {
-  protocol.handle('neaudio', async (request) => {
+  handleAudioProtocol('neaudio', async request => {
     let id = 0;
     let wantQuality = '';
     try {
@@ -594,7 +601,7 @@ registerQualityProvider({
 });
 
 function registerUpProtocol() {
-  protocol.handle('upaudio', async (request) => {
+  handleAudioProtocol('upaudio', async request => {
     const { provider, id, quality } = parseUpId(request.url);
     if (!/^(kugou|qqapp)$/.test(provider) || !id) {
       return new Response('bad id', { status: 400, headers: { 'x-up-reason': 'UP_BAD_ID' } });
@@ -653,7 +660,7 @@ function registerUpProtocol() {
 }
 
 function registerBilProtocol() {
-  protocol.handle('bilaudio', async (request) => {
+  handleAudioProtocol('bilaudio', async request => {
     const { bvid, cid } = parseBilId(request.url);
     if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) {
       return new Response('bad id', { status: 400, headers: { 'x-bil-reason': 'BIL_BAD_ID' } });
@@ -829,6 +836,7 @@ function readPlayPosFile() {
 
 const DEFAULT_SETTINGS = {
   theme: 'auto', volume: 0.78, shuffle: false, repeat: 'off', sinkId: '', muted: false,
+  customTheme: { ...themeCore.DEFAULT_CUSTOM_THEME },
   lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true,
   quality: 'exhigh',           // 网易云音质档位：standard / higher / exhigh / lossless
   lyricTrans: true,            // 歌词翻译默认显示；没有译文的歌不受影响
@@ -1248,7 +1256,10 @@ function setMiniMode(on) {
 /* ---------------- 窗口 ---------------- */
 function syncMainWindowVisibility(state = {}) {
   if (!win || win.isDestroyed()) return;
-  send('win:state', { ...state, minimized: win.isMinimized(), hidden: !win.isVisible() });
+  const minimized = win.isMinimized();
+  const hidden = !win.isVisible();
+  if (hidden || minimized) void audioExclusive.setTelemetry(false);
+  send('win:state', { ...state, minimized, hidden });
 }
 
 function createWindow() {
@@ -1636,6 +1647,7 @@ function normalizeSettings(s) {
   st.watchDirs = normalizeWatchDirs(st.watchDirs);
   st.keyMap = normalizeKeyMap(st.keyMap);
   st.dlyrStyle = normalizeDlyrStyle(st.dlyrStyle);
+  st.customTheme = themeCore.normalizeCustomTheme(st.customTheme);
   st.autoSourceFallback = Boolean(st.autoSourceFallback);
   return st;
 }
@@ -1766,6 +1778,174 @@ function readBackupLibrary() {
 const backupError = error => ({ ok: false, error: error instanceof SyntaxError ? 'JSON 格式无效' : error.message });
 const backupProfilePaths = [settingsPath, userListsPath];
 const explicitBackupPath = opts => typeof opts?.filePath === 'string' && path.isAbsolute(opts.filePath) ? opts.filePath : '';
+
+/* ---------------- 自定义主题与本机素材 ---------------- */
+const THEME_EXT = '.nckik-theme.json';
+const themeFilters = [{ name: 'Nckik 主题', extensions: [THEME_EXT.slice(1)] }];
+const themeImageFilters = [{ name: '背景图片', extensions: [...IMG_EXT].map(ext => ext.slice(1)) }];
+const sfntSignatures = ['\x00\x01\x00\x00', 'OTTO', 'true'];
+const fontSignatures = new Map([
+  ['.woff2', ['wOF2']], ['.woff', ['wOFF']],
+  ['.ttf', ['\x00\x01\x00\x00', 'true', 'ttcf']], ['.otf', [...sfntSignatures, 'ttcf']]
+]);
+const themeFontFilters = [{ name: '字体文件', extensions: [...fontSignatures.keys()].map(ext => ext.slice(1)) }];
+const localThemePath = filePath => typeof filePath === 'string'
+  && (process.platform === 'win32' ? /^[a-z]:[\\/][^:]+$/i.test(filePath) : /^\/(?!\/)/.test(filePath))
+  && !/[\x00-\x1f\x7f]/.test(filePath);
+const localThemeImage = filePath => localThemePath(filePath) && IMG_EXT.has(path.extname(filePath).toLowerCase());
+const localThemeFont = filePath => localThemePath(filePath) && fontSignatures.has(path.extname(filePath).toLowerCase());
+
+ipcMain.handle('theme:export', async (_e, opts) => {
+  try {
+    let filePath = explicitBackupPath(opts);
+    if (!filePath) {
+      const result = await dialog.showSaveDialog(win, {
+        title: '导出主题', defaultPath: 'nckik-theme' + THEME_EXT, filters: themeFilters
+      });
+      if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+      filePath = result.filePath;
+      if (!filePath.toLowerCase().endsWith(THEME_EXT)) filePath += THEME_EXT;
+    }
+    if (!filePath.toLowerCase().endsWith(THEME_EXT)) throw new Error('主题文件扩展名无效');
+    await waitForJSONWrites([settingsPath]);
+    const customTheme = opts?.customTheme ?? readBackupProfile(settingsPath, {}).customTheme;
+    await writeTextFiles([[filePath, themeCore.encodeThemeFile(customTheme, app.getVersion()) + '\n']]);
+    return { ok: true, filePath };
+  } catch (error) { return backupError(error); }
+});
+
+ipcMain.handle('theme:import', async (_e, opts) => {
+  try {
+    let filePath = explicitBackupPath(opts);
+    if (!filePath) {
+      const result = await dialog.showOpenDialog(win, {
+        title: '导入主题', properties: ['openFile'], filters: themeFilters
+      });
+      if (result.canceled || !result.filePaths?.length) return { ok: false, canceled: true };
+      [filePath] = result.filePaths;
+    }
+    if (!filePath.toLowerCase().endsWith(THEME_EXT)) throw new Error('主题文件扩展名无效');
+    const theme = themeCore.decodeThemeFile(await fsp.readFile(filePath, 'utf8'));
+    return { ok: true, theme, filePath };
+  } catch (error) { return backupError(error); }
+});
+
+ipcMain.handle('theme:pickBg', async () => {
+  const result = await dialog.showOpenDialog(win, {
+    title: '选择背景图片', properties: ['openFile'], filters: themeImageFilters
+  });
+  const filePath = result.filePaths?.[0];
+  return !result.canceled && localThemeImage(filePath) ? filePath : '';
+});
+
+function matchesImageMime(bytes, mime) {
+  if (mime === 'image/png') return bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
+  if (mime === 'image/jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  return bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+}
+
+async function readLocalThemeAsset(filePath, allowed, maxBytes) {
+  if (!allowed(filePath)) return null;
+  try {
+    const resolved = await fsp.realpath(filePath);
+    if (!allowed(resolved) || !(await fsp.stat(resolved)).isFile()) return null;
+    const file = await fsp.open(resolved, 'r');
+    try {
+      const stat = await file.stat();
+      const { size } = stat;
+      if (!stat.isFile() || !size || size > maxBytes) return null;
+      const bytes = Buffer.allocUnsafe(size);
+      let offset = 0;
+      while (offset < size) {
+        const { bytesRead } = await file.read(bytes, offset, size - offset, offset);
+        if (!bytesRead) return null;
+        offset += bytesRead;
+      }
+      if ((await file.stat()).size !== size) return null;
+      return { bytes, ext: path.extname(resolved).toLowerCase() };
+    } finally { await file.close(); }
+  } catch { return null; }
+}
+
+ipcMain.handle('theme:readBg', async (_e, filePath) => {
+  const asset = await readLocalThemeAsset(filePath, localThemeImage, 8 * 1024 * 1024);
+  if (!asset) return { ok: false };
+  const { bytes, ext } = asset;
+  const mime = IMG_MIME[ext];
+  if (!matchesImageMime(bytes, mime)) return { ok: false };
+  return { ok: true, dataUrl: 'data:' + mime + ';base64,' + bytes.toString('base64') };
+});
+
+ipcMain.handle('theme:pickFont', async () => {
+  try {
+    const result = await dialog.showOpenDialog(win, {
+      title: '导入字体', properties: ['openFile'], filters: themeFontFilters
+    });
+    const filePath = result.filePaths?.[0];
+    if (result.canceled || !filePath) return { ok: false, filePath: '' };
+    if (!localThemeFont(filePath)) return { ok: false, filePath: '', error: '请选择支持的本机字体文件' };
+    return { ok: true, filePath };
+  } catch (error) { return backupError(error); }
+});
+
+function validSfntDirectory(bytes, start) {
+  if (start > bytes.length - 12 || !sfntSignatures.includes(bytes.toString('latin1', start, start + 4))) return false;
+  const tables = bytes.readUInt16BE(start + 4);
+  const directoryEnd = start + 12 + tables * 16;
+  if (!tables || directoryEnd > bytes.length) return false;
+  let hasHead = false;
+  for (let i = start + 12; i < directoryEnd; i += 16) {
+    const offset = bytes.readUInt32BE(i + 8), length = bytes.readUInt32BE(i + 12);
+    if (!offset || offset + length > bytes.length) return false;
+    if (bytes.toString('latin1', i, i + 4) === 'head') {
+      if (length < 54 || bytes.readUInt32BE(offset + 12) !== 0x5f0f3cf5) return false;
+      hasHead = true;
+    }
+  }
+  return hasHead;
+}
+
+function matchesFontFormat(bytes, ext) {
+  const signature = bytes.toString('latin1', 0, 4);
+  if (!fontSignatures.get(ext).includes(signature)) return false;
+  // 检查头部和目录边界，拦截只伪造文件签名的内容。字体表由 Chromium 校验。
+  if (signature === 'wOFF' || signature === 'wOF2') {
+    const woff2 = signature === 'wOF2', headerSize = woff2 ? 48 : 44;
+    if (bytes.length < headerSize || bytes.readUInt32BE(8) !== bytes.length || bytes.readUInt16BE(14) !== 0) return false;
+    const flavor = bytes.toString('latin1', 4, 8);
+    if (!sfntSignatures.includes(flavor) && !(woff2 && flavor === 'ttcf')) return false;
+    const tables = bytes.readUInt16BE(12);
+    if (!tables || !bytes.readUInt32BE(16)) return false;
+    if (woff2) {
+      const compressedSize = bytes.readUInt32BE(20);
+      return compressedSize > 0 && headerSize + tables * 2 + compressedSize <= bytes.length;
+    }
+    const directoryEnd = headerSize + tables * 20;
+    if (directoryEnd > bytes.length) return false;
+    let hasHead = false;
+    for (let i = headerSize; i < directoryEnd; i += 20) {
+      const offset = bytes.readUInt32BE(i + 4), compressedSize = bytes.readUInt32BE(i + 8);
+      if (offset < directoryEnd || offset + compressedSize > bytes.length || compressedSize > bytes.readUInt32BE(i + 12)) return false;
+      if (bytes.toString('latin1', i, i + 4) === 'head' && compressedSize) hasHead = true;
+    }
+    return hasHead;
+  }
+  if (signature === 'ttcf') {
+    if (bytes.length < 16 || ![0x00010000, 0x00020000].includes(bytes.readUInt32BE(4))) return false;
+    const count = bytes.readUInt32BE(8), dataStart = 12 + count * 4;
+    const firstFont = bytes.readUInt32BE(12);
+    return count > 0 && firstFont >= dataStart && validSfntDirectory(bytes, firstFont);
+  }
+  return validSfntDirectory(bytes, 0);
+}
+
+ipcMain.handle('theme:readFont', async (_e, filePath) => {
+  const asset = await readLocalThemeAsset(filePath, localThemeFont, 32 * 1024 * 1024);
+  if (!asset || !matchesFontFormat(asset.bytes, asset.ext)) return { ok: false };
+  const requestedExt = path.extname(filePath).toLowerCase();
+  if (requestedExt !== asset.ext && !matchesFontFormat(asset.bytes, requestedExt)) return { ok: false };
+  return { ok: true, name: path.basename(filePath), bytes: asset.bytes };
+});
 
 ipcMain.handle('backup:export', async (_e, opts) => {
   try {
@@ -2641,6 +2821,9 @@ ipcMain.handle('excl:seek', (_e, time) => audioExclusive.seek(time));
 ipcMain.handle('excl:volume', (_e, arg = {}) => audioExclusive.setVolume(arg?.volume, arg?.muted, arg?.rgGain, arg?.next));
 ipcMain.handle('excl:queue-next', (_e, arg) => audioExclusive.queueNext(arg || {}));
 ipcMain.handle('excl:clear-next', () => audioExclusive.clearNext());
+ipcMain.handle('excl:telemetry', (_e, enabled) => audioExclusive.setTelemetry(
+  enabled === true && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+));
 
 /* ---------------- 检查更新与播放器内更新（GitHub Releases） ---------------- */
 const updater = createUpdater({

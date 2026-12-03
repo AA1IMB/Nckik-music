@@ -448,7 +448,7 @@ async function probeFallbacks() {
   await js('closePops(); stopPlayback(); void 0');
 }
 
-const backupKeys = ['theme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
+const backupKeys = ['theme', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
   'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion', 'dlyrLocked',
   'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp', 'rgBypassBitPerfect',
   'autoSyncDirs', 'autoSourceFallback'];
@@ -569,7 +569,8 @@ async function probeBackup() {
     && S.sourceFallbacks[${quote(incoming.path)}]?.targetId === ${quote(thirdTarget.path)}`);
   const finalSettings = read('settings.json');
   check('覆盖精确替换安全设置及用户列表，并保留原监控目录', equal(finalSettings.watchDirs, [watch])
-    && equal(Object.fromEntries(backupKeys.map(key => [key, finalSettings[key]])), replacementSettings)
+    && equal(Object.fromEntries(backupKeys.map(key => [key, finalSettings[key]])),
+      { ...replacementSettings, customTheme: { ...replacementSettings.customTheme, bgImage: '', fontFile: '' } })
     && equal(read('user-lists.json'), replacement));
 }
 

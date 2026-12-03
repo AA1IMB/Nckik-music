@@ -14,6 +14,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
   let child = null;
   let readyPromise = null;
   let closing = false;
+  let telemetryRequested = false;
   let reqId = 0;
   let buf = '';
   const pending = new Map();
@@ -58,6 +59,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     }
 
     closing = false;
+    telemetryRequested = false;
     buf = '';
     readyPromise = new Promise((resolve, reject) => {
       let settled = false;
@@ -258,6 +260,13 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     return request('clear_next', {}, 4000);
   }
 
+  function setTelemetry(enabled) {
+    const wanted = enabled === true;
+    if (!isRunning() || (!wanted && !telemetryRequested)) return Promise.resolve({ ok: true });
+    telemetryRequested = wanted;
+    return request('telemetry', { enabled: telemetryRequested });
+  }
+
   function dispose() {
     closing = true;
     settleAll('DISPOSED', '播放器已关闭');
@@ -288,6 +297,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     setVolume,
     queueNext,
     clearNext,
+    setTelemetry,
     dispose
   };
 }

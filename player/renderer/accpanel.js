@@ -36,8 +36,11 @@
   }
 
   function makeCard(def) {
-    const card = h('div', 'acccard');
+    const card = h('section', 'acccard');
     card.dataset.p = def.id;
+    const name = h('h3', 'acctitle-name', def.title);
+    name.id = 'acctitle-' + def.id;
+    card.setAttribute('aria-labelledby', name.id);
 
     const head = h('div', 'line');
     const k = h('div', 'k', '登录状态');
@@ -45,12 +48,10 @@
     const state = h('div', 'v accstate', '未登录');
     head.append(k, state);
 
-    const acts = h('div', 'line col');
     const row = h('div', 'authrow');
     const btnQr = h('button', 'ghost', '扫码登录');
     const btnCancel = h('button', 'ghost mini', '取消');
     row.append(btnQr, btnCancel);
-    acts.appendChild(row);
 
     /* 合规上游：留空就走本地免费链路；填了就走你自己的网关（VIP 由网关身份决定） */
     let upRow = null;
@@ -96,9 +97,7 @@
     qrActs.appendChild(btnRetry);
     wrap.append(box, qrState, help, qrActs);
 
-    const listLine = h('div', 'line col');
     const list = h('div', 'acc-list');
-    listLine.appendChild(list);
 
     const upLine = h('div', 'line');
     const upK = h('div', 'k', '取流');
@@ -107,8 +106,7 @@
     upLine.append(upK, upV);
 
     const title = h('div', 'acctitle');
-    title.append(h('span', 'acctitle-name', def.title),
-      h('span', 'acctitle-tag', def.id === 'kugou' ? '即将上线' : '官方 App 扫码'));
+    title.append(name, h('span', 'acctitle-tag', def.id === 'kugou' ? '即将上线' : '官方 App 扫码'));
 
     /* 酷狗暂时整体关掉登录入口：面板只留一句「敬请期待」。
      * 已登录的凭据仍在本地（不清除），只是不再从界面发起新的登录。 */
@@ -140,9 +138,9 @@
       };
     }
 
-    const kids = [title, head, acts, wrap];
+    const kids = [title, head, row, wrap];
     if (upRow) kids.push(upRow);
-    kids.push(listLine, upLine);
+    kids.push(list, upLine);
     card.append(...kids);
 
     return {
@@ -294,6 +292,7 @@
     function paintState(c, status) {
       const acc = (status && status.account) || null;
       c.state.textContent = acc ? acc.name : '未登录';
+      c.state.title = acc?.name || '';
       c.state.classList.toggle('off', !acc);
       if (acc && c.def.id === 'kugou' && api().accVip) {
         api().accVip().then(v => {

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "LRC 偏移、多时间戳及双语",
+      "operation": "parseLRC",
+      "args": ["[offset:200]\n[00:02][00:01:50]Echo\n[00:01.50]回声"],
+      "expected": [
+        {"t": 1.3, "text": "Echo", "words": null, "tr": "回声"},
+        {"t": 1.8, "text": "Echo", "words": null}
+      ],
+      "tolerance": 1e-9
+    },
+    {
+      "name": "YRC 转 LRC 保留行顺序",
+      "operation": "yrcToLrc",
+      "args": ["[3000,500](3000,500,0)末\n[1000,900](1000,400,0)你(1400,500,0)好"],
+      "expected": "[00:03.00]末\n[00:01.00]你好"
+    },
+    {
+      "name": "逐字间隔推进到下一字且进度归零",
+      "operation": "findActiveLyricChar",
+      "args": [[{"c": "你", "t0": 0.4, "t1": 0.9}, {"c": "好", "t0": 1.2, "t1": 1.7}], 1],
+      "expected": {"chIdx": 1, "frac": 0}
+    },
+    {
+      "name": "间奏进度填满后淡出",
+      "operation": "computeGapProgress",
+      "args": [9.75, 1, 10],
+      "expected": {"percent": 100, "opacity": 0.5}
+    }
+  ]
+}

@@ -38,6 +38,7 @@
     document.body.classList.toggle('low-motion', on);
     const sw = el('#swLowMotion');
     if (sw) sw.classList.toggle('on', on);
+    syncThemeMotion();
   }
 
   /* ---------------- 关闭行为（退出 / 最小化到托盘） ---------------- */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createContext, runInContext } from 'node:vm';
 
@@ -9,6 +9,9 @@ const lyrics = require('../core/lyrics.js');
 const replaygain = require('../core/replaygain.js');
 const playlist = require('../core/playlist-codec.js');
 const queue = require('../core/queue.js');
+const solar = require('../core/solar.js');
+const palette = require('../core/palette.js');
+const theme = require('../core/theme.js');
 const { normalizeKeyMap, normalizeDlyrStyle } = require('../renderer/settings-m7.js');
 
 let passed = 0;
@@ -235,14 +238,18 @@ group('歌单编解码与备份', () => {
   });
   eq('拒绝含凭据的封面地址', normalizeUserLists({ favorites: [{ ...track, coverUrl: 'https://a:b@img.example/cover.jpg' }] }).favorites[0].coverUrl, undefined);
 
-  const defaultSettings = { muted: false, shuffle: false, repeat: 'off', theme: 'auto', lyricOffsets: {} };
+  const defaultSettings = { muted: false, shuffle: false, repeat: 'off', theme: 'auto', lyricOffsets: {},
+    customTheme: theme.DEFAULT_CUSTOM_THEME };
   const options = { defaultSettings, normalizeKeyMap, normalizeDlyrStyle, hashFn: value => createHash('sha256').update(value).digest('hex') };
   const local = { path: localPath, title: '本地', artist: '歌手', duration: 80 };
   const source = {
     appVersion: '1.5.0', exportedAt: 1000,
     settings: {
       playMode: 'one', muted: true, volume: 4, sinkId: 'device01', cookie: 'private_sample', watchDirs: ['C:\\私有'],
-      lyricOffsets: { [localPath]: 2, [track.id]: 30 }, dlyrStyle: { fontSize: 100 }, keyMap: { next: 'invalid/key', prev: 'Alt+Left' }
+      lyricOffsets: { [localPath]: 2, [track.id]: 30 }, dlyrStyle: { fontSize: 100 }, keyMap: { next: 'invalid/key', prev: 'Alt+Left' },
+      customTheme: { preset: 'mist', bgImage: 'C:\\私有\\背景.webp', fontFile: 'C:\\私有\\字体.woff2', fontFamily: 'Segoe UI', rhythm: {
+        enabled: true, style: 'ring', intensity: 1.24, smoothing: .85, barScale: 1.8
+      } }
     },
     library: [local],
     userLists: {
@@ -266,10 +273,36 @@ group('歌单编解码与备份', () => {
   ], ['local:' + options.hashFn('["本地","歌手","",80]'), 'pl_' + options.hashFn('C:\\私密歌单')]);
   eq('换源映射同步脱敏且舍弃无可移植 ID 的原路径', Object.keys(backup.userLists.sourceFallbacks), [portable.id]);
   eq('备份摘要保持曲目数量', backupSummary(backup), {
-    appVersion: '1.5.0', exportedAt: 1000, favorites: 2, history: 0, playlists: 1, playlistTracks: 2, fallbacks: 1, settingsKeys: 7
+    appVersion: '1.5.0', exportedAt: 1000, favorites: 2, history: 0, playlists: 1, playlistTracks: 2, fallbacks: 1, settingsKeys: 8
   });
   const decoded = decodeBackup('\uFEFF' + JSON.stringify(backup), options);
   eq('备份校验往返保持数据', decoded, { appVersion: backup.appVersion, exportedAt: backup.exportedAt, settings: backup.settings, userLists: backup.userLists });
+  const { bgImage, fontFile, ...portableTheme } = theme.normalizeCustomTheme(source.settings.customTheme);
+  eq('备份保留可移植主题与律动，剥离本机图片和字体字段', decoded.settings.customTheme, portableTheme);
+  for (const localFile of [bgImage, fontFile]) {
+    eq('备份文本剥离本机路径 ' + localFile.split('\\').at(-1),
+      JSON.stringify(backup).includes(JSON.stringify(localFile).slice(1, -1)), false);
+  }
+  const unsafeTheme = {
+    ...portableTheme, bgImage, fontFile, fontFamily: 'Arial; color: red', customBase: 'url(file:///私有)', cssText: 'body{}',
+    fontBytes: [0, 1, 0, 0], rhythm: { ...portableTheme.rhythm, smoothing: 9, barScale: .1, style: 'var(--bad)', payload: 'url(test)' }
+  };
+  const sanitizedTheme = decodeBackup(JSON.stringify({ ...backup, settings: { customTheme: unsafeTheme } }), options).settings.customTheme;
+  eq('手工修改的备份仍清洗 CSS、自定义字段、本机路径与字体二进制', [
+    sanitizedTheme.fontFamily, sanitizedTheme.customBase, sanitizedTheme.bgImage,
+    sanitizedTheme.fontFile, sanitizedTheme.fontBytes, sanitizedTheme.cssText, sanitizedTheme.rhythm
+  ], ['', '', undefined, undefined, undefined, undefined, { enabled: true, style: 'ambient', intensity: 1.24, smoothing: 1, barScale: .5 }]);
+  for (const localTheme of [{ bgImage, fontFile }, { fontFile }, { bgImage }, {}]) {
+    eq('合并备份保留本机素材：' + Object.keys(localTheme).join('、'), mergeBackupSettings(
+      { customTheme: localTheme }, decoded.settings, 'merge', defaultSettings
+    ).customTheme, { ...portableTheme, ...localTheme });
+  }
+  eq('覆盖备份使用可移植主题并清空本机素材', theme.normalizeCustomTheme(mergeBackupSettings(
+    { customTheme: { bgImage, fontFile } }, decoded.settings, 'overwrite', defaultSettings
+  ).customTheme), { ...portableTheme, bgImage: '', fontFile: '' });
+  eq('覆盖旧备份缺失主题时也重置本机素材', mergeBackupSettings(
+    { customTheme: { bgImage, fontFile } }, {}, 'overwrite', defaultSettings
+  ).customTheme, theme.DEFAULT_CUSTOM_THEME);
   eq('唯一库内匹配可恢复本地路径', bindBackupLocalTracks(decoded.userLists, [local], options.hashFn).favorites[0].id, localPath);
   eq('多个元数据匹配时保留可移植 ID', bindBackupLocalTracks(decoded.userLists, [local, { ...local, path: '/other.flac' }], options.hashFn).favorites[0].id, portable.id);
   throws('拒绝未知备份版本', () => decodeBackup(JSON.stringify({ ...backup, version: 2 }), options), /版本不受支持/);
@@ -345,16 +378,123 @@ group('播放队列', () => {
     ['seq', 'one', 'shuffle', 'seq']);
 });
 
-group('模块加载', () => {
-  const context = createContext({ URL });
-  for (const [file, key, api] of [
-    ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain],
-    ['playlist-codec', 'playlistCodec', playlist], ['queue', 'queue', queue]
-  ]) {
+const modules = [
+  ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain],
+  ['queue', 'queue', queue], ['solar', 'solar', solar], ['palette', 'palette', palette],
+  ['theme', 'theme', theme], ['playlist-codec', 'playlistCodec', playlist]
+];
+const browser = createContext({ URL });
+group('核心模块边界', () => {
+  const coreDir = new URL('../core/', import.meta.url);
+  eq('覆盖全部核心 JS 文件', readdirSync(coreDir).filter(file => file.endsWith('.js')).sort(),
+    modules.map(([file]) => file + '.js').sort());
+  for (const [file, key, api] of modules) {
     const script = readFileSync(new URL('../core/' + file + '.js', import.meta.url), 'utf8');
-    runInContext(script, context, { filename: file + '.js' });
     eq(key + ' 的 CommonJS 对象同步挂到全局', globalThis.NckikCore[key] === api, true);
-    eq(key + ' 可在无 require 或 DOM 的脚本环境加载', Object.keys(context.NckikCore[key]), Object.keys(api));
+    check(key + ' 可在无 Node 或 DOM 的脚本环境加载', () => {
+      runInContext(script, browser, { filename: file + '.js' });
+      assert.deepEqual(Object.keys(browser.NckikCore[key]), Object.keys(api));
+    });
+    check(key + ' 的 CommonJS 边界只允许声明的同目录核心模块', () => {
+      const dependency = { theme: ['./palette.js', 'palette'], playlistCodec: ['./theme.js', 'theme'] }[key];
+      const dependencies = [];
+      const commonJS = createContext({ URL, module: { exports: {} }, require(specifier) {
+        dependencies.push(specifier);
+        assert.equal(specifier, dependency?.[0]);
+        return browser.NckikCore[dependency[1]];
+      } });
+      runInContext(script, commonJS, { filename: file + '.js' });
+      assert.deepEqual(dependencies, dependency ? [dependency[0]] : []);
+      assert.equal(commonJS.module.exports, commonJS.NckikCore[key]);
+      assert.deepEqual(Object.keys(commonJS.module.exports), Object.keys(api));
+    });
+  }
+});
+
+// 向量只使用 JSON 数据。日期用 ISO 时间戳，数值误差按向量的绝对容差判断。
+function assertGolden(actual, expected, tolerance, path = '结果') {
+  if (tolerance && typeof expected === 'number') {
+    assert.ok(typeof actual === 'number' && Math.abs(actual - expected) <= tolerance,
+      path + ' 预期 ' + expected + '，实际 ' + actual);
+  } else if (tolerance && expected !== null && typeof expected === 'object') {
+    assert.ok(actual !== null && typeof actual === 'object', path);
+    assert.equal(Array.isArray(actual), Array.isArray(expected), path);
+    assert.deepEqual(Object.keys(actual).sort(), Object.keys(expected).sort(), path);
+    for (const key of Object.keys(expected)) assertGolden(actual[key], expected[key], tolerance, path + '.' + key);
+  } else {
+    assert.deepEqual(actual, expected, path);
+  }
+}
+
+for (const [file, key, api] of modules.filter(([file]) => file !== 'playlist-codec')) {
+  group(file + ' 黄金向量', () => {
+    const fixture = JSON.parse(readFileSync(new URL('../core/fixtures/' + file + '.json', import.meta.url), 'utf8'));
+    eq('向量格式版本', fixture.version, 1);
+    for (const vector of fixture.cases) {
+      const { name, operation, args, expected, tolerance, error } = vector;
+      for (const [runtime, implementation] of [['CommonJS', api], ['浏览器 VM', browser.NckikCore[key]]]) {
+        check(runtime + ' · ' + name, () => {
+          assert.ok(Object.hasOwn(implementation, operation) && typeof implementation[operation] === 'function');
+          const input = structuredClone(args);
+          if (key === 'solar' && operation !== 'formatSunHour') input[2] = new Date(input[2]);
+          const run = () => implementation[operation](...input);
+          if (error) assert.throws(run, err => err.message.includes(error));
+          else {
+            const actual = run();
+            assertGolden(operation === 'encodeThemeFile' ? JSON.parse(actual) : structuredClone(actual),
+              expected, tolerance);
+          }
+        });
+      }
+      if (key === 'palette' && operation === 'inkFor') {
+        check(name + ' · 双边对比度', () => {
+          const mode = args[1] ? 'dark' : 'light';
+          const ink = palette.inkFor(...args);
+          assert.ok(palette.contrast(ink, palette.FG[mode]) >= palette.INK_MIN_FG);
+          assert.ok(palette.contrast(ink, palette.BG[mode]) >= palette.INK_MIN_BG);
+        });
+      }
+    }
+  });
+}
+
+group('日夜计算', () => {
+  const date = new Date('2026-03-20T04:00:00Z');
+  eq('省略偏移时采用 Date 的时区', solar.sunTimes(31.2304, 121.4737, date),
+    solar.sunTimes(31.2304, 121.4737, date, date.getTimezoneOffset()));
+  eq('无效时间返回缺省事件', solar.sunTimes(31.2304, 121.4737, new Date(NaN)), { rise: null, set: null });
+});
+
+group('主题与对比度', () => {
+  eq('主题预设齐全', Object.keys(theme.THEME_PRESETS), ['default', 'oled', 'warm-paper', 'mist']);
+  eq('导出导入保留可移植设置', theme.decodeThemeFile(theme.encodeThemeFile({
+    bgImage: 'C:\\图片\\封面.png', fontFile: 'C:\\字体\\本机.ttf', fontFamily: 'Noto Sans SC', radius: 9,
+    rhythm: { style: 'bars', barScale: 1.75 }
+  }, '1.6.0')), theme.normalizeCustomTheme({ fontFamily: 'Noto Sans SC', radius: 9, rhythm: { style: 'bars', barScale: 1.75 } }));
+  eq('有效本地路径可在配置内保留', theme.normalizeCustomTheme({ bgImage: 'C:\\图片\\封面.png' }).bgImage, 'C:\\图片\\封面.png');
+  eq('有效字体路径可在配置内保留', theme.normalizeCustomTheme({ fontFile: 'C:\\字体\\本机.ttf' }).fontFile, 'C:\\字体\\本机.ttf');
+  for (const fontFile of ['本机.ttf', 'C:字体.ttf', 'https://example.invalid/字体.ttf', '/字体/坏\n路径.ttf', 'url(本机.ttf)', 42]) {
+    eq('拒绝非本机路径及含控制字符的字体路径 ' + JSON.stringify(fontFile), theme.normalizeCustomTheme({ fontFile }).fontFile, '');
+  }
+  eq('严格主题文件接受显式空字体路径', theme.decodeThemeFile('{"schema":"nckik-theme","version":1,"theme":{"fontFile":""}}').fontFile, '');
+  eq('不允许的字体回退到系统默认', theme.normalizeCustomTheme({ fontFamily: '未知字体' }).fontFamily, '');
+  for (const mode of ['light', 'dark']) {
+    check(mode + ' · 全部预设、相反面板色及 256 级自定义灰阶满足对比度阈值', () => {
+      const samples = Object.keys(theme.THEME_PRESETS).map(preset => ({ preset }));
+      for (let grey = 0; grey < 256; grey++) {
+        samples.push({
+          preset: 'custom', customBase: palette.rgb2hex(grey, grey, grey),
+          customPanel: grey < 128 ? '#ffffff' : '#000000'
+        });
+      }
+      for (const sample of samples) {
+        const tokens = theme.resolveThemeTokens(sample, { resolvedMode: mode, coverAccent: '#ff3b30' });
+        const { fg, base, panel, acInk } = tokens;
+        assert.ok(palette.contrast(fg, base) >= 4.5 && palette.contrast(fg, panel) >= 4.5, JSON.stringify(tokens));
+        assert.ok(palette.contrast(acInk, fg) >= palette.INK_MIN_FG
+          && palette.contrast(acInk, base) >= palette.INK_MIN_BG, JSON.stringify(tokens));
+      }
+    });
   }
 });
 

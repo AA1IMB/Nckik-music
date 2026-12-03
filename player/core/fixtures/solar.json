@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "cases": [
+    {"name": "上海春分", "operation": "sunTimes", "args": [31.2304, 121.4737, "2026-03-20T04:00:00Z", -480], "expected": {"rise": 5.9833629321, "set": 18.0859057139}, "tolerance": 1e-8},
+    {"name": "纽约夏至采用传入的夏令时偏移", "operation": "sunTimes", "args": [40.7128, -74.006, "2026-06-21T16:00:00Z", 240], "expected": {"rise": 5.4144438035, "set": 20.5103301449}, "tolerance": 1e-8},
+    {"name": "加德满都闰日及四分之三小时时区", "operation": "sunTimes", "args": [27.7172, 85.324, "2024-02-29T00:30:00Z", -345], "expected": {"rise": 6.4822271191, "set": 18.0651926508}, "tolerance": 1e-8},
+    {"name": "UTC 年末对应本地新年", "operation": "sunTimes", "args": [31.2304, 121.4737, "2026-12-31T17:00:00Z", -480], "expected": {"rise": 6.8807251835, "set": 17.0385233290}, "tolerance": 1e-8},
+    {"name": "极昼无日出日落边界", "operation": "sunTimes", "args": [78.2232, 15.6469, "2026-06-21T10:00:00Z", -120], "expected": {"rise": null, "set": null}},
+    {"name": "极夜沿用夜间模式", "operation": "resolveAutoThemeMode", "args": [78.2232, 15.6469, "2026-12-21T10:00:00Z", -60], "expected": "dark"},
+    {"name": "白天区间经过本地午夜", "operation": "resolveAutoThemeMode", "args": [51.5072, -0.1276, "2026-06-21T16:00:00Z", -720], "expected": "light"},
+    {"name": "跨午夜区间之外仍为夜间", "operation": "resolveAutoThemeMode", "args": [51.5072, -0.1276, "2026-06-21T23:30:00Z", -720], "expected": "dark"},
+    {"name": "四舍五入进位到整点", "operation": "formatSunHour", "args": [5.999], "expected": "6:00"},
+    {"name": "无事件的占位格式", "operation": "formatSunHour", "args": [null], "expected": "--:--"}
+  ]
+}

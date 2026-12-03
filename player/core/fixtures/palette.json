@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "cases": [
+    {"name": "解析简写色值", "operation": "hex2rgb", "args": ["#1aF"], "expected": [17, 170, 255]},
+    {"name": "色值舍入并限幅", "operation": "rgb2hex", "args": [-1, 51.51, 300], "expected": "#0034ff"},
+    {"name": "浅深混色", "operation": "mixHex", "args": ["#ffffff", "#000000", 0.5], "expected": "#808080"},
+    {"name": "绿色转 HSL", "operation": "rgb2hsl", "args": [0, 255, 0], "expected": [0.3333333333333333, 1, 0.5], "tolerance": 1e-9},
+    {"name": "青色转 RGB", "operation": "hsl2rgb", "args": [0.5, 1, 0.5], "expected": [0, 255, 255], "tolerance": 1e-9},
+    {"name": "灰色相对亮度", "operation": "relLum", "args": ["#808080"], "expected": 0.21586050011389926, "tolerance": 1e-9},
+    {"name": "黑白对比度", "operation": "contrast", "args": ["#000000", "#ffffff"], "expected": 21, "tolerance": 1e-9},
+    {"name": "空像素", "operation": "extractAccentFromRgba", "args": [[]], "expected": null},
+    {"name": "全黑白像素", "operation": "extractAccentFromRgba", "args": [[255, 255, 255, 255, 0, 0, 0, 255]], "expected": null},
+    {"name": "单一饱和像素", "operation": "extractAccentFromRgba", "args": [[255, 0, 0, 255]], "expected": "#de2121"},
+    {"name": "低饱和像素", "operation": "extractAccentFromRgba", "args": [[120, 120, 120, 255]], "expected": "#787878"},
+    {"name": "饱和加权且跳过透明像素", "operation": "extractAccentFromRgba", "args": [[10, 150, 190, 255, 128, 128, 128, 255, 255, 0, 0, 0]], "expected": "#1b90b2"},
+    {"name": "暗色白封面", "operation": "inkFor", "args": ["#ffffff", true], "expected": "#a3a3a3"},
+    {"name": "暗色黑封面", "operation": "inkFor", "args": ["#000000", true], "expected": "#616161"},
+    {"name": "暗色米白封面", "operation": "inkFor", "args": ["#f8f5e6", true], "expected": "#b7a133"},
+    {"name": "暗色深灰封面", "operation": "inkFor", "args": ["#101014", true], "expected": "#5f5f77"},
+    {"name": "暗色红封面", "operation": "inkFor", "args": ["#ff3b30", true], "expected": "#ff5349"},
+    {"name": "暗色青封面", "operation": "inkFor", "args": ["#2dd4bf", true], "expected": "#26baa8"},
+    {"name": "暗色黄封面", "operation": "inkFor", "args": ["#ffe600", true], "expected": "#b8a600"},
+    {"name": "暗色蓝封面", "operation": "inkFor", "args": ["#1a237e", true], "expected": "#4552d9"},
+    {"name": "浅色白封面", "operation": "inkFor", "args": ["#ffffff", false], "expected": "#8a8a8a"},
+    {"name": "浅色黑封面", "operation": "inkFor", "args": ["#000000", false], "expected": "#525252"},
+    {"name": "浅色米白封面", "operation": "inkFor", "args": ["#f8f5e6", false], "expected": "#9f8c2d"},
+    {"name": "浅色深灰封面", "operation": "inkFor", "args": ["#101014", false], "expected": "#4d4d60"},
+    {"name": "浅色红封面", "operation": "inkFor", "args": ["#ff3b30", false], "expected": "#d13027"},
+    {"name": "浅色青封面", "operation": "inkFor", "args": ["#2dd4bf", false], "expected": "#1f9889"},
+    {"name": "浅色黄封面", "operation": "inkFor", "args": ["#ffe600", false], "expected": "#998a00"},
+    {"name": "浅色蓝封面", "operation": "inkFor", "args": ["#1a237e", false], "expected": "#2a38cb"}
+  ]
+}

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 探针：v0.9.9 P2 桌面生态、迷你模式、桌面歌词、睡眠定时、省电低动效与 WOFF2 字体
+ * 探针：桌面生态、迷你模式、桌面歌词、睡眠定时、省电低动效与系统字体
  */
 const { app, BrowserWindow } = require('electron');
 const path = require('node:path');
@@ -99,11 +99,10 @@ app.on('browser-window-created', (_e, w) => {
   await waitFor(() => win.isVisible(), 6000);
   await sleep(600);
 
-  log('=== 1. WOFF2 苹方字体与版本号 ===');
-  const fontOk = await waitFor(() => js(`document.fonts.check('16px "PingFang"')`), 6000);
-  const woff2Exists = fs.existsSync(path.join(root, 'assets', 'fonts', 'PingFangSC-Medium.woff2'));
+  log('=== 1. 系统字体与版本号 ===');
+  const font = await js(`getComputedStyle(document.body).fontFamily`);
   const verTxt = await js(`document.querySelector('#verNum')?.textContent`);
-  ok('PingFangSC-Medium.woff2 存在且字体正常加载', woff2Exists && fontOk);
+  ok('正文使用系统字体栈', /^["']?(Microsoft YaHei UI|Segoe UI)["']?\s*,/.test(font) && !/PingFang/i.test(font), font);
   ok('版本号显示与 package.json 一致', verTxt === 'v' + pkgVer, String(verTxt));
 
   log('\n=== 2. 系统托盘与关闭到托盘行为 ===');
@@ -111,7 +110,7 @@ app.on('browser-window-created', (_e, w) => {
   log('  trayInfo:', JSON.stringify(trayInfo));
   ok('系统托盘已初始化且默认关闭行为为 exit', trayInfo && trayInfo.ready === true && trayInfo.closeAction === 'exit');
 
-  await js(`openDrawer(document.querySelector('#dSet')); document.querySelector('#segClose b[data-c="tray"]').click(); 0`);
+  await js(`openDrawer(document.querySelector('#dSet'), 'secPlay'); document.querySelector('#segClose b[data-c="tray"]').click(); 0`);
   await waitFor(async () => {
     const info = await js(`window.api.trayInfo()`);
     return info && info.closeAction === 'tray';
@@ -143,7 +142,7 @@ app.on('browser-window-created', (_e, w) => {
   const tbPause = win.__taskbarProgress;
   ok('暂停后任务栏进度条切换为 paused', tbPause && tbPause.mode === 'paused', JSON.stringify(tbPause));
 
-  await js(`openDrawer(document.querySelector('#dSet')); document.querySelector('#swTaskbarProg').click(); 0`);
+  await js(`openDrawer(document.querySelector('#dSet'), 'secPlay'); document.querySelector('#swTaskbarProg').click(); 0`);
   await sleep(250);
   const tbOff = win.__taskbarProgress;
   ok('关闭任务栏播放进度开关后立即清除进度条 (mode=none)', tbOff && tbOff.mode === 'none', JSON.stringify(tbOff));
@@ -174,7 +173,7 @@ app.on('browser-window-created', (_e, w) => {
   const mainClean = await js(`({ hasBtnDlyr: !!document.querySelector('#btnDlyr'), hasBtnSleep: !!document.querySelector('#btnSleep'), rightBtns: document.querySelectorAll('.side.r .cb').length })`);
   ok('主界面已移除桌面歌词与睡眠定时按键（底栏右侧保持 3 个按键）', !mainClean.hasBtnDlyr && !mainClean.hasBtnSleep && mainClean.rightBtns === 3, JSON.stringify(mainClean));
 
-  await js(`openDrawer(document.querySelector('#dSet')); document.querySelector('#swDlyr').click(); 0`);
+  await js(`openDrawer(document.querySelector('#dSet'), 'secPlay'); document.querySelector('#swDlyr').click(); 0`);
   await waitFor(() => BrowserWindow.getAllWindows().length === 2, 5000);
   const dwin = BrowserWindow.getAllWindows().find(w => w !== win);
   await waitFor(() => !!dwin && !dwin.webContents.isLoading(), 5000);
@@ -216,7 +215,7 @@ app.on('browser-window-created', (_e, w) => {
   ok('「播完当前曲停止」触发 ended 后停在当前曲不自动切下一首', afterTrackEnd.i === 0 && afterTrackEnd.playing === false && afterTrackEnd.sleepMode === 'off');
 
   log('\n=== 7. 省电 / 低动效模式与零报错 ===');
-  await js(`openDrawer(document.querySelector('#dSet')); document.querySelector('#swLowMotion').click(); 0`);
+  await js(`openDrawer(document.querySelector('#dSet'), 'secTheme'); document.querySelector('#swLowMotion').click(); 0`);
   await sleep(250);
   const lowSt = await js(`({
     cls: document.body.classList.contains('low-motion'),
