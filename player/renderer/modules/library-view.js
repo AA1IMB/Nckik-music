@@ -1,0 +1,732 @@
+'use strict';
+
+/* ---------------- 音质档位 ----------------
+ * 与主进程 netease.js 的 QUALITY 一一对应；这里只是显示用的文案。
+ * 「无损」在没有会员权限的账号上会被接口静默降级成 320k，所以档位只是「请求」，
+ * 界面必须同时显示实际拿到的码率，否则用户会以为切成功了。 */
+const QUALITY_LIST = [
+  { k: 'standard', name: '标准', hint: '128 kbps · MP3' },
+  { k: 'higher', name: '较高', hint: '192 kbps · MP3' },
+  { k: 'exhigh', name: '极高', hint: '320 kbps · MP3' },
+  { k: 'lossless', name: '无损', hint: 'FLAC · 需账号有权限' }
+];
+const QUALITY_NAME = QUALITY_LIST.reduce((m, q) => (m[q.k] = q.name, m), {});
+const curQuality = () => (QUALITY_NAME[S.settings && S.settings.quality] ? S.settings.quality : 'exhigh');
+
+/* 统一多音源音质注册表（与主进程 QUALITY_PROVIDERS 对齐，后续新音源只需注册一次） */
+const QUALITY_SOURCES = [
+  { id: 'netease', label: '网易云', match: k => isNet(k) },
+  { id: 'qqapp',   label: 'QQ 音乐', match: k => !!k && /^qq:/.test(String(k.path || '')) },
+  { id: 'kugou',   label: '酷狗',    match: k => !!k && /^kg:/.test(String(k.path || '')) }
+];
+function registerQualitySource(def) {
+  if (!def || !def.id || typeof def.match !== 'function') return;
+  const idx = QUALITY_SOURCES.findIndex(s => s.id === def.id);
+  if (idx >= 0) QUALITY_SOURCES[idx] = def;
+  else QUALITY_SOURCES.push(def);
+}
+window.registerQualitySource = registerQualitySource;
+const qualitySourceOf = k => (k ? QUALITY_SOURCES.find(s => s.match(k)) || null : null);
+const trackSourceLabel = k => {
+  const qs = qualitySourceOf(k);
+  if (qs) return qs.label;
+  if (isBil(k)) return '哔哩哔哩';
+  return '本地文件';
+};
+
+function renderFmtPopover() {
+  renderQualityList();
+  const original = curTrack();
+  renderFmtFallback(original);
+  const k = playbackTrackOf(original);
+  const note = $('#fmtNote');
+  if (!k) {
+    $('#fmtList').innerHTML = '';
+    if (note) note.textContent = '选一个档位，之后播放的在线曲目（网易云 / QQ 音乐等）按它解析；本地文件不受影响。';
+    return;
+  }
+
+  const qs = qualitySourceOf(k);
+  const rows = [['来源', trackSourceLabel(k)]];
+  if (qs) {
+    rows.push(['请求音质', QUALITY_NAME[curQuality()]]);
+    rows.push(['实际码率', k.bitrate ? `${Math.round(k.bitrate / 1000)} kbps` : '—']);
+    rows.push(['编码', k.codec || '—']);
+    rows.push(['是否无损', k.lossless ? '是' : '否']);
+  } else {
+    // 只有本地文件展示原始采样率/位深元数据
+    rows.push(['编码', k.codec || '—']);
+    rows.push(['采样率', k.sampleRate ? `${k.sampleRate} Hz` : '—']);
+    rows.push(['位深', k.bitDepth ? `${k.bitDepth} bit` : '—']);
+    rows.push(['码率', k.bitrate ? `${Math.round(k.bitrate / 1000)} kbps` : '—']);
+    rows.push(['是否无损', k.lossless ? '是' : '否']);
+  }
+  const duration = k === original ? k.duration : pbDuration() || k.duration;
+  rows.push(['时长', duration ? fmt(duration) : '未知']);
+  rows.push(['歌词', S.lyricSrc || '无']);
+  const rg = playbackRg(k, S.excl.active);
+  const rgText = rg.bypassed ? 'Bit-Perfect 已跳过'
+    : rg.active ? `${rg.db > 0 ? '+' : ''}${rg.db.toFixed(1)} dB（${rg.mode === 'album' ? '专辑' : '单曲'}）`
+      : (S.settings.replayGain === 'off' ? '关闭' : '无响度增益标签');
+  rows.push(['ReplayGain', rgText]);
+  if (S.excl && S.excl.active && S.excl.info) {
+    const xi = S.excl.info;
+    rows.push(['输出链路', `WASAPI 独占（${xi.driverMode === 'timer' ? '定时' : '事件驱动'}）`]);
+    const hwText = `${xi.hwRate} Hz · ${xi.hwBits} bit`
+      + (xi.hwContainerBits && xi.hwContainerBits !== xi.hwBits ? `（${xi.hwContainerBits}bit 容器）` : '');
+    rows.push(['硬件输出', hwText]);
+    const bpText = xi.bitPerfect
+      ? (xi.hwVolumeAvailable ? '是（100% 旁路 · 支持系统/DAC 硬件调音）' : '是（100% 旁路）')
+      : (xi.volumeMode === 'software' || S.settings.muted || S.settings.volume < 0.999
+          ? '否（软件增益生效）'
+          : (xi.srcLossy ? '否（有损音源）' : '否（设备格式适配）'));
+    rows.push(['位完美直通', bpText]);
+    if (S.settings && S.settings.gapless) {
+      rows.push(['无缝衔接', S.excl.queuedCompatible ? '已就绪（下一首已预载）' : '已开启（等待同采样率预载）']);
+    }
+  } else if (S.settings && S.settings.usbExclusive && isExclEligible(k)) {
+    rows.push(['输出链路', '系统混音（已自动回退）']);
+  }
+  if (k.error) rows.push(['元数据', '解析失败']);
+  if (k.unavailable) rows.push(['状态', k.unavailable]);
+
+  $('#fmtList').innerHTML = rows
+    .map(([a, b]) => `<div class="pop-row"><span>${esc(a)}</span><span>${esc(b)}</span></div>`)
+    .join('');
+
+  if (note) {
+    note.textContent = !qs
+      ? (isBil(k)
+          ? '哔哩哔哩曲目按视频原音轨播放，音质档位仅作用于支持分档的在线音源。'
+          : '本地文件按文件本身播放，音质档位作用于网易云 / QQ 音乐等在线曲目。')
+      : k.downgraded
+        ? `账号没有「${QUALITY_NAME[curQuality()]}」权限，已按实际可用的 ${k.lossless && k.codec === 'FLAC' ? 'FLAC 无损' : `${Math.round((k.bitrate || 0) / 1000)} kbps`} 播放。`
+        : '显示的是接口实际返回的码率与格式，不是宣传参数。';
+  }
+}
+
+function renderQualityList() {
+  const on = curQuality();
+  const box = $('#qualList');
+  if (!box) return;
+  box.innerHTML = QUALITY_LIST.map(q => `<button class="qopt${q.k === on ? ' on' : ''}" data-q="${q.k}">`
+    + `<span class="qn">${q.name}</span><span class="qs">${q.hint}</span><span class="qk">✓</span></button>`).join('');
+}
+
+const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const subOf = t => {
+  const bits = [t.artist, t.album].filter(Boolean).join(' · ') || '未知艺人';
+  return t.unavailable ? bits + ' · ' + t.unavailable : bits;
+};
+
+const favoriteId = id => S.bil.firstPages.get(id)
+  || (typeof id === 'string' && /^bil:[^:]+$/.test(id) && S.bil.firstPages.get(id + ':0')) || id;
+const favoriteTitle = on => on ? '取消收藏' : '加入红心收藏';
+function favoriteButton(rawId) {
+  if (!rawId) return '';
+  const id = favoriteId(rawId);
+  const on = S.favSet.has(id);
+  return `<button type="button" class="row-fav" data-fav="${esc(id)}" aria-label="红心收藏" aria-pressed="${on}" title="${favoriteTitle(on)}"></button>`;
+}
+
+function clickFavorite(e, track) {
+  if (!e.target.closest('[data-fav]')) return false;
+  e.stopPropagation();
+  toggleFavorite(track);
+  return true;
+}
+
+function addPlaylistButton(id) {
+  return '<button type="button" class="row-addpl" data-addpl="' + esc(id)
+    + '" title="加入歌单" aria-label="加入歌单" aria-haspopup="dialog" aria-expanded="false" aria-controls="popPlPicker"></button>';
+}
+
+function itemActions(id, removable = false) {
+  if (!id) return '';
+  return `<div class="row-actions">
+    <button type="button" class="row-next" data-next="${esc(id)}" aria-label="下一首播放" title="下一首播放"></button>
+    ${favoriteButton(id)}${addPlaylistButton(id)}
+    ${removable ? '<button type="button" class="row-pl-remove" data-pl-remove="' + esc(id)
+      + '" title="从歌单移出" aria-label="从歌单移出"></button>' : ''}</div>`;
+}
+
+function clickItemAction(e, track) {
+  const picker = e.target.closest('[data-addpl]');
+  if (picker) {
+    e.stopPropagation();
+    openPlaylistPicker(picker, track);
+    return true;
+  }
+  if (e.target.closest('[data-next]')) {
+    e.stopPropagation();
+    plPlayNext(track);
+    return true;
+  }
+  return clickFavorite(e, track);
+}
+
+/* 本地 / 网易云 / 哔哩哔哩共用一套行模板：只差右上角的来源角标与封面来源 */
+function itemHTML(t, i) {
+  const tag = isNet(t)
+    ? `<span class="tag">${t.vip ? 'VIP' : '云'}</span>`
+    : isBil(t)
+      /* 置顶 UP 的内容多一个 VV 标，看列表时能一眼认出是「优先展示」那一组 */
+      ? `<span class="tag${t.pinned ? ' vv' : ''}">${t.pinned ? 'VV' : (t.vip ? 'UP' : 'B')}</span>`
+      : '';
+  const idx = i == null ? '' : ` data-i="${i}"`;
+  /* 封面：本地走 trackCover（主进程读内嵌图/同目录图，缩到 96px 再回传），
+   * 网易云走 neCover，哔哩哔哩走 bilCover（都按 URL 取小图）。没封面地址就不挂
+   * data-art，直接留「首字磁贴」占位，不会去请求一个注定失败的地址。 */
+  const art = isNet(t)
+    ? (t.coverUrl ? ` data-art="ne" data-key="${esc(t.coverUrl)}"` : '')
+    : isBil(t)
+      ? (t.coverUrl ? ` data-art="bil" data-key="${esc(t.coverUrl)}"` : '')
+      : (t.path ? ` data-art="file" data-key="${esc(t.path)}"` : '');
+  const neKey = isNet(t) ? t.netId : '';
+  const bilKey = isBil(t) ? bilBvidOf(t) : '';
+  const cid = bilKey ? ` data-bil-cid="${bilCidOf(t)}"` : '';
+  return `<div class="item"${idx} data-ne="${neKey}" data-bil="${esc(bilKey)}"${cid}>
+      <div class="th"${art}><span>${esc((t.title || '?').slice(0, 1))}</span></div>
+      <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${tag}</div>
+      <div class="d">${esc(subOf(t))}</div></div>
+      <div class="r"${i == null ? '' : ` data-dur="${i}"`}>${esc(durationText(t))}</div>
+      ${itemActions(t.path)}
+    </div>`;
+}
+
+const emptyRow = html => `<div class="empty-row">${html}</div>`;
+
+/* ------------------------------------------------------------------ 列表缩略封面
+ * 曲库可能上千首，不能在渲染时逐行发 IPC（那是上千次文件解析）。
+ * 做法：先全部画成「首字磁贴」占位，再由 IntersectionObserver 只给进入视口
+ * 的行取图，并发上限 4；结果按 key 缓存，滚动来回不重复请求。
+ */
+const thumbUrl = new Map();          // key -> data URL（只缓存成功的：失败不能写死）
+const thumbMiss = new Map();         // key -> 失败时刻：只短暂记住失败，避免滚动时每帧重请求
+const thumbRetry = new Set();        // 正在等自动重试的 key（每个 key 只挂一个定时器）
+const THUMB_MISS_TTL = 5000;
+const THUMB_RETRY_DELAY = 8000;      // 失败后自动补一次，用户不用手动刷新
+const THUMB_CACHE_MAX = 320;
+const thumbQ = [];
+let thumbRun = 0;
+let thumbIO = null;
+
+function applyThumb(el, url) {
+  if (!el.isConnected || !url) return;
+  let img = el.querySelector('img');
+  if (!img) {
+    img = document.createElement('img');
+    img.alt = '';
+    img.decoding = 'async';
+    el.appendChild(img);
+  }
+  img.onload = () => el.classList.add('art');
+  img.src = url;
+  if (img.complete) el.classList.add('art');     // 缓存命中的 data URL 不会触发 load
+}
+
+function thumbEnqueue(el) {
+  const key = el.dataset.key;
+  const kind = el.dataset.art;
+  if (!key || !kind) return;
+  const hit = thumbUrl.get(key);
+  if (hit !== undefined) { applyThumb(el, hit); return; }
+  // 刚刚失败过就先不重复打（失败原因通常是文件被占用 / 网络抖动，TTL 后自然重试）
+  const miss = thumbMiss.get(key);
+  if (miss && Date.now() - miss < THUMB_MISS_TTL) return;
+  thumbQ.push([el, kind, key]);
+}
+
+async function fetchThumb(kind, key) {
+  let r = null;
+  try {
+    r = kind === 'ne' ? await window.api.neCover(key, 96)
+      : kind === 'bil' ? await window.api.bilCover(key, 160)
+        : await window.api.trackCover(key);
+  } catch { r = null; }
+  const url = r && r.ok && r.dataUrl ? r.dataUrl : '';
+  if (url) {
+    thumbUrl.set(key, url);
+    thumbMiss.delete(key);
+  } else {
+    thumbMiss.set(key, Date.now());     // 只记失败时间，不把「没封面」写死到会话结束
+  }
+  while (thumbUrl.size > THUMB_CACHE_MAX) thumbUrl.delete(thumbUrl.keys().next().value);
+  return url;
+}
+
+function pumpThumbs() {
+  while (thumbRun < 4 && thumbQ.length) {
+    const [el, kind, key] = thumbQ.shift();
+    if (!el.isConnected) continue;        // 行已经被重绘替换掉，不必请求
+    thumbRun++;
+    fetchThumb(kind, key)
+      .then(url => {
+        if (url) applyThumb(el, url);
+        // 失败不留白也不摆烂：只要这行还在文档里，稍后自动补一次
+        else if (el.isConnected && !thumbRetry.has(key)) {
+          thumbRetry.add(key);
+          setTimeout(() => {
+            thumbRetry.delete(key);
+            thumbMiss.delete(key);
+            if (el.isConnected) { thumbQ.push([el, kind, key]); pumpThumbs(); }
+          }, THUMB_RETRY_DELAY);
+        }
+      })
+      .catch(() => {})
+      .then(() => { thumbRun--; pumpThumbs(); });
+  }
+}
+
+function fillThumbs(root) {
+  if (thumbIO) thumbIO.disconnect();       // 上一批的行已经不在文档里了
+  thumbMiss.clear();                       // 列表重画 = 用户想再看一次，之前失败的也重新试
+  const rows = $$('.item .th[data-art]', root);
+  if (!rows.length) return;
+  thumbIO = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      thumbIO.unobserve(e.target);
+      thumbEnqueue(e.target);
+    }
+    pumpThumbs();
+  }, { rootMargin: '160px 0px' });         // 提前一屏取，滚动时不会看到一片空磁贴
+  for (const el of rows) thumbIO.observe(el);
+}
+
+/* 列表用事件委托 + 预计算下标：原来 items.map 里 indexOf 是 O(n²)，
+ * 2000 首时单次渲染 120ms 以上，切歌/搜索都会卡一下。 */
+/* QQ 音乐 / 酷狗 的曲库分段：两级视图（歌单 → 曲目），
+ * 数据来自主进程 acc:playlists / acc:tracks（凭证在账号层，渲染层看不到 cookie）。 */
+async function upEnsure(provider, force) {
+  const st = S.up[provider] || (S.up[provider] = { status: 'idle', err: '', items: [], view: 'list', tracks: [], name: '', id: 0 });
+  /* 卡在 loading 超过 20 秒就允许重来：上游偶尔会长时间不回应，
+   * 不放行的话「选择歌单」会永远停在「正在读取…」。 */
+  if (st.status === 'loading' && Date.now() - (st.at || 0) < 20000) return;
+  if (!force && (st.status === 'ready' || st.status === 'error')) return;
+  st.status = 'loading'; st.err = ''; st.at = Date.now();
+  if (S.srcMode === provider) renderUp(provider);
+  let r;
+  try {
+    /* 上游偶尔长时间不回应：给一次硬上限，宁可显示失败也别一直转圈。 */
+    r = await Promise.race([
+      window.api.accPlaylists(provider),
+      new Promise(res => setTimeout(() => res({ ok: false, error: { message: '上游 30 秒没有回应，稍后重试' } }), 30000))
+    ]);
+  } catch (e) { r = { ok: false, error: { message: String((e && e.message) || e) } }; }
+  if (!r || !r.ok) {
+    st.status = 'error';
+    st.err = (r && r.error && r.error.message) || '歌单读取失败';
+  } else {
+    st.status = 'ready';
+    st.items = r.items || [];
+    /* QQ 音乐额外要「每日推荐 + 推荐歌单」（和网易云那两栏对齐） */
+    if (provider === 'qqapp' && (!st.rec || force)) {
+      try {
+        const rr = await window.api.accRecommend(provider);
+        if (rr && rr.ok) st.rec = { daily: rr.daily || [], playlists: rr.playlists || [] };
+      } catch { /* 推荐失败不影响「我创建的歌单」 */ }
+    }
+  }
+  if (S.srcMode === provider) renderUp(provider);
+  if (PL.view === 'pick') renderPl();
+}
+
+async function upOpen(provider, id, name) {
+  const st = S.up[provider] || (S.up[provider] = {});
+  st.view = 'tracks'; st.id = id; st.name = name || ''; st.tracks = []; st.trackErr = '';
+  renderUp(provider);
+  toast('正在读取「' + (name || '歌单') + '」…', 0);
+  let r;
+  try { r = await window.api.accTracks(provider, id); }
+  catch (e) { r = { ok: false, error: { message: String((e && e.message) || e) } }; }
+  if (!r || !r.ok) {
+    st.trackErr = (r && r.error && r.error.message) || '曲目读取失败';
+    st.tracks = [];
+  } else {
+    /* 上游曲目只有裸 id（酷狗 hash / QQ songmid），列表里必须存成带前缀的 path，
+     * 播放层才知道该走 kg: 还是 qq: —— 和「选择歌单」那条路保持一致。 */
+    st.tracks = (r.items || []).map(t => ({
+      ...t,
+      path: provider === 'kugou' ? 'kg:' + t.id : (String(t.id).startsWith('qq:') ? t.id : 'qq:' + t.id)
+    }));
+  }
+  if (S.srcMode === provider) renderUp(provider);
+  if (r && r.ok) toast('「' + (name || '歌单') + '」共 ' + st.tracks.length + ' 首');
+  else toast(st.trackErr || '曲目读取失败');
+}
+
+function upPlay(provider, idx) {
+  const st = S.up[provider];
+  if (!st || !st.tracks.length) return;
+  const list = st.tracks.map(t => plToItem({ ...t, album: t.album || st.name }));
+  S.settings.playlist = list;
+  plSave();
+  rebuildQueue('id');
+  const want = st.tracks[idx] && st.tracks[idx].path;
+  const qi = queueIndexOf(want);
+  playAt(qi >= 0 ? qi : 0);
+  plSyncBadge();
+}
+
+/* 上游搜索：输入即搜（380ms 防抖），结果和歌单曲目共用一套行样式 */
+async function upSearch(provider, keyword) {
+  const st = S.up[provider] || (S.up[provider] = { status: 'idle', items: [], tracks: [] });
+  const kw = String(keyword || '').trim();
+  if (!st.search) st.search = { q: '', status: 'idle', err: '', items: [], at: 0 };
+  st.search.q = kw;
+  if (!kw) {
+    st.search.status = 'idle'; st.search.items = []; st.search.err = '';
+    if (S.srcMode === provider) renderUp(provider);
+    return;
+  }
+  st.search.status = 'loading'; st.search.err = ''; st.search.at = Date.now();
+  if (S.srcMode === provider) renderUp(provider);
+  let r;
+  try { r = await window.api.accSearch(provider, kw); }
+  catch (e) { r = { ok: false, error: { message: String((e && e.message) || e) } }; }
+  if (st.search.q !== kw) return;              /* 期间又改了关键字：丢弃这次结果 */
+  if (!r || !r.ok) {
+    st.search.status = 'error';
+    st.search.err = (r && r.error && r.error.message) || '搜索失败';
+    st.search.items = [];
+  } else {
+    st.search.status = 'ready';
+    st.search.items = (r.items || []).map(t => ({ ...t, path: String(t.id) }));
+  }
+  if (S.srcMode === provider) renderUp(provider);
+}
+
+function upPlaySearch(provider, idx) {
+  const st = S.up[provider];
+  const it = st && st.search && st.search.items[idx];
+  if (!it) return;
+  const list = st.search.items.map(t => plToItem({ ...t, album: '搜索：' + st.search.q }));
+  S.settings.playlist = list;
+  plSave();
+  rebuildQueue('id');
+  const qi = queueIndexOf(it.path);
+  playAt(qi >= 0 ? qi : 0);
+  plSyncBadge();
+}
+
+/* QQ 音乐的「每日推荐」：数据在 upEnsure 里一起拉好，这里只把视图切到曲目页 */
+function upOpenDaily(provider) {
+  const st = S.up[provider];
+  if (!st || !st.rec || !st.rec.daily || !st.rec.daily.length) { toast('每日推荐还没有加载好'); return; }
+  st.view = 'tracks';
+  st.tracks = st.rec.daily.slice();
+  st.name = '每日推荐';
+  st.id = 0;
+  st.trackErr = '';
+  renderUp(provider);
+}
+
+/* 曲库二级界面统一的「返回上一级」按键。
+ * 尺寸/颜色/间距只由 .backbtn 决定（= 原网易云 .ne-back 规格），各页面只传文案与动作名，
+ * 不允许逐页写 padding / font-size —— 想改外观就改这一条 CSS。 */
+function backBtn(label, act) {
+  return '<button class="backbtn" data-act="' + act + '">'
+    + '<svg viewBox="0 0 16 16"><path d="M9.6 3.4L5 8l4.6 4.6"/></svg>'
+    + esc(label) + '</button>';
+}
+
+function renderUp(provider) {
+  const st = S.up[provider] || {};
+  const list = $('#libList');
+  const label = provider === 'kugou' ? '酷狗音乐' : 'QQ 音乐';
+
+  /* 搜索态：输入框有内容时只显示搜索结果，清空就回到歌单列表 */
+  const sr = st.search;
+  if (sr && sr.q) {
+    if (sr.status === 'loading') {
+      list.innerHTML = emptyRow('正在搜索「' + sr.q + '」…');
+      $('#libCount').textContent = '';
+      list.onclick = null;
+      return;
+    }
+    if (sr.status === 'error') {
+      $('#libCount').textContent = '搜索失败';
+      list.innerHTML = emptyRow(sr.err || '搜索失败');
+      list.onclick = null;
+      return;
+    }
+    const items = sr.items || [];
+    $('#libCount').textContent = items.length ? '搜索「' + sr.q + '」· ' + items.length + ' 首' : '搜索「' + sr.q + '」· 没有结果';
+    list.innerHTML = items.length
+      ? items.map((t, i) => `<div class="item" data-ups="${i}">
+          <div class="th"><span>${esc((t.title || '?').slice(0, 1))}</span></div>
+          <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${t.vip ? '<span class="tag">VIP</span>' : ''}</div>
+          <div class="d">${esc(t.artist || '未知歌手')}</div></div>
+            <div class="r">${esc(fmt(Number(t.duration) || 0))}</div>${itemActions(t.path)}</div>`).join('')
+      : emptyRow('没有找到「' + sr.q + '」');
+    list.onclick = e => {
+      const row = e.target.closest('[data-ups]');
+      if (!row) return;
+      const i = Number(row.dataset.ups);
+      if (!clickItemAction(e, items[i])) upPlaySearch(provider, i);
+    };
+    return;
+  }
+  if (st.status === 'loading') {
+    list.innerHTML = emptyRow('正在读取' + label + '的歌单…（首次会慢几秒）');
+    $('#libCount').textContent = '';
+    list.onclick = null;
+    /* 兜底：万一上一次请求既没成功也没报错，22 秒后自动重来一次 */
+    setTimeout(() => {
+      if (st.status === 'loading' && Date.now() - (st.at || 0) > 20000) upEnsure(provider, true);
+    }, 22000);
+    return;
+  }
+  if (st.status === 'error' || st.status === 'idle') {
+    const msg = st.err || (label + '：还没有登录账号（设置 → 播放账号）');
+    list.innerHTML = emptyRow(msg);
+    $('#libCount').textContent = '';
+    list.onclick = null;
+    return;
+  }
+  if (st.view !== 'tracks') {
+    const items = st.items || [];
+    const rec = (provider === 'qqapp' && st.rec) ? st.rec : null;
+    const daily = (rec && rec.daily) || [];
+    const recPls = (rec && rec.playlists) || [];
+    const rowHTML = (p, attr) => `<div class="item" ${attr}>
+          <div class="th${p.cover ? ' art' : ''}" data-ch="${esc((p.name || '歌').slice(0, 1))}">${p.cover ? `<img src="${esc(String(p.cover).replace(/^http:/i, 'https:'))}" alt="">` : `<span>${esc((p.name || '歌').slice(0, 1))}</span>`}</div>
+          <div class="ii"><div class="n">${esc(p.name || '未命名歌单')}</div>
+          <div class="d">${esc(p.count ? (p.count + ' 首') : (p.sub || ''))}</div></div>
+          <div class="r">›</div></div>`;
+    let html = '';
+    if (daily.length) {
+      html += '<div class="sect">每日推荐</div>'
+        + rowHTML({ name: '每日推荐 · ' + daily.length + ' 首', count: 0, sub: '每天更新' }, 'data-daily="1"');
+    }
+    if (recPls.length) {
+      html += '<div class="sect">推荐歌单</div>'
+        + recPls.map(p => rowHTML(p, `data-recpl="${esc(String(p.id))}" data-name="${esc(p.name || '')}"`)).join('');
+    }
+    html += `<div class="sect">我创建的歌单</div>`;
+    html += items.length
+      ? items.map(p => rowHTML(p, `data-pl="${esc(String(p.id))}" data-name="${esc(p.name || '')}"`)).join('')
+      : emptyRow(label + '账号下还没有自建歌单');
+    $('#libCount').textContent = items.length ? items.length + ' 个自建歌单' : '';
+    list.innerHTML = html;
+    /* 上游给的封面 URL 偶尔 404（尤其自建歌单第一首的专辑图）；
+     * 先试 500x500，再退回首字磁贴，别留一个碎图标。 */
+    list.querySelectorAll('.th.art img').forEach(im => {
+      im.onerror = () => {
+        const th = im.parentNode;
+        const src = im.getAttribute('src') || '';
+        if (src.includes('T002R300x300M000')) { im.src = src.replace('T002R300x300M000', 'T002R500x500M000'); return; }
+        th.classList.remove('art');
+        th.innerHTML = `<span>${esc(th.dataset.ch || '歌')}</span>`;
+      };
+    });
+    list.onclick = e => {
+      if (e.target.closest('[data-daily]')) { upOpenDaily(provider); return; }
+      const row = e.target.closest('[data-pl],[data-recpl]');
+      if (row) upOpen(provider, row.dataset.pl || row.dataset.recpl, row.dataset.name);
+    };
+    return;
+  }
+  const q = ($('#q').value || '').trim().toLowerCase();
+  const rows = [];
+  st.tracks.forEach((t, i) => {
+    if (q) {
+      const hay = [t.title, t.artist].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return;
+    }
+    /* 与网易云那段保持一致：首字磁贴 + 标题/副标题 + 右侧时长 */
+    const sub = [t.artist, t.album].filter(Boolean).join(' · ');
+    /* QQ 的曲目行也带封面：专辑 mid 由歌单/日推接口一起返回，直接拼官方图床，
+     * 不再只显示首字磁贴（网易云那一栏本来就有封面，两栏观感要一致）。 */
+    const cover = t.albumMid ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + t.albumMid + '.jpg' : '';
+    rows.push(`<div class="item" data-up="${i}">
+      <div class="th${cover ? ' art' : ''}" data-ch="${esc((t.title || '?').slice(0, 1))}">${cover ? `<img src="${esc(cover)}" alt="">` : `<span>${esc((t.title || '?').slice(0, 1))}</span>`}</div>
+      <div class="ii"><div class="n">${esc(t.title || '未知曲目')}</div>
+      <div class="d">${esc(sub || '未知歌手')}</div></div>
+      <div class="r">${esc(fmt(Number(t.duration) || 0))}</div>
+      ${itemActions(t.path)}
+    </div>`);
+  });
+  $('#libCount').textContent = st.trackErr ? st.trackErr : (rows.length ? rows.length + ' 首 · ' + (st.name || '') : '0 首');
+  list.innerHTML = backBtn('返回歌单', 'upback')
+    + (st.trackErr ? emptyRow(st.trackErr) : (rows.join('') || emptyRow('这个歌单是空的')));
+  list.querySelectorAll('.th.art img').forEach(im => {
+    im.onerror = () => {
+      const th = im.parentNode;
+      const src = im.getAttribute('src') || '';
+      if (src.includes('T002R300x300M000')) { im.src = src.replace('T002R300x300M000', 'T002R500x500M000'); return; }
+      th.classList.remove('art');
+      th.innerHTML = `<span>${esc(th.dataset.ch || '?')}</span>`;
+    };
+  });
+  list.onclick = e => {
+    if (e.target.closest('[data-act="upback"]')) { st.view = 'list'; renderUp(provider); return; }
+    const badImg = e.target.closest('.th.art img');
+    if (badImg) { /* 图床偶发 404：退回首字磁贴，别留碎图标 */ }
+    const row = e.target.closest('[data-up]');
+    if (!row) return;
+    const i = Number(row.dataset.up);
+    if (!clickItemAction(e, st.tracks[i])) upPlay(provider, i);
+  };
+}
+
+/* 本地曲库超 500 首时启用虚拟滚动，避免数千条 DOM 拖慢打开/过滤；500 首以内全量渲染保持兼容性。 */
+const LIB_VIRT_THRESHOLD = 500;
+const LIB_ROW_H = 56;
+const LIB_VIRT_BUF = 10;
+const libVirt = { active: false, items: [], first: -1, last: -1, raf: 0 };
+
+function renderLibVirtRows(force = false) {
+  if (!libVirt.active || S.srcMode !== 'local') return;
+  const list = $('#libList');
+  if (!list) return;
+  const items = libVirt.items;
+  const scroller = $('#dLib .dr-body');
+  const listTop = list.offsetTop || 0;
+  const viewTop = Math.max(0, (scroller ? scroller.scrollTop : 0) - listTop);
+  const viewH = (scroller && scroller.clientHeight) || 600;
+  const first = Math.max(0, Math.floor(viewTop / LIB_ROW_H) - LIB_VIRT_BUF);
+  const last = Math.min(items.length, Math.ceil((viewTop + viewH) / LIB_ROW_H) + LIB_VIRT_BUF);
+  if (!force && first === libVirt.first && last === libVirt.last) return;
+  libVirt.first = first;
+  libVirt.last = last;
+
+  const parts = [`<div class="lib-pad" style="height:${first * LIB_ROW_H}px"></div>`];
+  for (let k = first; k < last; k++) {
+    const entry = items[k];
+    parts.push(itemHTML(entry.t, entry.i));
+  }
+  parts.push(`<div class="lib-pad" style="height:${Math.max(0, (items.length - last) * LIB_ROW_H)}px"></div>`);
+  list.innerHTML = parts.join('');
+  fillThumbs(list);
+  markedEl = null;
+  markCurrent();
+}
+
+function renderLibrary() {
+  if (S.srcMode !== 'local') { libVirt.active = false; libVirt.items = []; libVirt.first = -1; libVirt.last = -1; }
+  if (isUserListMode(S.srcMode)) { renderUserList(); return; }
+  if (S.srcMode === 'net') { renderNet(); return; }
+  if (S.srcMode === 'bil') { renderBil(); return; }
+  if (S.srcMode === 'qqapp' || S.srcMode === 'kugou') { renderUp(S.srcMode); return; }
+  const q = ($('#q').value || '').trim().toLowerCase();
+  const filtered = [];
+  for (let i = 0; i < S.tracks.length; i++) {
+    const t = S.tracks[i];
+    if (q && !trackSearchKey(t).includes(q)) continue;
+    filtered.push({ t, i });
+  }
+  const list = $('#libList');
+  $('#libCount').textContent = q ? `${filtered.length} / ${S.tracks.length} 首` : `${S.tracks.length} 首`;
+  list.onclick = e => {
+    const el = e.target.closest('.item');
+    if (!el) return;
+    const i = Number(el.dataset.i);
+    if (!clickItemAction(e, S.tracks[i])) playIndex(i);
+  };
+
+  if (!filtered.length) {
+    libVirt.active = false;
+    libVirt.items = [];
+    list.innerHTML = emptyRow(q ? '没有匹配的曲目' : '曲库还是空的 · 拖入文件或点上方「导入」');
+    markedEl = null;
+    return;
+  }
+
+  if (filtered.length > LIB_VIRT_THRESHOLD) {
+    libVirt.active = true;
+    libVirt.items = filtered;
+    libVirt.first = -1;
+    libVirt.last = -1;
+    renderLibVirtRows(true);
+    return;
+  }
+
+  libVirt.active = false;
+  libVirt.items = [];
+  list.innerHTML = filtered.map(({ t, i }) => itemHTML(t, i)).join('');
+  fillThumbs(list);
+  markedEl = null;
+  markCurrent();
+}
+
+let markedEl = null;
+function markCurrent() {
+  if (markedEl) markedEl.classList.remove('on');
+  markedEl = null;
+  const t = S.i >= 0 ? curTrack() : null;
+  /* 曲库行按曲库下标定位（S.i 现在是队列下标，所以要先翻回曲库下标）；
+   * 网易云的搜索/歌单列表没有下标，只能按曲目 id 找。 */
+  if (t && isUserListMode(S.srcMode)) {
+    markedEl = $(`#libList .item[data-user-id="${CSS.escape(favoriteId(t.path))}"]`);
+  } else if (t) {
+    const libIdx = libTrackPosition(t);
+    const bvid = esc(bilBvidOf(t));
+    markedEl = (isNet(t) ? $(`#libList .item[data-ne="${t.netId}"]`) : null)
+      || (bvid ? $(`#libList .item[data-bil="${bvid}"][data-bil-cid="${bilCidOf(t)}"]`) : null)
+      || (bvid && S.bil.view !== 'pages' ? $(`#libList .item[data-bil="${bvid}"]`) : null)
+      || (libIdx >= 0 ? $(`#libList .item[data-i="${libIdx}"]`) : null);
+  }
+  if (markedEl) markedEl.classList.add('on');
+  if ($('#popPl').classList.contains('show') && PL.view === 'list') renderPlRows();
+  plSyncBadge();
+}
+function updateRowDuration(t) {
+  const i = libTrackPosition(t);
+  const el = $(`#libList .r[data-dur="${i}"]`);
+  if (el) el.textContent = durationText(t);
+}
+
+/*
+ * 抽屉里是「本地 / 网易云」两条音轨，共用一套列表与播放器：
+ *   - 本地：搜索过滤已有曲库；
+ *   - 网易云：搜索走在线接口，点一条 = 加入曲库并立即播放。
+ * 搜索结果不落盘，只有点过的曲目才进 S.tracks（和本地文件一起持久化）。
+ */
+function setSource(mode, playlistId = '') {
+  closePlaylistPicker();
+  if (S.srcMode === 'bil' || mode === 'bil') {
+    S.bil.seq++;
+    S.bil.busy = false;
+    S.bil.pages = null;
+  }
+  S.activePlaylistId = mode === 'custom' && S.playlists.some(row => row.id === playlistId) ? playlistId : '';
+  S.srcMode = S.activePlaylistId ? 'custom'
+    : ['net', 'bil', 'qqapp', 'kugou', 'fav', 'recent'].includes(mode) ? mode : 'local';
+  const net = S.srcMode === 'net';
+  const bilMode = S.srcMode === 'bil';
+  const upMode = S.srcMode === 'qqapp' || S.srcMode === 'kugou';
+  $$('#segSrc b').forEach(b => b.classList.toggle('on', b.dataset.s === S.srcMode));
+  paintLibQuick();
+  paintCustomPlaylists();
+  $('#localActions').style.display = S.srcMode === 'local' ? 'flex' : 'none';
+  $('#netActions').style.display = net ? 'flex' : 'none';
+  $('#neNote').style.display = net ? 'block' : 'none';
+  const bilNote = $('#bilNote');
+  if (bilNote) bilNote.style.display = bilMode ? 'block' : 'none';
+  if (!net) $('#neHome').classList.remove('show');
+  if (!bilMode) $('#bilHome').classList.remove('show');
+  const q = $('#q');
+  q.value = '';
+  q.placeholder = net ? '搜索网易云：曲名 / 艺人 / 专辑'
+    : bilMode ? '搜索哔哩哔哩：标题 / UP 主 / BV 号或链接'
+      : upMode ? '在已读取的歌单里筛选曲目'
+        : '搜索曲名 / 艺人 / 专辑';
+  if (net) {
+    updateNeNote();
+    if (S.ne.view !== 'coll') S.ne.view = 'home';
+    neEnsureHome();          // 首次进来才真的打接口，之后复用缓存
+  }
+  if (upMode) upEnsure(S.srcMode, false);
+  if (bilMode) {
+    S.bil.items = [];
+    S.bil.err = '';
+    S.bil.view = 'idle';
+    bilFavsReset();
+    updateBilNote().then(() => bilEnsureFavs());
+  }
+  renderLibrary();
+  if (net || bilMode) setTimeout(() => q.focus(), 60);
+}

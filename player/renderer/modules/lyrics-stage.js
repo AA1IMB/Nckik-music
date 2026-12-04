@@ -1,0 +1,757 @@
+'use strict';
+
+/* ------------------------------------------------------------------ 封面缓存 */
+/* 内嵌封面动辄几 MB 的 base64，不能永久挂在曲目对象上；只留最近若干张。 */
+const coverCache = new Map();
+const COVER_MAX = 10;
+const getCover = p => coverCache.get(p) || null;
+const playbackCover = track => getCover(playbackTrackOf(track).path) || getCover(track.path);
+function setCover(p, dataUrl) {
+  if (!dataUrl) return;
+  coverCache.delete(p);
+  coverCache.set(p, dataUrl);
+  while (coverCache.size > COVER_MAX) coverCache.delete(coverCache.keys().next().value);
+}
+
+/* 封面取不到时 5 分钟内不再重试：切歌来回跳不至于每次都打一次网络。
+ * 超过时限再试，避免一次断网把封面永久钉死。 */
+const coverFail = new Map();
+const COVER_FAIL_TTL = 5 * 60 * 1000;
+
+/**
+ * 封面唯一入口。三条来源最终都变成 data URL：
+ *   本地内嵌图 / 同目录 cover.*（主进程读文件）→ trackDetail.cover
+ *   网易云 coverUrl（主进程下载）            → neCover
+ * 失败一律返回 null，由调用方降级到中性色与占位文案，不抛异常打断播放链。
+ */
+async function loadArt(k) {
+  if (!k) return null;
+  const hit = getCover(k.path);
+  if (hit) return hit;
+
+  /* 哔哩哔哩：封面就是搜索结果里的 pic，按 URL 向主进程要一次小图。
+   * 没有 pic 的稿件给 null，由调用方降级到中性色占位。 */
+  if (isBil(k)) {
+    if (!k.coverUrl) { k.coverError = ''; return null; }
+    const failAt = coverFail.get(k.path);
+    if (failAt && Date.now() - failAt < COVER_FAIL_TTL) return null;
+    let rb;
+    try { rb = await window.api.bilCover(k.coverUrl, 500); }
+    catch (e) { rb = { ok: false, error: { message: String((e && e.message) || e) } }; }
+    if (rb && rb.ok && rb.dataUrl) {
+      setCover(k.path, rb.dataUrl);
+      k.coverError = '';
+      return rb.dataUrl;
+    }
+    coverFail.set(k.path, Date.now());
+    k.coverError = (rb && rb.error && rb.error.message) || '封面加载失败';
+    return null;
+  }
+
+  if (!isNet(k)) return null;
+
+  if (!k.coverUrl) {
+    /* 早期版本从搜索结果入库的曲目没有专辑图字段，库里的 coverUrl 就是空的；
+     * 光靠本机数据永远补不上，先按 netId 向接口要一次再决定要不要放弃。 */
+    if (await healNetCover(k)) persistLibrary();
+  }
+  if (!k.coverUrl) { k.coverError = ''; return null; }   // 接口也没给：不是加载失败
+  const at = coverFail.get(k.path);
+  if (at && Date.now() - at < COVER_FAIL_TTL) return null;
+
+  let r;
+  try { r = await window.api.neCover(k.coverUrl); }
+  catch (e) { r = { ok: false, error: { message: String((e && e.message) || e) } }; }
+
+  if (r && r.ok && r.dataUrl) {
+    setCover(k.path, r.dataUrl);
+    k.coverError = '';
+    return r.dataUrl;
+  }
+  coverFail.set(k.path, Date.now());
+  k.coverError = (r && r.error && r.error.message) || '封面加载失败';
+  return null;
+}
+
+/* 网易云曲目缺封面地址时按 netId 向接口补一次。
+ * 背景：早期版本从搜索结果入库的歌没有专辑图字段，coverUrl 一直是空的，
+ * 界面上就是「网易云没有为该曲目提供封面」——其实接口是有的，只是没再问过。
+ * 只补内存字段，落盘由调用方决定。 */
+const coverHeal = new Set();         // 正在补的 netId，避免同一首并发打两次
+async function healNetCover(t) {
+  if (!t || !isNet(t) || t.coverUrl || !t.netId) return false;
+  if (coverHeal.has(t.netId)) return false;
+  coverHeal.add(t.netId);
+  try {
+    const r = await window.api.neSongs([t.netId]);
+    const hit = (r && r.ok && Array.isArray(r.tracks)) ? r.tracks[0] : null;
+    if (!hit || !hit.coverUrl) return false;
+    t.coverUrl = hit.coverUrl;
+    if (!t.album && hit.album) t.album = hit.album;
+    if (!t.albumId && hit.albumId) t.albumId = hit.albumId;
+    return true;
+  } catch { return false; }          // 离线：保持占位，下次启动再补
+  finally { coverHeal.delete(t.netId); }
+}
+
+/* 启动后扫一遍曲库里缺封面的网易云曲目（一次接口最多 200 个 id），
+ * 补到的写回 library.json 并重画列表，用户不用手动清缓存。 */
+async function healNetCovers() {
+  const miss = S.tracks.filter(t => isNet(t) && t.netId && !t.coverUrl);
+  if (!miss.length) return 0;
+  let changed = 0;
+  for (let i = 0; i < miss.length; i += 100) {
+    const chunk = miss.slice(i, i + 100);
+    let tracks = null;
+    try {
+      const r = await window.api.neSongs(chunk.map(t => t.netId));
+      tracks = (r && r.ok && Array.isArray(r.tracks)) ? r.tracks : null;
+    } catch { tracks = null; }
+    if (!tracks) continue;
+    const byId = new Map(tracks.map(x => [x.netId, x]));
+    for (const t of chunk) {
+      const hit = byId.get(t.netId);
+      if (!hit || !hit.coverUrl) continue;
+      t.coverUrl = hit.coverUrl;
+      if (!t.album && hit.album) t.album = hit.album;
+      if (!t.albumId && hit.albumId) t.albumId = hit.albumId;
+      changed++;
+    }
+  }
+  if (!changed) return 0;
+  persistLibrary();
+  if (S.srcMode !== 'net') renderLibrary();
+  // 正在放的这首刚好就是补到的：把封面和主色一起补上
+  const k = curTrack();
+  if (k && isNet(k) && k.coverUrl && !getCover(k.path)) {
+    const art = await loadArt(k);
+    if (art) {
+      const c = await accentFrom(art);
+      if (c) setAccent(c);
+      paintMeta();
+    }
+  }
+  return changed;
+}
+
+/* 歌词每首歌独立时间偏移（秒）：正数=歌词提前显示，负数=歌词延后 */
+function curLyricOffset() {
+  const k = curTrack();
+  const map = S.settings && S.settings.lyricOffsets;
+  if (!k || !k.path || !map || typeof map !== 'object') return 0;
+  const v = Number(map[favoriteId(k.path)]);
+  return Number.isFinite(v) ? clamp(Math.round(v * 10) / 10, -15, 15) : 0;
+}
+
+function paintLyricTools() {
+  const box = $('#lyrTools');
+  if (!box) return;
+  const has = S.lyrics.length > 0;
+  const local = isLocalFile(curTrack());
+  const off = curLyricOffset();
+  box.classList.toggle('show', has || local);
+  box.classList.toggle('shifted', has && Math.abs(off) >= 0.05);
+  box.classList.toggle('match-only', local && !has);
+  $('#btnLyrMatch').hidden = !local;
+  $('#btnLyrEmptyMatch').hidden = !local;
+  const btn = $('#btnLyrReset');
+  if (btn) btn.textContent = (off > 0 ? '+' : '') + off.toFixed(1) + 's';
+}
+
+function setLyricOffset(nextVal) {
+  const k = curTrack();
+  if (!k || !k.path) return;
+  if (!S.settings.lyricOffsets || typeof S.settings.lyricOffsets !== 'object') {
+    S.settings.lyricOffsets = {};
+  }
+  const v = clamp(Math.round(Number(nextVal || 0) * 10) / 10, -15, 15);
+  const id = favoriteId(k.path);
+  if (Math.abs(v) < 0.05) {
+    delete S.settings.lyricOffsets[id];
+  } else {
+    delete S.settings.lyricOffsets[id];
+    S.settings.lyricOffsets[id] = v;
+    const keys = Object.keys(S.settings.lyricOffsets);
+    while (keys.length > 200) delete S.settings.lyricOffsets[keys.shift()];
+  }
+  paintLyricTools();
+  saveSettings();
+  renderFrameOnce();
+}
+
+function renderLyrics() {
+  const box = $('#lnInner');
+  box.innerHTML = '';
+  S.lnNodes = [];
+  S.lnChars = [];
+  S.lnGaps = [];
+  S.curChLine = -1;
+  S.curCh = -2;
+  S.curFrac = -1;
+  S.gapNode = null;
+  S.gapP = -1;
+  S.gapOp = -1;
+  S.lastLy = -1;
+  $('#lyrEmpty').classList.toggle('show', S.lyrics.length === 0);
+  paintLyricTools();
+  if (!S.lyrics.length) {
+    box.style.transform = 'translateY(0)';
+    box.style.paddingTop = '0px';       // 不清掉会残留上一首的居中补白
+    box.style.paddingBottom = '0px';
+    delete box.dataset.pad;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  S.lyrics.forEach((l, i) => {
+    const d = document.createElement('div');
+    d.className = 'ln';
+    d.dataset.i = i;
+    /* 原文与「…」都放进 .ln-tx：它是 inline-block，宽度贴合文字本身，
+     * 「…」才能靠 left:100% 挂在句子末尾。译文 .tr 是它的兄弟块 ——
+     * 长译文只会自己换行，不会把行宽撑宽、把「…」推到右边去。 */
+    const tx = document.createElement('span');
+    tx.className = 'ln-tx';
+    /* 每个字一个 span：填充按字推进（--p 逐字写），不是整行扫一条渐变。
+     * 单个 span 仍然只栅格化一层渐变裁进字形，不会出现两层文字的白边。 */
+    const chars = l.chars && l.chars.length ? l.chars : null;
+    if (chars) {
+      const spans = [];
+      const cf = document.createDocumentFragment();
+      for (const ch of chars) {
+        const s = document.createElement('span');
+        s.className = 'ch';
+        s.textContent = ch.c;
+        cf.appendChild(s);
+        spans.push(s);
+      }
+      tx.appendChild(cf);
+      S.lnChars.push(spans);
+    } else {
+      tx.textContent = l.text;         // 兜底：没有任何字级数据时按整行
+      S.lnChars.push(null);
+    }
+    /* 空档里的「…」：它不是装饰，而是「这一句还没唱完」的延续 ——
+     * 挂在本句末尾，跟着时间轴匀速填满、再渐隐，细节见 paintGap()。
+     * 分两层：外层 .gap 由 JS 按时间轴写出入场 / 渐隐（--p 也写在它上面），
+     * 内层 .gap-t 只用 CSS 关键帧做呼吸 —— 两者相乘，互不干扰。 */
+    const gap = document.createElement('span');
+    gap.className = 'gap';
+    const gapText = document.createElement('span');
+    gapText.className = 'gap-t';
+    gapText.textContent = '…';
+    gap.appendChild(gapText);
+    tx.appendChild(gap);
+    S.lnGaps.push(gap);
+    d.appendChild(tx);
+    /* 译文：只有真的对齐上了、且不是空白才建节点。它是纯静态文本，不参与 --p、
+     * 不参与空档判定 —— 逐字填充与「…」永远只作用在原文那一层。
+     * 匹配不到时干脆不建节点（降级为不显示），而不是留一个空块把行撑高。 */
+    const trText = l.tr ? String(l.tr).trim() : '';
+    if (trText) {
+      const tr = document.createElement('div');
+      tr.className = 'tr';
+      tr.textContent = trText;
+      d.appendChild(tr);
+    }
+    frag.appendChild(d);
+    S.lnNodes.push(d);
+  });
+  box.appendChild(frag);
+}
+
+function currentLineIndex(t = pbTime()) {
+  return findActiveLyricIndex(S.lyrics, t, S.lastLy);
+}
+
+let lyricPadTop;
+function centerLine(i) {
+  const box = $('#lnInner');
+  const col = box.parentElement;
+  const el = box.children[i];
+  if (!el) return;
+  // 上下各补「容器的一半」：首句与尾句也能滚到中轴，而不是被顶在边上。
+  // 补白只跟容器高度有关，不跟某一行的行高有关 —— 早先按
+  // (容器高 − 本行高)/2 算，长句折行时 padding 会突变，而 padding 不受
+  // transition 管、transform 有 0.55s 过渡，两者叠在一起，切行时能看见
+  // 歌词「先跳一下再滑过去」。固定半高后只有 transform 在动。
+  const height = col.clientHeight;
+  const pad = Math.max(0, Math.round(height / 2));
+  if (box.dataset.pad !== String(pad)) {
+    box.style.paddingTop = pad + 'px';
+    box.style.paddingBottom = pad + 'px';
+    box.dataset.pad = String(pad);
+    lyricPadTop = undefined;
+  }
+  // offsetTop 从列的 padding 盒算起，而中轴要的是整列（含 padding）的中线，
+  // 少补这一项，窗口模式下每一句都会整体偏低 8px（列有 padding-top: 8px）
+  lyricPadTop ??= parseFloat(getComputedStyle(col).paddingTop) || 0;
+  const y = el.offsetTop + el.offsetHeight / 2 + lyricPadTop - height / 2;
+  box.style.transform = 'translateY(' + (-y) + 'px)';
+}
+
+let centerTimer = 0;
+/**
+ * 当前句字号是 0.4s 过渡过去的，过渡期间读到的 offsetHeight 还是中间值，
+ * 位移就会算偏（实测首句偏 18px）。所以切行后先按当时的值走，
+ * 等字号过渡结束再按最终行高校正一次 —— transform 自己也有过渡，
+ * 这次校正是在滑动途中改目标，看起来是平滑收尾，不会跳。
+ */
+function centerAfterGrow(i) {
+  clearTimeout(centerTimer);
+  centerTimer = setTimeout(() => {
+    if (S.lastLy === i) centerLine(i);
+  }, 430);
+}
+
+/* 窗口尺寸变化（含进/出全屏）期间的歌词稳定器
+ * ---------------------------------------------------------------------------
+ * 让歌词「抽搐」的是两组过渡撞在一起：`.ln` 的字号有 0.4s 过渡，行高在过渡
+ * 期间一直在变；`.ln-inner` 的位移又有 0.55s 过渡。改一次尺寸，我们按当时的
+ * 中间值算好位移并起一段过渡，字号却还在长，等 480ms 后再校正第二遍 ——
+ * 眼睛里就是先抖一下、再滑一段。全屏来回切时尺寸连变好几次，抖动被叠加得更明显。
+ *
+ * 做法：尺寸变化期间给 body 挂 `lyr-resize`（CSS 里把这两条过渡都关掉），
+ * 并逐帧把当前句钉在中轴上；最后一帧尺寸稳定后再等 hold 毫秒，摘掉类、
+ * 把过渡交还给正常切行。因为解锁时布局已经不动了，那一次 centerLine 的目标
+ * 与当前值相同，不会再产生可见位移。
+ */
+let lyrLockTimer = 0, lyrLockRAF = 0;
+
+function centerFrame() {
+  if (S.lastLy >= 0) centerLine(S.lastLy);
+}
+
+function lockLyricMotion(hold = 220, morph = false) {
+  clearTimeout(centerTimer);          // 别让字号过渡的旧校正插入这一次
+  document.body.classList.add('lyr-resize');
+  /* morph：进/出全屏时顺带把「换版」软化成一次 240ms 的推近 + 淡入
+   * （样式在 app.css 的 fsSettle）。正在拖窗口边时不加，拖动要跟手。 */
+  if (morph) document.body.classList.add('fs-swap');
+  centerFrame();
+  if (!lyrLockRAF) {
+    const step = () => {
+      lyrLockRAF = 0;
+      if (!document.body.classList.contains('lyr-resize')) return;
+      centerFrame();
+      lyrLockRAF = requestAnimationFrame(step);
+    };
+    lyrLockRAF = requestAnimationFrame(step);
+  }
+  clearTimeout(lyrLockTimer);
+  lyrLockTimer = setTimeout(unlockLyricMotion, hold);
+}
+
+function unlockLyricMotion() {
+  document.body.classList.remove('lyr-resize');
+  document.body.classList.remove('fs-swap');
+  clearTimeout(lyrLockTimer);
+  if (lyrLockRAF) { cancelAnimationFrame(lyrLockRAF); lyrLockRAF = 0; }
+  centerFrame();
+}
+
+/* 逐字填充：算出「该填到第几个字、这个字填了几成」，只写变化的那几个 span。
+ * 已完成 / 还没轮到的字只在字下标变化时批量刷一次，不每帧写几十个样式。 */
+function paintChars(i, chIdx, frac) {
+  const spans = S.lnChars[i];
+  const chars = S.lyrics[i] && S.lyrics[i].chars;
+  if (!spans || !chars || !chars.length) return;
+  const sameLine = S.curChLine === i;
+  // 尚未开唱时沿用样式表的初始值，已填过的行在回跳时清空。
+  if (chIdx !== S.curCh || (!sameLine && chIdx >= 0)) {
+    if (sameLine && S.curCh >= 0 && chIdx > S.curCh && chIdx <= spans.length) {
+      for (let j = S.curCh; j < chIdx; j++) spans[j].style.setProperty('--p', '100%');
+    } else {
+      for (let j = 0; j < spans.length; j++) {
+        spans[j].style.setProperty('--p', j < chIdx ? '100%' : '0%');
+      }
+    }
+    S.curChLine = i;
+    S.curCh = chIdx;
+    S.curFrac = -1;
+  }
+  if (chIdx >= 0 && chIdx < spans.length) {
+    const p = Math.round(frac * 1000) / 10;      // 0.1% 精度够用，省掉无谓重绘
+    if (p !== S.curFrac) {
+      S.curFrac = p;
+      spans[chIdx].style.setProperty('--p', p + '%');
+    }
+  }
+}
+
+/* 空档期的「…」：把它当成一句来唱。
+ * 从上一句最后一个字唱完起匀速填，到下一句开口前 GAP_LEAD 秒正好填满，
+ * 再用 GAP_FADE 秒平滑收没 —— 不做放大缩小的脉冲，节奏完全由时间轴决定。
+ * 透明度逐帧写、不交给 CSS transition：seek 之后要立刻对上，不能被过渡拖住。 */
+function paintGap(at, t, from, to) {
+  const gap = S.lnGaps[at] || S.lnNodes[at]?.querySelector('.gap');
+  if (!gap) return;
+  if (gap !== S.gapNode) {
+    hideGap();                            // 换了一句：先把上一行的收掉
+    S.gapNode = gap;
+    gap.classList.add('ongap');           // 呼吸动画随空档开场，天然从最暗的相位起
+  }
+  const { percent: pp, opacity: oo } = computeGapProgress(t, from, to);
+  if (pp !== S.gapP) { S.gapP = pp; gap.style.setProperty('--p', pp + '%'); }
+  if (oo !== S.gapOp) { S.gapOp = oo; gap.style.opacity = String(oo); }
+}
+
+function hideGap() {
+  if (!S.gapNode) return;
+  S.gapNode.classList.remove('ongap');   // 摘掉呼吸：隐藏的歌词不该继续跑动画
+  S.gapNode.style.opacity = '0';
+  S.gapNode.style.setProperty('--p', '0%');
+  S.gapNode = null;
+  S.gapP = -1;
+  S.gapOp = -1;
+}
+
+/* t 由播放时钟传入，不再取 audio.currentTime —— 后者只有 ~4Hz，逐帧插值才顺滑 */
+function updateLyric(t) {
+  if (t == null) t = pbTime();
+  if (!S.lyrics.length || !S.lnNodes.length) return;
+  const lt = t + curLyricOffset();
+  const i = currentLineIndex(lt);
+  if (i !== S.lastLy) {
+    const nodes = S.lnNodes;
+    if (S.lastLy >= 0 && nodes[S.lastLy]) {
+      paintChars(S.lastLy, -2, 0);        // 上一句清空，回跳时重新填
+      nodes[S.lastLy].classList.remove('on');
+    }
+    if (i >= 0 && nodes[i]) {
+      nodes[i].classList.add('on');
+      centerLine(i);
+    }
+    S.lastLy = i;
+    S.curChLine = -1;
+    S.curCh = -2;
+    S.curFrac = -1;
+    if (i >= 0) centerAfterGrow(i);
+    else clearTimeout(centerTimer);      // 间奏 / 开头没有当前句，别留一个迟到的校正
+  }
+
+  /* 先看是不是落在两句之间的大空档里：整段交给「…」，正文不再动 */
+  const gap = findLyricGap(S.lyrics, i, lt);
+  if (gap) {
+    paintChars(gap.index, gap.charCount, 0);
+    paintGap(gap.index, lt, gap.from, gap.to);
+    return;
+  }
+  hideGap();
+
+  const at = i >= 0 ? i : 0;
+  const line = S.lyrics[at];
+  if (!line) return;
+  const chars = line.chars;
+  // 空行（只有 [mm:ss] 没有字）不参与填充：「…」只服务真正的空档
+  if (!chars || !chars.length) return;
+
+  const { chIdx, frac } = findActiveLyricChar(chars, lt);
+  paintChars(at, chIdx, frac);
+}
+
+/* 翻译的显隐只用一个 body 类：切的时候不重建歌词节点、不碰 audio，
+ * 关掉后行高变化会让列表偏离中轴，顺手重新居中一次。 */
+function applyTransVisibility() {
+  document.body.classList.toggle('no-tr', S.settings.lyricTrans === false);
+  if (S.lastLy >= 0) centerLine(S.lastLy);
+}
+
+function lyricHint(k, ly) {
+  return ly?.note || (isNet(k) ? '该曲目暂无歌词' : '暂无歌词 · 同目录放置同名 .lrc 即可');
+}
+
+function setLyrHint(k, ly) {
+  $('#lyrEmptyHint').textContent = lyricHint(k, ly);
+}
+
+let lyricMatch = null;
+
+function restoreLyricPreview(match) {
+  const original = match.original;
+  match.original = null;
+  match.preview = null;
+  if (!original || curTrack()?.path !== match.path) return;
+  S.lyrics = original.lyrics;
+  S.lyricSrc = original.source;
+  $('#lyrEmptyHint').textContent = original.hint;
+  renderLyrics();
+  renderFrameOnce();
+  renderFmtPopover();
+}
+
+function finishLyricMatch(restore = true) {
+  const match = lyricMatch;
+  if (!match) return;
+  lyricMatch = null;
+  const pop = $('#popLyrMatch');
+  pop.classList.remove('show');
+  popRO?.unobserve(pop);
+  if (restore) restoreLyricPreview(match);
+}
+
+function paintLyricMatch(match, status) {
+  $('#lyrMatchStatus').textContent = status;
+  $('#lyrMatchTr').hidden = !match.preview?.tr;
+  $('#lyrMatchSave').disabled = !match.preview || match.pending || match.saving;
+  $('#lyrMatchSearch').disabled = match.saving;
+  $('#lyrMatchQuery').disabled = match.saving;
+  for (const btn of $$('#lyrMatchResults [data-lyr-key]')) {
+    btn.disabled = match.saving;
+    btn.setAttribute('aria-pressed', String(btn.dataset.lyrKey === match.preview?.key));
+  }
+}
+
+function renderLyricCandidates(match) {
+  $('#lyrMatchResults').innerHTML = match.items.map(item => {
+    const diff = item.duration > 0 && match.duration > 0 ? Math.round(item.duration - match.duration) : null;
+    const gap = diff === null ? '时长未知' : '时差 ' + (diff > 0 ? '+' : '') + diff + 's';
+    return `<button type="button" class="lyr-match-result" data-lyr-key="${esc(item.key)}">
+      <span class="lyr-match-source">${esc(item.sourceLabel)}</span>
+      <span><b>${esc(item.title || '未知曲目')}</b><small>${esc(item.artist || '未知艺人')}</small></span>
+      <span class="lyr-match-gap">${gap}</span></button>`;
+  }).join('');
+}
+
+async function searchLyricMatch() {
+  const match = lyricMatch;
+  if (!match || match.saving) return;
+  const request = ++match.request;
+  const query = $('#lyrMatchQuery').value.trim();
+  match.items = [];
+  restoreLyricPreview(match);
+  renderLyricCandidates(match);
+  match.pending = !!query;
+  paintLyricMatch(match, query ? '正在匹配歌词…' : '输入歌名或艺人开始搜索');
+  if (!query) return;
+  let status;
+  try {
+    const original = query === match.query;
+    const r = await window.api.lyricSearch({
+      title: original ? match.title : query, artist: original ? match.artist : '', duration: match.duration
+    });
+    if (lyricMatch !== match || request !== match.request) return;
+    if (!r?.ok) throw new Error(r?.error?.message || '搜索失败');
+    match.items = r.items || [];
+    renderLyricCandidates(match);
+    status = match.items.length ? '点选候选预览歌词' : '未找到候选，可以修改关键词重搜';
+  } catch (e) {
+    status = '搜索失败：' + e.message;
+  }
+  if (lyricMatch !== match || request !== match.request) return;
+  match.pending = false;
+  paintLyricMatch(match, status);
+}
+
+async function previewLyricMatch(item) {
+  const match = lyricMatch;
+  if (!match || match.saving || !item) return;
+  const request = ++match.request;
+  match.pending = true;
+  paintLyricMatch(match, '正在获取歌词…');
+  let status;
+  try {
+    const ly = await window.api.lyricFetchCandidate({ key: item.key });
+    if (lyricMatch !== match || request !== match.request) return;
+    if (!ly?.ok) throw new Error(ly?.error?.message || '读取失败');
+    const lyrics = buildLyrics(ly);
+    if (!lyrics.some(line => line.text)) throw new Error('该候选没有带时间轴的歌词');
+    match.original ||= {
+      lyrics: S.lyrics, source: S.lyricSrc, hint: $('#lyrEmptyHint').textContent
+    };
+    match.preview = { key: item.key, text: ly.text, tr: ly.tr || '' };
+    S.lyrics = lyrics;
+    S.lyricSrc = (ly.source || item.sourceLabel) + ' · 预览';
+    renderLyrics();
+    renderFrameOnce();
+    renderFmtPopover();
+    status = '正在预览 · 保存后下次播放自动加载';
+  } catch (e) {
+    status = e.message;
+  }
+  if (lyricMatch !== match || request !== match.request) return;
+  match.pending = false;
+  paintLyricMatch(match, status);
+}
+
+async function saveLyricMatch() {
+  const match = lyricMatch;
+  if (!match?.preview || match.pending || match.saving || curTrack()?.path !== match.path) return;
+  match.saving = true;
+  paintLyricMatch(match, '正在保存歌词…');
+  const { text, tr } = match.preview;
+  let r;
+  try {
+    r = await window.api.lyricSaveSidecar({ audioPath: match.path, text, tr, saveTr: $('#lyrMatchSaveTr').checked });
+    if (!r?.ok) throw new Error(r?.error?.message || '无法保存歌词');
+  } catch (e) {
+    if (lyricMatch === match) {
+      match.saving = false;
+      paintLyricMatch(match, '保存失败：' + e.message);
+    } else toast('保存歌词失败：' + e.message);
+    return;
+  }
+  if (lyricMatch === match) finishLyricMatch(false);
+  lyricPrefetch.delete(match.path);
+  lyricPrefetchRevision++;
+  const track = curTrack();
+  if (track?.path === match.path) {
+    const seq = loadSeq;
+    try { await readPlaybackLyrics(track, seq, true); }
+    catch {
+      if (seq === loadSeq) showPlaybackLyrics(track, {
+        text, tr: r.trPath ? tr : '', source: r.lrcPath.split(/[\\/]/).pop()
+      }, seq, true);
+    }
+  }
+  toast(r.trPath ? '已保存歌词和译文' : '已保存歌词');
+}
+
+function placeLyricMatch(pop) {
+  const r = $('.lyrcol').getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  const left = clamp(r.left - pop.offsetWidth - 12, 12, Math.max(12, vw - pop.offsetWidth - 12));
+  const top = clamp(r.top + (r.height - pop.offsetHeight) / 2, 12, Math.max(12, vh - pop.offsetHeight - 12));
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+}
+
+function openLyricMatch(anchor) {
+  const track = curTrack();
+  if (!isLocalFile(track)) return;
+  const pop = $('#popLyrMatch');
+  pop._place = placeLyricMatch;
+  openPop(pop, anchor);
+  if (!pop.classList.contains('show')) return;
+  const title = String(track.title || '').trim();
+  const artist = String(track.artist || '').trim().replace(/^未知艺人$/, '');
+  const query = [title, artist].filter(Boolean).join(' ');
+  lyricMatch = {
+    path: track.path, title, artist, query, duration: Number(track.duration) || pbDuration(),
+    request: 0, items: [], pending: false, saving: false, original: null, preview: null
+  };
+  const input = $('#lyrMatchQuery');
+  input.value = query;
+  $('#lyrMatchSaveTr').checked = true;
+  void searchLyricMatch();
+  input.focus({ preventScroll: true });
+}
+
+function bindLyricMatch() {
+  for (const btn of [$('#btnLyrMatch'), $('#btnLyrEmptyMatch')]) {
+    btn.onclick = e => { e.stopPropagation(); openLyricMatch(btn); };
+  }
+  $('#lyrMatchForm').onsubmit = e => { e.preventDefault(); void searchLyricMatch(); };
+  $('#lyrMatchResults').onclick = e => {
+    const key = e.target.closest('[data-lyr-key]')?.dataset.lyrKey;
+    if (key) void previewLyricMatch(lyricMatch?.items.find(item => item.key === key));
+  };
+  $('#lyrMatchCancel').onclick = () => finishLyricMatch();
+  $('#lyrMatchSave').onclick = () => { void saveLyricMatch(); };
+}
+
+function showPlaybackLyrics(track, ly, seq, atPosition, lyrics = buildLyrics(ly)) {
+  const source = ly?.source || '';
+  if (lyricMatch?.path === track.path && lyricMatch.preview) {
+    lyricMatch.original = { lyrics, source, hint: lyricHint(track, ly) };
+    return;
+  }
+  S.lyrics = lyrics;
+  S.lyricSrc = source;
+  setLyrHint(track, ly);
+  renderLyrics();
+  if (atPosition) renderFrameOnce();
+  else {
+    window.P2?.syncDlyr();
+    if (lyrics.length && !isPlayerWindowBackground()) {
+      setTimeout(() => { if (seq === loadSeq && S.lyrics === lyrics && !isPlayerWindowBackground()) centerLine(0); }, 60);
+    }
+  }
+  renderFmtPopover();
+}
+
+/* ------------------------------------------------------------------ 渲染 */
+function setCoverEmpty(main, sub) {
+  const t = $('#ceT'), d = $('#ceD');
+  if (t) t.textContent = main;
+  if (d) d.textContent = sub;
+}
+
+function durationText(t) {
+  return t && t.duration ? fmt(t.duration) : '—';
+}
+
+function paintMeta() {
+  const k = curTrack();
+  const cover = $('#cover'), img = $('#coverImg');
+  if (!k) {
+    $('#npT').textContent = '未载入';
+    $('#npA').textContent = '支持 MP3 / FLAC / WAV / M4A / OGG';
+    $('#npF').textContent = '把文件拖进窗口，或按 Ctrl+O 导入';
+    $('#btnPl').title = '播放列表';
+    cover.classList.add('empty', 'onboard');
+    cover.classList.remove('has-art');
+    img.removeAttribute('src');
+    setCoverEmpty('还没有音乐', '拖入文件，或点击导入');
+    renderFmtFallback(null);
+    return;
+  }
+  cover.classList.remove('onboard');
+  $('#npT').textContent = k.title || '未知曲目';
+  $('#npA').textContent = [k.artist, k.album].filter(Boolean).join(' · ') || '未知艺人';
+
+  if (isNet(k)) {
+    const bits = [];
+    if (k.codec) bits.push(k.codec);
+    if (k.bitrate) bits.push(`${Math.round(k.bitrate / 1000)}kbps`);
+    if (k.lossless) bits.push('无损');
+    bits.push(k.duration ? fmt(k.duration) : '时长未知');
+    $('#npF').textContent = (k.unavailable ? k.unavailable + ' · ' : '') + bits.join(' · ');
+  } else if (k.error) {
+    $('#npF').textContent = '元数据读取失败 · 可能仍可播放';
+  } else {
+    const bits = [];
+    if (k.codec) bits.push(k.codec);
+    if (k.sampleRate) bits.push(`${(k.sampleRate / 1000).toFixed(1).replace('.0', '')}kHz`);
+    if (k.bitDepth) bits.push(`${k.bitDepth}bit`);
+    bits.push(fmt(k.duration));
+    $('#npF').textContent = bits.join(' · ');
+  }
+
+  // 左下角现在是播放列表入口：把原来那行「WAV 无损」的信息挪进按钮的 tooltip，
+  // 音质实测仍可看右下角波形按钮里的面板
+  $('#btnPl').title = '播放列表 · 当前 ' + (k.error
+    ? '解析失败'
+    : k.unavailable
+      ? '不可播放'
+      : k.lossless ? `${k.codec} 无损` : k.codec || (isNet(k) ? '网易云' : '音频'));
+
+  const cov = playbackCover(k);
+  if (cov) {
+    if (img.getAttribute('src') !== cov) img.src = cov;
+    cover.classList.add('has-art');
+    cover.classList.remove('empty');
+  } else {
+    img.removeAttribute('src');
+    cover.classList.remove('has-art');
+    cover.classList.add('empty');
+    if (isNet(k)) {
+      // 四种情况给四种说法：库里没地址 / 已补到地址正在取 / 取失败 / 真没有
+      const sub = !k.coverUrl
+        ? (k.netId ? '封面地址缺失 · 联网后会自动补' : '网易云没有为该曲目提供封面')
+        : k.coverError
+          ? '封面加载失败 · 已用中性底色'
+          : '正在加载封面…';
+      setCoverEmpty('暂无封面', sub);
+    } else {
+      const up = /^(kg|qq):/.test(String(k.path || ''));
+      setCoverEmpty('暂无封面', up
+        ? '上游这首歌没有提供封面'
+        : (k.error ? '元数据读取失败，封面未知' : '该文件没有内嵌封面，也没有同名图片'));
+    }
+  }
+  renderFmtPopover();
+  renderMediaSession();
+  syncTaskbarState();
+  if (window.P2) window.P2.syncMeta();
+}

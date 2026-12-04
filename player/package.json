@@ -43,6 +43,7 @@
     },
     "files": [
       "main.js",
+      "main/**/*",
       "preload.js",
       "netease.js",
       "bilibili.js",

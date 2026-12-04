@@ -1,0 +1,656 @@
+'use strict';
+
+/* ------------------------------------------------------------------ 主题 */
+function applyAccentTokens(tokens) {
+  const body = document.body.style;
+  S.accent = tokens.accent;
+  S.accentInk = tokens.acInk;
+  body.setProperty('--ac', tokens.accent);
+  body.setProperty('--acDeep', tokens.acDeep);
+  body.setProperty('--acRgb', tokens.acRgb);
+  body.setProperty('--acInk', tokens.acInk);
+  $('#acTxt').textContent = tokens.accent.toUpperCase();
+}
+
+let themeBgPath, themeBgRevision = 0;
+function applyThemeBackground(filePath) {
+  if (filePath === themeBgPath) return;
+  themeBgPath = filePath;
+  const revision = ++themeBgRevision;
+  const photo = $('#bgPhotoLayer');
+  photo.hidden = true;
+  photo.onerror = null;
+  photo.removeAttribute('src');
+  if (!filePath) return;
+  window.api.readThemeBg(filePath).catch(() => ({ ok: false })).then(result => {
+    if (revision !== themeBgRevision) return;
+    if (!result?.ok) { $('#themeStatus').textContent = '图片无法读取，请选择 8 MB 以内的本机图片'; return; }
+    photo.onerror = () => {
+      if (revision !== themeBgRevision) return;
+      photo.hidden = true;
+      $('#themeStatus').textContent = '图片无法显示，请重新选择';
+    };
+    photo.src = result.dataUrl;
+    photo.hidden = false;
+  });
+}
+
+const themeFont = { filePath: '', revision: 0, face: null, name: '', readout: '未导入字体' };
+const importedFontFamily = 'NckikImportedFont';
+
+async function loadThemeFont(filePath) {
+  const result = await window.api.readThemeFont(filePath);
+  if (!result?.ok) throw new Error('无法读取字体，请选择 32 MB 以内的本机字体');
+  try {
+    const face = new FontFace(importedFontFamily, result.bytes);
+    return { face: await face.load(), name: result.name };
+  } catch {
+    throw new Error('字体损坏或格式不受支持，请重新选择');
+  }
+}
+
+function setThemeFont(filePath, imported = null) {
+  if (themeFont.face) document.fonts.delete(themeFont.face);
+  if (imported) document.fonts.add(imported.face);
+  themeFont.filePath = filePath;
+  themeFont.face = imported?.face ?? null;
+  themeFont.name = imported?.name ?? '';
+  themeFont.readout = imported?.name ?? (filePath ? '正在加载字体…' : '未导入字体');
+}
+
+function resetThemeFont() {
+  themeFont.revision++;
+  setThemeFont('');
+}
+
+function syncThemeFont(filePath) {
+  if (filePath === themeFont.filePath) return;
+  const revision = ++themeFont.revision;
+  setThemeFont(filePath);
+  if (!filePath) return;
+  loadThemeFont(filePath).then(imported => {
+    if (revision !== themeFont.revision) return;
+    setThemeFont(filePath, imported);
+    applyThemeTypography(S.settings.customTheme);
+  }, () => {
+    if (revision !== themeFont.revision) return;
+    themeFont.readout = '无法加载字体，已使用系统默认';
+    applyThemeTypography(S.settings.customTheme);
+  });
+}
+
+function applyThemeTypography({ fontFile, fontFamily, fontScale }) {
+  const root = document.documentElement.style;
+  const body = document.body.style;
+  const family = fontFile ? (themeFont.face ? importedFontFamily : '') : fontFamily;
+  const typography = ['system-ui', 'sans-serif', 'serif', 'monospace'].includes(family)
+    ? family : family ? '"' + family + '", var(--font-sys)' : 'var(--font-sys)';
+  const changed = root.getPropertyValue('--font-scale') !== String(fontScale)
+    || body.getPropertyValue('--font-ui') !== typography;
+  root.setProperty('--font-scale', fontScale);
+  body.setProperty('--font-ui', typography);
+  $('#aboutFont').textContent = themeFont.face
+    ? '已导入（' + themeFont.name + '）' : family || '系统默认（Microsoft YaHei UI）';
+  const readout = $('#themeFontName');
+  if (readout.textContent !== themeFont.readout) readout.textContent = themeFont.readout;
+  if (changed && S.lyIdx >= 0) centerAfterGrow(S.lyIdx);
+}
+
+function applyTheme() {
+  const st = S.settings;
+  const now = new Date();
+  const { rise, set } = sunTimes(st.lat, st.lon, now);
+  const mode = st.theme === 'auto' ? resolveAutoThemeMode(st.lat, st.lon, now) : st.theme;
+  const tokens = resolveThemeTokens(st.customTheme, { resolvedMode: mode, coverAccent: S.coverAccent });
+  const body = document.body;
+  const tone = contrast(tokens.fg, '#000000') > contrast(tokens.fg, '#ffffff') ? 'dark' : 'light';
+  body.dataset.theme = mode;
+  body.dataset.tone = tone;
+  for (const [key, value] of Object.entries({
+    '--base': tokens.base, '--panel': tokens.panel, '--fg': tokens.fg, '--r': tokens.radius + 'px',
+    '--acA1': (tone === 'dark' ? .34 : .26) * tokens.glowStrength,
+    '--acA2': (tone === 'dark' ? .18 : .14) * tokens.glowStrength,
+    '--bg-blur': tokens.bgBlur + 'px', '--bg-opacity': tokens.bgOpacity, '--rhy-bar-scale': tokens.rhythm.barScale
+  })) body.style.setProperty(key, value);
+  syncThemeFont(tokens.fontFile);
+  applyThemeTypography(tokens);
+  applyAccentTokens(tokens);
+  applyThemeBackground(tokens.bgImage);
+  syncThemeMotion(true);
+  syncThemeControls(tokens);
+  $$('#segTheme b').forEach(b => b.classList.toggle('on', b.dataset.t === st.theme));
+  $('#sunTxt').textContent = rise === null || set === null
+    ? '极昼 / 极夜'
+    : formatSunHour(rise) + ' · ' + formatSunHour(set);
+}
+
+const themeSegments = { segThemePreset: 'preset', segAccentMode: 'accentMode', segRhythmBarsMode: 'barsMode' };
+const themeColors = { inpThemeBase: 'customBase', inpThemePanel: 'customPanel', inpThemeAccent: 'accentColor' };
+const themeRanges = {
+  rngGlowStrength: ['glowStrength', 100, '%'], rngThemeRadius: ['radius', 1, ' px'],
+  rngLyricBlur: ['lyricBlur', 100, '%'], rngFontScale: ['fontScale', 100, '%'],
+  rngBgBlur: ['bgBlur', 1, ' px'], rngBgOpacity: ['bgOpacity', 100, '%'],
+  rngRhythmIntensity: ['intensity', 1, ''], rngRhythmSmooth: ['smoothing', 1, ''],
+  rngRhythmSize: ['barScale', 100, '%'], rngRhythmOpacity: ['barOpacity', 100, '%']
+};
+const isRhythmField = key => ['enabled', 'effects', 'barsMode', 'barScale', 'barOpacity', 'intensity', 'smoothing'].includes(key);
+
+function syncThemeButton(button, active, attribute) {
+  button.classList.toggle('on', active);
+  button.setAttribute(attribute, String(active));
+}
+
+function syncThemeControls(tokens) {
+  const theme = S.settings.customTheme;
+  for (const [id, key] of Object.entries(themeSegments)) {
+    const value = (isRhythmField(key) ? theme.rhythm : theme)[key];
+    for (const button of $$('#' + id + ' button')) {
+      syncThemeButton(button, button.dataset.value === value, 'aria-pressed');
+    }
+  }
+  $('#themeCustomColors').hidden = theme.preset !== 'custom';
+  $('#themeFixedColor').hidden = theme.accentMode !== 'fixed';
+  $('#inpThemeBase').value = theme.customBase || tokens.base;
+  $('#inpThemePanel').value = theme.customPanel || THEME_PRESETS.default[tokens.mode].panel;
+  $('#inpThemeAccent').value = theme.accentColor;
+  const fontSelect = $('#selThemeFont');
+  fontSelect.options[0].hidden = !theme.fontFile;
+  fontSelect.value = theme.fontFile ? 'imported' : theme.fontFamily;
+  $('#btnThemeFontClear').disabled = !theme.fontFile;
+  $('#btnThemeBgClear').disabled = !theme.bgImage;
+  syncThemeButton($('#swRhythm'), theme.rhythm.enabled, 'aria-checked');
+  syncThemeButton($('#swCover3d'), theme.cover3d, 'aria-checked');
+  for (const button of $$('#segRhythmStyle button')) {
+    syncThemeButton(button, theme.rhythm.effects[button.dataset.effect], 'aria-pressed');
+  }
+  for (const [id, [key, scale, suffix]] of Object.entries(themeRanges)) {
+    const input = $('#' + id);
+    const value = (isRhythmField(key) ? theme.rhythm : theme)[key];
+    const exact = String(Number((value * scale).toFixed(2)));
+    input.value = exact;
+    const label = (key === 'barScale' || key === 'barOpacity' ? exact : input.value) + suffix;
+    input.nextElementSibling.value = label;
+    if (suffix) input.setAttribute('aria-valuetext', label);
+  }
+}
+
+function bindThemeSettings() {
+  const fontSelect = $('#selThemeFont');
+  const importedOption = new Option('已导入字体', 'imported');
+  importedOption.disabled = true;
+  fontSelect.add(importedOption);
+  for (const font of FONT_FAMILIES) fontSelect.add(new Option(font || '系统默认', font));
+  const status = $('#themeStatus');
+  function commit(value) {
+    S.settings.customTheme = normalizeCustomTheme(value);
+    applyTheme();
+    saveSettings();
+  }
+  function change(key, value) {
+    const theme = S.settings.customTheme;
+    commit(isRhythmField(key) ? { ...theme, rhythm: { ...theme.rhythm, [key]: value } } : { ...theme, [key]: value });
+  }
+  for (const [id, key] of Object.entries(themeSegments)) {
+    for (const button of $$('#' + id + ' button')) button.onclick = () => change(key, button.dataset.value);
+  }
+  for (const [id, key] of Object.entries(themeColors)) {
+    $('#' + id).oninput = event => change(key, event.target.value);
+  }
+  for (const [id, [key, scale]] of Object.entries(themeRanges)) {
+    $('#' + id).oninput = event => change(key, event.target.valueAsNumber / scale);
+  }
+  fontSelect.onchange = () => {
+    resetThemeFont();
+    commit({ ...S.settings.customTheme, fontFamily: fontSelect.value, fontFile: '' });
+  };
+  $('#swRhythm').onclick = () => change('enabled', !S.settings.customTheme.rhythm.enabled);
+  $('#swCover3d').onclick = () => change('cover3d', !S.settings.customTheme.cover3d);
+  for (const button of $$('#segRhythmStyle button')) {
+    button.onclick = () => {
+      const effects = S.settings.customTheme.rhythm.effects;
+      const effect = button.dataset.effect;
+      change('effects', { ...effects, [effect]: !effects[effect] });
+    };
+  }
+
+  const actions = $$('.theme-actions button');
+  function run(action) {
+    return async () => {
+      for (const button of actions) button.disabled = true;
+      status.textContent = '';
+      try { await action(); }
+      catch (error) { status.textContent = error.message || '主题操作失败'; }
+      finally {
+        for (const button of actions) button.disabled = false;
+        $('#btnThemeBgClear').disabled = !S.settings.customTheme.bgImage;
+        $('#btnThemeFontClear').disabled = !S.settings.customTheme.fontFile;
+      }
+    };
+  }
+  $('#btnThemeFontPick').onclick = run(async () => {
+    const revision = themeFont.revision;
+    let picked, imported;
+    try {
+      picked = await window.api.pickThemeFont();
+      if (revision !== themeFont.revision) return;
+      if (picked.error) throw new Error(picked.error);
+      if (!picked.ok) return;
+      imported = await loadThemeFont(picked.filePath);
+    } catch (error) {
+      if (revision !== themeFont.revision) return;
+      // 在字体有效之前保留当前外观，错误紧邻导入控件展示。
+      themeFont.readout = [error.message, themeFont.name].filter(Boolean).join(' · ');
+      applyThemeTypography(S.settings.customTheme);
+      return;
+    }
+    if (revision !== themeFont.revision) return;
+    themeFont.revision++;
+    setThemeFont(picked.filePath, imported);
+    change('fontFile', picked.filePath);
+  });
+  $('#btnThemeFontClear').onclick = run(() => change('fontFile', ''));
+  $('#btnThemeBgPick').onclick = run(async () => {
+    const filePath = await window.api.pickThemeBg();
+    if (filePath) {
+      themeBgPath = undefined;
+      change('bgImage', filePath);
+    }
+  });
+  $('#btnThemeBgClear').onclick = run(() => change('bgImage', ''));
+  $('#btnThemeExport').onclick = run(async () => {
+    const result = await window.api.exportTheme({ customTheme: S.settings.customTheme });
+    if (!result.canceled) status.textContent = result.ok ? '主题已导出' : result.error;
+  });
+  $('#btnThemeImport').onclick = run(async () => {
+    const result = await window.api.importTheme();
+    if (result.canceled) return;
+    if (result.ok) {
+      resetThemeFont();
+      commit(result.theme);
+    }
+    status.textContent = result.ok ? '主题已导入' : result.error;
+  });
+  $('#btnThemeReset').onclick = run(() => {
+    resetThemeFont();
+    commit(undefined);
+    status.textContent = '已恢复默认外观';
+  });
+}
+
+function syncThemeMotion(resizeBars = false) {
+  document.body.style.setProperty('--lyr-blur-mul', S.settings.lowMotion ? 0 : S.settings.customTheme.lyricBlur);
+  if (!coverTiltEnabled()) resetCoverTilt();
+  syncRhythm(resizeBars);
+}
+
+function commitGeo() {
+  const el = $('#inGeo');
+  const m = /(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)/.exec(el.value || '');
+  if (!m) {
+    el.value = `${S.settings.lat}, ${S.settings.lon}`;
+    toast('坐标格式：纬度, 经度');
+    return;
+  }
+  S.settings.lat = clamp(parseFloat(m[1]), -89.9, 89.9);
+  S.settings.lon = clamp(parseFloat(m[2]), -180, 180);
+  el.value = `${S.settings.lat}, ${S.settings.lon}`;
+  applyTheme();
+  saveSettings();
+  toast('已按新坐标计算日出日落');
+}
+
+/* ------------------------------------------------------------------ 取色 */
+/**
+ * Palette：从「真实封面」取唯一主色。
+ *
+ * 数据源可能是本地内嵌图、同目录 cover.jpg，或网易云返回的封面（已在主进程转成
+ * data URL）。三条来源最终都落成同一个 src，所以取色只有这一份实现。
+ *
+ * 返回 null 表示「没取到」（解码失败 / 图是坏的），由调用方降级为中性色；
+ * 返回中性灰表示「取到了但封面是黑白的」—— 两者原因不同，日志与文案要能分开。
+ */
+async function accentFrom(src) {
+  if (!src) return null;
+  let img;
+  try {
+    img = new Image();
+    img.src = src;
+    await img.decode();
+  } catch { return null; }
+
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 28;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(img, 0, 0, 28, 28);
+    return extractAccentFromRgba(x.getImageData(0, 0, 28, 28).data);
+  } catch { return null; }   // canvas 被污染 / 显存不足
+}
+
+let acTween = 0;
+function applyAccentVars(hex) {
+  S.coverAccent = hex;
+  if (S.settings.customTheme.accentMode === 'cover') {
+    applyAccentTokens(resolveThemeTokens(S.settings.customTheme, {
+      resolvedMode: document.body.dataset.theme, coverAccent: hex
+    }));
+  }
+}
+/* 主色做一次短补间：渐变 background 无法被 CSS transition 平滑插值，
+ * 直接换变量会"跳一下"，所以在 JS 里插值 --ac。 */
+function setAccent(hex, animate = true) {
+  cancelAnimationFrame(acTween);
+  const from = S.coverAccent;
+  if (!animate || from === hex || S.settings.lowMotion || S.settings.customTheme.accentMode !== 'cover') {
+    applyAccentVars(hex);
+    return;
+  }
+  const t0 = performance.now(), dur = 380;
+  const step = now => {
+    const k = Math.min(1, (now - t0) / dur);
+    applyAccentVars(mix(from, hex, 1 - Math.pow(1 - k, 3)));
+    if (k < 1) acTween = requestAnimationFrame(step);
+  };
+  acTween = requestAnimationFrame(step);
+}
+
+/* ------------------------------------------------------------------ 音乐律动 */
+const rhythm = {
+  backend: '', frame: 0, lastFrame: 0, lastPacket: 0, targetBass: 0, bass: 0,
+  targetLevel: 0, glowBaseline: null, glow: 0, samples: null,
+  target: new Float32Array(16), bands: new Float32Array(16),
+  context: null, contextPlaying: null, source: null, analyser: null, frequency: null, analysing: false,
+  pen: null
+};
+
+function activeRhythmBackend() {
+  const settings = S.settings?.customTheme?.rhythm;
+  if (!settings?.enabled || !(settings.effects.ambient || settings.effects.bars || settings.effects.ring)
+      || S.settings.lowMotion || window.P2?.state.mini
+      || isPlayerWindowBackground() || !S.playing || pbPaused()) return '';
+  return S.excl.active ? 'exclusive' : 'shared';
+}
+
+function setSharedAnalysis(enabled) {
+  if (enabled && !rhythm.source) {
+    if (!window.AudioContext) return;
+    try {
+      rhythm.context = new AudioContext({ sinkId: audio.sinkId || '' });
+      rhythm.analyser = rhythm.context.createAnalyser();
+      rhythm.analyser.fftSize = 256;
+      rhythm.analyser.smoothingTimeConstant = 0;
+      rhythm.analyser.minDecibels = -90;
+      rhythm.analyser.maxDecibels = -20;
+      rhythm.frequency = new Uint8Array(rhythm.analyser.frequencyBinCount);
+      rhythm.source = rhythm.context.createMediaElementSource(audio);
+      // 保留媒体元素的直出链路，休眠只断开并行的分析器。
+      rhythm.source.connect(rhythm.context.destination);
+    } catch {
+      if (!rhythm.source) {
+        rhythm.context?.close().catch(() => {});
+        rhythm.context = null;
+      }
+      return;
+    }
+  }
+  if (rhythm.source && enabled !== rhythm.analysing) {
+    if (enabled) rhythm.source.connect(rhythm.analyser);
+    else rhythm.source.disconnect(rhythm.analyser);
+    rhythm.analysing = enabled;
+  }
+}
+
+function syncSharedAudioContext() {
+  if (!rhythm.source) return;
+  const playing = !S.excl.active && !audio.paused && !audio.ended;
+  if (rhythm.contextPlaying === playing) return;
+  rhythm.contextPlaying = playing;
+  const result = playing ? rhythm.context.resume() : rhythm.context.suspend();
+  result.catch(() => { if (rhythm.contextPlaying === playing) rhythm.contextPlaying = null; });
+}
+
+function clearRhythmCanvas() {
+  if (!rhythm.pen) return;
+  const { canvas } = rhythm.pen;
+  rhythm.pen.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function resetRhythmGlow() {
+  rhythm.targetLevel = rhythm.glow = 0;
+  rhythm.glowBaseline = null;
+  document.body.style.setProperty('--rhy-glow', '0');
+}
+
+function stopRhythm() {
+  if (!rhythm.backend) return;
+  const wasExclusive = rhythm.backend === 'exclusive';
+  rhythm.backend = '';
+  cancelAnimationFrame(rhythm.frame);
+  rhythm.frame = rhythm.lastFrame = rhythm.lastPacket = 0;
+  rhythm.bass = rhythm.targetBass = 0;
+  rhythm.bands.fill(0);
+  rhythm.target.fill(0);
+  document.body.classList.remove('rhy-ambient', 'rhy-bars', 'rhy-ring', 'rhy-bars-backdrop');
+  resetRhythmGlow();
+  document.body.style.setProperty('--rhy-bass', '0');
+  clearRhythmCanvas();
+  setSharedAnalysis(false);
+  if (wasExclusive) window.api.exclTelemetry(false).catch(() => {});
+}
+
+function sizeRhythmCanvas() {
+  if (!document.body.classList.contains('rhy-bars')) return;
+  const canvas = $('#rhyCanvas');
+  const { width, height } = canvas.getBoundingClientRect();
+  const pixelsWide = Math.round(width * devicePixelRatio), pixelsHigh = Math.round(height * devicePixelRatio);
+  if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+  if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+  rhythm.pen ||= canvas.getContext('2d');
+  paintRhythmBars(S.settings.customTheme.rhythm);
+}
+
+function syncRhythm(resizeBars = false) {
+  const backend = activeRhythmBackend();
+  if (backend !== rhythm.backend) {
+    stopRhythm();
+    rhythm.backend = backend;
+    if (backend === 'exclusive') window.api.exclTelemetry(true).catch(() => {});
+    else if (backend === 'shared') setSharedAnalysis(true);
+  }
+  syncSharedAudioContext();
+  const { effects, barsMode } = S.settings.customTheme.rhythm;
+  const body = document.body;
+  const barsWereVisible = body.classList.contains('rhy-bars');
+  const wasBackdrop = body.classList.contains('rhy-bars-backdrop');
+  const ambient = body.classList.toggle('rhy-ambient', Boolean(backend && effects.ambient));
+  const bars = body.classList.toggle('rhy-bars', Boolean(backend && effects.bars));
+  const ring = body.classList.toggle('rhy-ring', Boolean(backend && effects.ring));
+  const backdrop = body.classList.toggle('rhy-bars-backdrop', bars && barsMode === 'backdrop');
+  if (!ambient) resetRhythmGlow();
+  if (!ring) body.style.setProperty('--rhy-bass', '0');
+  if (bars && (resizeBars || !barsWereVisible || backdrop !== wasBackdrop)) sizeRhythmCanvas();
+  if (!bars && barsWereVisible) clearRhythmCanvas();
+  if (backend && !rhythm.frame) rhythm.frame = requestAnimationFrame(drawRhythm);
+}
+
+function readRhythmPacket(event) {
+  if (rhythm.backend !== 'exclusive' || activeRhythmBackend() !== 'exclusive'
+      || !Array.isArray(event.bands) || event.bands.length !== 16) return;
+  const unit = value => Number.isFinite(value) ? clamp(value, 0, 1) : 0;
+  rhythm.targetBass = unit(event.bass);
+  if (S.settings.customTheme.rhythm.effects.ambient) rhythm.targetLevel = unit(event.level);
+  for (let i = 0; i < 16; i++) rhythm.target[i] = unit(event.bands[i]);
+  rhythm.lastPacket = performance.now();
+}
+
+function readSharedRhythm(ambient) {
+  if (!rhythm.analysing || rhythm.context.state !== 'running') return;
+  const { analyser, frequency, target } = rhythm;
+  analyser.getByteFrequencyData(frequency);
+  rhythm.targetBass = Math.max(frequency[1], frequency[2]) / 255;
+  if (ambient) {
+    const samples = rhythm.samples ||= new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(samples);
+    let power = 0;
+    for (const sample of samples) power += sample * sample;
+    rhythm.targetLevel = Math.min(1, Math.sqrt(power / samples.length));
+  }
+  for (let band = 0; band < 16; band++) {
+    let peak = 0;
+    for (let bin = Math.max(1, band * 8); bin < (band + 1) * 8; bin++) peak = Math.max(peak, frequency[bin]);
+    target[band] = peak / 255;
+  }
+}
+
+function smoothRhythmBand(bands, index) {
+  const last = bands.length - 1;
+  return bands[Math.max(0, index - 1)] * .1 + bands[index] * .8 + bands[Math.min(last, index + 1)] * .1;
+}
+
+function paintRhythmBars(settings) {
+  const pen = rhythm.pen;
+  if (!pen) return;
+  const { width, height } = pen.canvas;
+  const backdrop = settings.barsMode === 'backdrop';
+  const { bands } = rhythm;
+  const count = backdrop ? clamp(Math.round(width / devicePixelRatio / 28), 32, 48) : bands.length;
+  const pitch = width / count;
+  const barWidth = backdrop ? Math.min(pitch * .42, 8 * devicePixelRatio) : Math.min(pitch * .24, height * .16);
+  if (!barWidth) return;
+  const minHeight = Math.max(1, height * .04);
+  const radius = barWidth * .5;
+  const ink = S.accentInk || S.accent;
+  pen.clearRect(0, 0, width, height);
+  pen.fillStyle = ink;
+  pen.globalAlpha = settings.barOpacity;
+  pen.beginPath();
+  for (let i = 0; i < count; i++) {
+    let energy = bands[i];
+    if (backdrop) {
+      const band = i * (bands.length - 1) / (count - 1);
+      const left = Math.floor(band), right = Math.min(left + 1, bands.length - 1);
+      const mix = band - left;
+      energy = smoothRhythmBand(bands, left) * (1 - mix) + smoothRhythmBand(bands, right) * mix;
+    }
+    const h = energy * height;
+    if (h < height * .016) continue;
+    const barHeight = Math.max(h, minHeight);
+    const top = height - barHeight;
+    if (backdrop) {
+      const gradient = pen.createLinearGradient(0, height, 0, top);
+      gradient.addColorStop(0, ink + '20');
+      gradient.addColorStop(1, ink);
+      pen.fillStyle = gradient;
+      pen.beginPath();
+    }
+    pen.roundRect((i + .5) * pitch - radius, top, barWidth, barHeight, Math.min(radius, barHeight / 2));
+    if (backdrop) pen.fill();
+  }
+  if (!backdrop) pen.fill();
+}
+
+function drawRhythm(now) {
+  rhythm.frame = 0;
+  if (activeRhythmBackend() !== rhythm.backend) { syncRhythm(); return; }
+  if (!rhythm.backend) return;
+  const settings = S.settings.customTheme.rhythm;
+  const { effects } = settings;
+  if (rhythm.backend === 'shared') readSharedRhythm(effects.ambient);
+  else if (now - rhythm.lastPacket > 150) {
+    rhythm.targetBass = rhythm.targetLevel = 0;
+    rhythm.target.fill(0);
+  }
+  const intensity = clamp(settings.intensity, .2, 1.5);
+  const smoothing = clamp(settings.smoothing, .4, .92);
+  const frameSpan = rhythm.lastFrame ? (now - rhythm.lastFrame) / 16.7 : 1;
+  rhythm.lastFrame = now;
+  const keep = Math.pow(smoothing, frameSpan);
+  rhythm.bass = rhythm.bass * keep + clamp(rhythm.targetBass * intensity, 0, 1) * (1 - keep);
+  for (let i = 0; i < 16; i++) {
+    rhythm.bands[i] = rhythm.bands[i] * keep + clamp(rhythm.target[i] * intensity, 0, 1) * (1 - keep);
+  }
+  if (effects.ring) document.body.style.setProperty('--rhy-bass', rhythm.bass.toFixed(3));
+  if (effects.ambient) {
+    // 响度在低频测量饱和时仍能保留起伏，慢速基线拉开重拍与句间的落差。
+    const energy = rhythm.targetBass * .55 + Math.sqrt(rhythm.targetLevel) * .45;
+    const baseline = rhythm.glowBaseline ?? energy;
+    rhythm.glowBaseline = energy + (baseline - energy) * Math.pow(.98, frameSpan);
+    const target = clamp((Math.pow(energy, 1.25) * .52 + (energy - baseline) * 2.4) * intensity, 0, 1);
+    // 起拍快速展开，回落按平滑阻尼收拢。按帧间隔计算，保持不同刷新率下的节奏。
+    const glowKeep = Math.pow(target > rhythm.glow ? .35 : .74 + smoothing * .21, frameSpan);
+    rhythm.glow = target + (rhythm.glow - target) * glowKeep;
+    document.body.style.setProperty('--rhy-glow', rhythm.glow < .0005 ? '0' : rhythm.glow.toFixed(3));
+  }
+  if (effects.bars) paintRhythmBars(settings);
+  rhythm.frame = requestAnimationFrame(drawRhythm);
+}
+
+/* ------------------------------------------------------------------ 封面悬停动效 */
+const coverTilt = {
+  el: $('#coverTilt'), frame: 0, lastFrame: 0,
+  x: 0, y: 0, scale: 1, targetX: 0, targetY: 0, targetScale: 1
+};
+
+function coverTiltEnabled() {
+  return S.settings.customTheme.cover3d && !S.settings.lowMotion && !window.P2?.state.mini && !document.hidden;
+}
+
+function resetCoverTilt() {
+  if (!coverTilt.frame && !coverTilt.el.classList.contains('tilting')) return;
+  if (coverTilt.frame) cancelAnimationFrame(coverTilt.frame);
+  Object.assign(coverTilt, { frame: 0, lastFrame: 0, x: 0, y: 0, scale: 1, targetX: 0, targetY: 0, targetScale: 1 });
+  coverTilt.el.classList.remove('tilting');
+  for (const prop of ['--tilt-rx', '--tilt-ry', '--tilt-scale', '--sheen-x', '--sheen-y']) {
+    coverTilt.el.style.removeProperty(prop);
+  }
+}
+
+function drawCoverTilt(now) {
+  coverTilt.frame = 0;
+  if (!coverTiltEnabled()) { resetCoverTilt(); return; }
+  const { el, lastFrame, targetX, targetY, targetScale } = coverTilt;
+  const keep = Math.pow(.74, (lastFrame ? now - lastFrame : 16.7) / 16.7);
+  coverTilt.x = targetX + (coverTilt.x - targetX) * keep;
+  coverTilt.y = targetY + (coverTilt.y - targetY) * keep;
+  coverTilt.scale = targetScale + (coverTilt.scale - targetScale) * keep;
+  const settled = Math.abs(coverTilt.x - targetX) < .001 && Math.abs(coverTilt.y - targetY) < .001
+    && Math.abs(coverTilt.scale - targetScale) < .0001;
+  if (settled && targetScale === 1) { resetCoverTilt(); return; }
+  if (settled) Object.assign(coverTilt, { x: targetX, y: targetY, scale: targetScale });
+  const { x, y, scale } = coverTilt;
+  el.style.setProperty('--tilt-rx', (-y * 10) + 'deg');
+  el.style.setProperty('--tilt-ry', (x * 10) + 'deg');
+  el.style.setProperty('--tilt-scale', scale);
+  el.style.setProperty('--sheen-x', (20 - x * 24) + '%');
+  el.style.setProperty('--sheen-y', (4 - y * 18) + '%');
+  coverTilt.lastFrame = settled ? 0 : now;
+  if (!settled) coverTilt.frame = requestAnimationFrame(drawCoverTilt);
+}
+
+function bindCoverTilt() {
+  const art = coverTilt.el.parentElement;
+  function leave() {
+    if (coverTilt.targetScale === 1) return;
+    Object.assign(coverTilt, { targetX: 0, targetY: 0, targetScale: 1 });
+    if (!coverTilt.frame) coverTilt.frame = requestAnimationFrame(drawCoverTilt);
+  }
+  function move(event) {
+    if (event.pointerType !== 'mouse' || !coverTiltEnabled()) return;
+    const { left, top, right, bottom, width, height } = art.getBoundingClientRect();
+    const { clientX, clientY } = event;
+    if (!width || !height || clientX < left || clientX > right || clientY < top || clientY > bottom) {
+      leave();
+      return;
+    }
+    const x = clamp((clientX - left) * 2 / width - 1, -1, 1);
+    const y = clamp((clientY - top) * 2 / height - 1, -1, 1);
+    if (coverTilt.targetX === x && coverTilt.targetY === y && coverTilt.targetScale === 1.018) return;
+    Object.assign(coverTilt, { targetX: x, targetY: y, targetScale: 1.018 });
+    coverTilt.el.classList.add('tilting');
+    if (!coverTilt.frame) coverTilt.frame = requestAnimationFrame(drawCoverTilt);
+  }
+  art.addEventListener('pointerenter', move);
+  art.addEventListener('pointermove', move);
+  art.addEventListener('pointerleave', leave);
+  window.addEventListener('blur', resetCoverTilt);
+}

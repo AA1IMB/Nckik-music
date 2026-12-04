@@ -29,7 +29,8 @@ jobs:
 
       - name: 检查 JavaScript 语法
         run: |
-          for file in *.js core/*.js renderer/*.js; do
+          shopt -s nullglob
+          for file in *.js main/*.js core/*.js renderer/*.js renderer/modules/*.js; do
             node --check "$file"
           done
 

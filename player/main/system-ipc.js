@@ -1,0 +1,574 @@
+'use strict';
+
+const { app, ipcMain, dialog, shell, net, session } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
+const { fileURLToPath } = require('node:url');
+const ne = require('../netease');
+const bil = require('../bilibili');
+const upmeta = require('../upstream-meta');
+const { createUpdater } = require('../updater');
+const { readJSON, writeJSON, writeJSONAsync, calcDirStats, cleanDirContents } = require('../storage');
+const { DEFAULT_KEY_MAP, DEFAULT_DLYR_STYLE, normalizeKeyMap, normalizeDlyrStyle } = require('../renderer/settings-m7');
+const { createAudioExclusive } = require('../audio-exclusive');
+const { createExclusiveStreamProxy } = require('../exclusive-proxy');
+const { upstreamLyricLrc } = require('../core/lyrics.js');
+const themeCore = require('../core/theme.js');
+const { PLAYLIST_JSON_EXT, normalizePlaylistFileItems, encodePlaylist, decodePlaylist, normalizeUserLists } = require('../core/playlist-codec.js');
+const {
+  AUDIO_EXT, isLocalAudioPath, getMM, clearDirCoverCache, pickLyrics, readTrack, findLyricSidecars,
+  scanFolder, mapLimit, normalizeWatchDirs, missingLocalFile, syncWatchDirs
+} = require('./local-library');
+const { isNeKey, isBilKey } = require('./protocols');
+
+const DEFAULT_SETTINGS = {
+  theme: 'auto', volume: 0.78, shuffle: false, repeat: 'off', sinkId: '', muted: false,
+  customTheme: { ...themeCore.DEFAULT_CUSTOM_THEME },
+  lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true,
+  quality: 'exhigh',           // 网易云音质档位：standard / higher / exhigh / lossless
+  lyricTrans: true,            // 歌词翻译默认显示；没有译文的歌不受影响
+  lyricOffsets: {},            // 每首歌独立歌词时间偏移（秒），按 track.path 键存
+  closeAction: 'exit',         // 点击关闭按钮行为：exit 直接退出 / tray 最小化到系统托盘
+  taskbarProgress: true,       // 任务栏图标播放进度条
+  lowMotion: false,            // 省电 / 低动效模式（关闭非激活歌词模糊与大半径玻璃滤镜）
+  dlyrLocked: false,           // 桌面悬浮歌词鼠标穿透锁定
+  dlyrBounds: null,            // 桌面悬浮歌词上次位置与尺寸
+  dlyrStyle: DEFAULT_DLYR_STYLE,
+  keyMap: DEFAULT_KEY_MAP,
+  usbExclusive: false,         // WASAPI USB 独占输出开关（Phase 1+2：本地与在线直通）
+  exclusiveDeviceId: '',       // WASAPI 独占输出目标端点 ID（空串=默认输出端点）
+  gapless: false,              // Phase 3：原生双解码缓冲无缝播放开关（同采样率零间隙衔接）
+  replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true,
+  watchDirs: [], autoSyncDirs: true,
+  autoSourceFallback: false
+};
+
+/* ---------------- 歌单文件 ---------------- */
+const PLAYLIST_FILTERS = [
+  { name: 'Nckik 跨源歌单', extensions: ['nckik-pl.json'] },
+  { name: 'M3U8 播放列表', extensions: ['m3u8'] }
+];
+const playlistPaths = {
+  fileURLToPath: id => fileURLToPath(id),
+  resolveRelative: (filePath, id) => path.resolve(path.dirname(filePath), id),
+  basename: id => path.win32.parse(path.basename(id)).name
+};
+const ipcResultError = (e, code) => ({
+  ok: false, error: { code: e?.code || code, message: e?.message || String(e) }
+});
+
+/* 先写完所有临时文件，再用同目录重命名发布，读取方始终只看到完整的文件。 */
+async function writeTextFiles(files) {
+  const pending = [];
+  const published = [];
+  try {
+    for (const [filePath, text] of files) {
+      const tmp = path.join(path.dirname(filePath), '.nckik-' + randomUUID() + '.tmp');
+      const file = await fsp.open(tmp, 'wx');
+      pending.push([tmp, filePath]);
+      try { await file.writeFile(text, 'utf8'); }
+      finally { await file.close(); }
+    }
+    for (const [tmp, filePath] of pending.slice(0, -1)) {
+      const old = await fsp.readFile(filePath).catch(e => {
+        if (e.code !== 'ENOENT') throw e;
+        return null;
+      });
+      await fsp.rename(tmp, filePath);
+      published.push([filePath, old]);
+    }
+    await fsp.rename(...pending.at(-1));
+  } catch (e) {
+    // 原词发布失败时还原先发布的译文，保留重试前的两份歌词。
+    for (const [filePath, old] of published.reverse()) {
+      if (old === null) await fsp.unlink(filePath);
+      else await writeTextFiles([[filePath, old]]);
+    }
+    throw e;
+  } finally {
+    await Promise.all(pending.map(([tmp]) => fsp.unlink(tmp).catch(() => {})));
+  }
+}
+
+function normalizeSettings(s) {
+  const st = { ...DEFAULT_SETTINGS, ...s };
+  st.watchDirs = normalizeWatchDirs(st.watchDirs);
+  st.keyMap = normalizeKeyMap(st.keyMap);
+  st.dlyrStyle = normalizeDlyrStyle(st.dlyrStyle);
+  st.customTheme = themeCore.normalizeCustomTheme(st.customTheme);
+  st.autoSourceFallback = Boolean(st.autoSourceFallback);
+  return st;
+}
+
+function createSystemIpc(ctx) {
+  const { baseDir, appVersion: APP_VERSION, logCrash, cache, defaultCacheDir, startupCacheDir, getConfiguredCacheDir } = ctx;
+  const { userDir, settingsPath, libraryPath, userListsPath, playPosPath, cacheConfigPath } = ctx.paths;
+  const scanState = { busy: false, abort: false };
+
+  /* ---------------- 持久化（实现见 storage.js） ---------------- */
+  function readPlayPosFile() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(playPosPath, 'utf8'));
+      if (raw && typeof raw === 'object' && typeof raw.id === 'string' && raw.id) return raw;
+    } catch {}
+    return null;
+  }
+
+  let cachedPlaybackSettings = null;
+  function playbackSettings() {
+    return cachedPlaybackSettings || readJSON(settingsPath, {}) || {};
+  }
+  function refreshPlaybackSettings(s) {
+    cachedPlaybackSettings = {
+      upstream: s?.upstream || {},
+      dlyrBounds: s?.dlyrBounds || null
+    };
+  }
+
+  function applySavedSettings(s) {
+    refreshPlaybackSettings(s);
+    // 音质档位不只是界面开关：neaudio / upaudio / 回环微代理在解析地址时共用主进程这一份。
+    if (s && s.quality) ctx.protocols.setGlobalQuality(s.quality);
+    if (s && (s.closeAction === 'tray' || s.closeAction === 'exit')) ctx.closeAction = s.closeAction;
+  }
+
+  /* ---------------- 软件缓存目录管理（自定义位置 / 体积统计 / 清理） ---------------- */
+  async function buildCacheInfo() {
+    const dir = getConfiguredCacheDir();
+    const { configuredDir } = cache;
+    const isCustom = !!configuredDir && path.resolve(configuredDir) !== path.resolve(defaultCacheDir);
+    const pendingRestart = path.resolve(dir) !== path.resolve(startupCacheDir);
+    const stCur = await calcDirStats(dir);
+    const stActive = pendingRestart ? await calcDirStats(startupCacheDir) : { bytes: 0, files: 0 };
+    return {
+      ok: true,
+      dir,
+      activeDir: startupCacheDir,
+      defaultDir: defaultCacheDir,
+      isCustom,
+      pendingRestart,
+      bytes: stCur.bytes + stActive.bytes,
+      files: stCur.files + stActive.files
+    };
+  }
+
+  async function applyCacheDir(rawDir) {
+    const input = String(rawDir || '').trim();
+    if (!input) {
+      return { ok: false, error: { code: 'CACHE_BAD_DIR', message: '请选择有效的文件夹路径' } };
+    }
+    const resolved = path.resolve(input);
+    try {
+      await fsp.mkdir(resolved, { recursive: true });
+      const probe = path.join(resolved, `.nckik-write-${process.pid}-${Date.now()}.tmp`);
+      await fsp.writeFile(probe, 'ok');
+      await fsp.unlink(probe);
+      await fsp.mkdir(path.join(resolved, 'http'), { recursive: true });
+      await fsp.mkdir(path.join(resolved, 'updates'), { recursive: true });
+    } catch (e) {
+      return { ok: false, error: { code: 'CACHE_NOT_WRITABLE', message: '该目录不可写入：' + ((e && e.message) || e) } };
+    }
+    const sameDefault = resolved.toLowerCase() === path.resolve(defaultCacheDir).toLowerCase();
+    cache.configuredDir = sameDefault ? '' : resolved;
+    await writeJSONAsync(cacheConfigPath, { cacheDir: cache.configuredDir }, true);
+    return buildCacheInfo();
+  }
+
+  function registerLibraryIpc() {
+    const { send } = ctx.windowShell;
+
+    ipcMain.handle('dialog:files', async () => {
+      if (!ctx.win || ctx.win.isDestroyed()) return [];
+      const r = await dialog.showOpenDialog(ctx.win, {
+        title: '选择音乐文件', properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '音频', extensions: [...AUDIO_EXT].map(e => e.slice(1)) }]
+      });
+      return r.canceled ? [] : r.filePaths;
+    });
+
+    ipcMain.handle('dialog:folder', async () => {
+      if (!ctx.win || ctx.win.isDestroyed()) return [];
+      const r = await dialog.showOpenDialog(ctx.win, { title: '选择音乐文件夹', properties: ['openDirectory'] });
+      return r.canceled ? [] : r.filePaths;
+    });
+
+    ipcMain.handle('playlist:export', async (_e, arg) => {
+      if (!ctx.win || ctx.win.isDestroyed()) return { ok: true, canceled: true };
+      try {
+        if (!Array.isArray(arg?.items)) throw new Error('歌单曲目格式无效');
+        const items = normalizePlaylistFileItems(arg.items);
+        const r = await dialog.showSaveDialog(ctx.win, {
+          title: '导出播放列表', defaultPath: '播放列表', filters: PLAYLIST_FILTERS
+        });
+        if (r.canceled || !r.filePath) return { ok: true, canceled: true };
+        let filePath = r.filePath;
+        const format = /\.m3u8$/i.test(filePath) ? 'm3u8' : 'json';
+        if (format === 'json' && !filePath.toLowerCase().endsWith(PLAYLIST_JSON_EXT)) filePath += PLAYLIST_JSON_EXT;
+        await writeTextFiles([[filePath, encodePlaylist(items, format)]]);
+        return { ok: true, filePath, count: items.length, format };
+      } catch (e) { return ipcResultError(e, 'E_PLAYLIST_EXPORT'); }
+    });
+
+    ipcMain.handle('playlist:import', async () => {
+      if (!ctx.win || ctx.win.isDestroyed()) return { ok: true, canceled: true };
+      try {
+        const r = await dialog.showOpenDialog(ctx.win, {
+          title: '导入播放列表', properties: ['openFile'],
+          filters: [PLAYLIST_FILTERS[0], { name: 'M3U 播放列表', extensions: ['m3u8', 'm3u'] }]
+        });
+        if (r.canceled || !r.filePaths?.length) return { ok: true, canceled: true };
+        const [filePath] = r.filePaths;
+        const format = filePath.toLowerCase().endsWith(PLAYLIST_JSON_EXT) ? 'json' : 'm3u8';
+        if (format === 'm3u8' && !/\.m3u8?$/i.test(filePath)) throw new Error('不支持这种歌单格式');
+        const items = decodePlaylist(await fsp.readFile(filePath, 'utf8'), format, filePath, playlistPaths);
+        return { ok: true, items, format, filePath };
+      } catch (e) { return ipcResultError(e, 'E_PLAYLIST_IMPORT'); }
+    });
+
+    ipcMain.handle('scan:cancel', () => { scanState.abort = true; return true; });
+
+    ipcMain.handle('lib:scan', async (_e, { files = [], dirs = [] } = {}) => {
+      if (scanState.busy) return [];
+      scanState.busy = true;
+      scanState.abort = false;
+      const out = [];
+      try {
+        const all = new Map();
+        // 拖进来的路径可能是文件也可能是目录，两种都收。
+        for (const f of files) {
+          if (scanState.abort) return out;
+          try {
+            const st = await fsp.stat(f);
+            if (st.isDirectory()) {
+              for (const file of await scanFolder(f)) if (!all.has(file)) all.set(file, null);
+            } else if (st.isFile() && AUDIO_EXT.has(path.extname(f).toLowerCase())) all.set(f, st);
+          } catch {}
+        }
+        for (const d of dirs) {
+          if (scanState.abort) return out;
+          for (const file of await scanFolder(d)) if (!all.has(file)) all.set(file, null);
+        }
+        const list = [...all];
+        let done = 0;
+        send('scan:progress', { done: 0, total: list.length });
+        await mapLimit(list, 6, async ([f, st]) => {
+          if (scanState.abort) return;
+          const t = await readTrack(f, false, st);
+          if (scanState.abort) return;
+          out.push(t);
+          done++;
+          if (done % 8 === 0 || done === list.length) send('scan:progress', { done, total: list.length });
+        });
+      } finally {
+        scanState.busy = false;
+      }
+      return out;
+    });
+
+    ipcMain.handle('lib:syncDirs', (_e, { dirs, known } = {}) => {
+      if (!known || typeof known !== 'object' || Array.isArray(known)) {
+        const library = readJSON(libraryPath, []);
+        known = Object.fromEntries((Array.isArray(library) ? library : [])
+          .filter(t => isLocalAudioPath(t?.path))
+          .map(t => [t.path, { mtimeMs: t.mtimeMs, size: t.size }]));
+      }
+      return syncWatchDirs(dirs, known);
+    });
+
+    ipcMain.handle('lib:pruneMissing', async (_e, paths) => {
+      const local = [...new Set((Array.isArray(paths) ? paths : []).filter(isLocalAudioPath))];
+      const missing = [];
+      await mapLimit(local, 6, async file => {
+        if (await missingLocalFile(file)) missing.push(file);
+      });
+      return { ok: true, missing, checked: local.length };
+    });
+
+    ipcMain.handle('track:detail', async (_e, file) => {
+      // 远程音源的封面/时长在搜索与详情阶段已经拿到，没有本地文件可解析
+      if (isNeKey(file)) return { source: 'netease' };
+      if (isBilKey(file) || (typeof file === 'string' && file.startsWith('bil:'))) return { source: 'bilibili' };
+      return readTrack(file, true);
+    });
+  }
+
+  function registerSettingsIpc() {
+    ipcMain.handle('track:lyric', async (_e, file) => {
+      /* 上游曲目（kg:<hash> / qq:<mid>）的歌词同样在这里返回，
+       * 渲染层不用为「歌词从哪来」分叉。 */
+      if (typeof file === 'string' && /^(kg|qq):/.test(file)) {
+        try {
+          const meta = await ctx.sources.upstreamMetaOf(file, '', { needCover: false });
+          const text = upstreamLyricLrc(meta.lyric);
+          /* 译文与原文同形（都是 LRC 文本），渲染层用既有的 mergeTranslation 按时间轴对齐 */
+          const tr = upstreamLyricLrc(meta.trans);
+          return { text, tr, source: file.slice(0, 2) === 'kg' ? '酷狗' : 'QQ 音乐', note: text ? '' : '这首歌上游没有提供歌词' };
+        } catch (e) {
+          return { text: '', source: '', note: String((e && e.message) || e) };
+        }
+      }
+      if (isNeKey(file)) {
+        try { return await ne.lyric(Number(file.slice(3))); }
+        catch (e) { return { text: '', source: '', note: String((e && e.message) || e) }; }
+      }
+      if (typeof file === 'string' && file.startsWith('bil:')) {
+        // 视频没有歌词接口：明确说「没有」，别让界面一直转圈等一个不会来的结果
+        return { text: '', source: '', note: '哔哩哔哩视频没有歌词' };
+      }
+      const { side, trSide } = await findLyricSidecars(file);
+      const readTr = async () => {
+        if (!trSide) return '';
+        try { return await fsp.readFile(trSide, 'utf8'); } catch { return ''; }
+      };
+      if (side) {
+        try {
+          return { text: await fsp.readFile(side, 'utf8'), tr: await readTr(), source: path.basename(side) };
+        } catch {}
+      }
+      // 只取歌词：不解析封面、不读时长，比整条 readTrack 轻得多
+      try {
+        const mm = await getMM();
+        const meta = await mm.parseFile(file, { duration: false, skipCovers: true });
+        const { text, tr } = pickLyrics(meta.common, true);
+        return { text, tr, source: text ? '内嵌' : '' };
+      } catch { return { text: '', source: '' }; }
+    });
+
+    ipcMain.handle('settings:get', () => {
+      const st = normalizeSettings(readJSON(settingsPath, {}));
+      const sep = readPlayPosFile();
+      if (sep) {
+        const curAt = (st.playPos && Number(st.playPos.at)) || 0;
+        const sepAt = Number(sep.at) || 0;
+        if (!st.playPos || sepAt >= curAt) st.playPos = sep;
+      }
+      return st;
+    });
+
+    ipcMain.handle('settings:set', async (_e, s) => {
+      applySavedSettings(s);
+      await writeJSONAsync(settingsPath, normalizeSettings(s), true);
+      return true;
+    });
+
+    ipcMain.on('playpos:set', (_e, pos) => {
+      const clean = (pos && typeof pos === 'object' && typeof pos.id === 'string' && pos.id)
+        ? { id: pos.id, t: Number(pos.t) || 0, at: Number(pos.at) || Date.now() }
+        : null;
+      writeJSONAsync(playPosPath, clean, false);
+    });
+
+    ipcMain.handle('library:get', () => readJSON(libraryPath, []));
+    ipcMain.handle('library:set', async (_e, list) => {
+      if (!Array.isArray(list)) return false;
+      await writeJSONAsync(libraryPath, list.map(({ cover, ...rest }) => rest), false);
+      return true;
+    });
+
+    /* 关窗前等待主进程提交最后的快照，覆盖 200ms 防抖窗口内的改动。 */
+    ipcMain.on('settings:set-sync', (e, s) => {
+      if (s && typeof s === 'object') {
+        writeJSON(settingsPath, normalizeSettings(s), true);
+        if (s.playPos && typeof s.playPos === 'object' && s.playPos.id) {
+          writeJSON(playPosPath, { id: s.playPos.id, t: Number(s.playPos.t) || 0, at: Number(s.playPos.at) || Date.now() }, false);
+        } else if (s.playPos === null) {
+          writeJSON(playPosPath, null, false);
+        }
+        applySavedSettings(s);
+      }
+      e.returnValue = true;
+    });
+    ipcMain.on('library:set-sync', (e, list) => {
+      if (Array.isArray(list)) writeJSON(libraryPath, list.map(({ cover, ...rest }) => rest), false);
+      e.returnValue = true;
+    });
+  }
+
+  function registerListsIpc() {
+    ipcMain.handle('lists:get', () => {
+      const raw = readJSON(userListsPath, null);
+      const lists = normalizeUserLists(raw);
+      if (raw?.version === 1) writeJSON(userListsPath, lists, false);
+      return lists;
+    });
+    ipcMain.handle('lists:set', async (_e, data) => {
+      await writeJSONAsync(userListsPath, normalizeUserLists(data), false);
+      return true;
+    });
+    ipcMain.on('lists:set-sync', (e, data) => {
+      writeJSON(userListsPath, normalizeUserLists(data), false);
+      e.returnValue = true;
+    });
+  }
+
+  function registerAppVersionIpc() {
+    ipcMain.handle('app:version', () => APP_VERSION);
+  }
+
+  function registerWindowAndSystemIpc() {
+    const {
+      send, syncMainWindowVisibility, setFullscreen, setMiniMode, checkElevated, registerKeys, clearKeys, thumbar, desktopLyric, appTray
+    } = ctx.windowShell;
+    const { upResolve, upCache, invalidateUpstreamAudio } = ctx.protocols;
+
+    ipcMain.handle('win:min', () => { if (ctx.win && !ctx.win.isDestroyed()) ctx.win.minimize(); });
+    ipcMain.handle('win:max', () => {
+      if (!ctx.win || ctx.win.isDestroyed()) return false;
+      if (ctx.win.isFullScreen() || ctx.windowShell.isMini) return false;          // 全屏或迷你模式下最大化没有意义，忽略
+      if (ctx.win.isMaximized()) ctx.win.unmaximize(); else ctx.win.maximize();
+      return ctx.win.isMaximized();
+    });
+    ipcMain.handle('win:close', () => { if (ctx.win && !ctx.win.isDestroyed()) ctx.win.close(); });
+    ipcMain.handle('win:fullscreen', (_e, on) => setFullscreen(!!on));
+    ipcMain.handle('win:fullscreen:get', () => !!ctx.win && !ctx.win.isDestroyed() && ctx.win.isFullScreen());
+    ipcMain.handle('win:mini', (_e, on) => setMiniMode(!!on));
+    ipcMain.handle('win:mini:get', () => ctx.windowShell.isMini);
+    ipcMain.on('win:state:request', e => {
+      if (ctx.win && !ctx.win.isDestroyed() && e.sender === ctx.win.webContents) syncMainWindowVisibility();
+    });
+    ipcMain.on('win:progress', (_e, p) => {
+      if (!p || typeof p !== 'object') { thumbar.setProgress(-1, 'none'); return; }
+      thumbar.setProgress(p.progress, p.mode || 'normal');
+    });
+    ipcMain.handle('sys:elevation', () => checkElevated());
+    ipcMain.handle('tray:info', () => ({ ready: appTray.isReady(), closeAction: ctx.closeAction }));
+
+    /* ---------------- 桌面悬浮歌词 IPC ---------------- */
+    ipcMain.handle('dlyr:open', (_e, opts) => desktopLyric.open(opts || {}));
+    ipcMain.handle('dlyr:close', () => desktopLyric.close());
+    ipcMain.handle('dlyr:toggle', (_e, opts) => desktopLyric.toggle(opts || {}));
+    ipcMain.handle('dlyr:lock', (_e, on) => desktopLyric.applyLock(!!on));
+    ipcMain.handle('dlyr:get', () => desktopLyric.getState());
+    ipcMain.on('dlyr:push', (_e, payload) => { desktopLyric.push(payload); });
+    ipcMain.on('dlyr:cmd', (_e, cmd) => {
+      if (cmd === 'prev' || cmd === 'toggle' || cmd === 'next') send('player:cmd', cmd);
+      else if (cmd === 'font-up' || cmd === 'font-down') send('player:cmd', 'dlyr:' + cmd);
+    });
+
+    ipcMain.on('player:state', (_e, st) => {
+      thumbar.updatePlayState(st);
+      appTray.updateState({
+        playing: !!(st && st.playing),
+        title: (st && typeof st.title === 'string') ? st.title.trim() : '',
+        artist: (st && typeof st.artist === 'string') ? st.artist.trim() : ''
+      });
+    });
+
+    /* ---------------- WASAPI USB 独占音频后端（nckik-audio.exe 懒启动） ---------------- */
+    const audioExclusive = ctx.audioExclusive = createAudioExclusive({
+      app,
+      baseDir,
+      userDir,
+      send,
+      logCrash
+    });
+    const exclusiveProxy = ctx.exclusiveProxy = createExclusiveStreamProxy({
+      net,
+      ne,
+      bil,
+      upResolve,
+      upCache,
+      log: (...a) => console.log('[excl-proxy]', ...a)
+    });
+    ipcMain.handle('excl:status', () => ({ ...audioExclusive.status(), proxy: exclusiveProxy.status() }));
+    ipcMain.handle('excl:devices', () => audioExclusive.listDevices());
+    ipcMain.handle('excl:stream-url', (_e, arg) => exclusiveProxy.createStreamUrl(arg && arg.key, arg && arg.codec));
+    ipcMain.handle('excl:load', (_e, arg) => audioExclusive.load(arg || {}));
+    ipcMain.handle('excl:play', () => audioExclusive.play());
+    ipcMain.handle('excl:pause', () => audioExclusive.pause());
+    ipcMain.handle('excl:stop', () => audioExclusive.stop());
+    ipcMain.handle('excl:seek', (_e, time) => audioExclusive.seek(time));
+    ipcMain.handle('excl:volume', (_e, arg = {}) => audioExclusive.setVolume(arg?.volume, arg?.muted, arg?.rgGain, arg?.next));
+    ipcMain.handle('excl:queue-next', (_e, arg) => audioExclusive.queueNext(arg || {}));
+    ipcMain.handle('excl:clear-next', () => audioExclusive.clearNext());
+    ipcMain.handle('excl:telemetry', (_e, enabled) => audioExclusive.setTelemetry(
+      enabled === true && !!ctx.win && !ctx.win.isDestroyed() && ctx.win.isVisible() && !ctx.win.isMinimized()
+    ));
+
+    /* ---------------- 检查更新与播放器内更新（GitHub Releases） ---------------- */
+    const updater = createUpdater({
+      app,
+      net,
+      shell,
+      userDir,
+      getUpdatesDir: () => path.join(getConfiguredCacheDir(), 'updates'),
+      sendProgress: (p) => send('upd:progress', p),
+      logError: (where, err) => logCrash(where, err)
+    });
+    ipcMain.handle('upd:check', () => updater.check());
+    ipcMain.handle('upd:download', (_e, arg) => updater.download(arg || {}));
+    ipcMain.handle('upd:cancel', () => updater.cancel());
+    ipcMain.handle('upd:install', (_e, arg) => updater.install(arg || {}));
+    ipcMain.handle('upd:open', (_e, url) => updater.openRelease(url));
+    ipcMain.handle('upd:reveal', (_e, filePath) => updater.reveal(filePath));
+
+    ipcMain.handle('cache:info', () => buildCacheInfo());
+    ipcMain.handle('cache:set', (_e, dir) => applyCacheDir(dir));
+    ipcMain.handle('cache:pick', async () => {
+      if (!ctx.win || ctx.win.isDestroyed()) return { ok: false, error: { code: 'CACHE_NO_WIN', message: '窗口不可用' } };
+      const r = await dialog.showOpenDialog(ctx.win, {
+        title: '选择缓存保存位置',
+        defaultPath: getConfiguredCacheDir(),
+        properties: ['openDirectory', 'createDirectory']
+      });
+      if (r.canceled || !r.filePaths || !r.filePaths.length) return { ok: true, canceled: true };
+      return applyCacheDir(r.filePaths[0]);
+    });
+    ipcMain.handle('cache:reset', async () => {
+      cache.configuredDir = '';
+      await writeJSONAsync(cacheConfigPath, { cacheDir: '' }, true);
+      return buildCacheInfo();
+    });
+    ipcMain.handle('cache:open', async () => {
+      const dir = getConfiguredCacheDir();
+      try { await fsp.mkdir(dir, { recursive: true }); } catch {}
+      const err = await shell.openPath(dir);
+      return err ? { ok: false, error: { code: 'CACHE_OPEN_FAILED', message: err } } : { ok: true, dir };
+    });
+    ipcMain.handle('cache:clear', async () => {
+      const before = await buildCacheInfo();
+      try { await session.defaultSession.clearCache(); } catch {}
+      try { ctx.sources.clearThumbCache(); } catch {}
+      clearDirCoverCache();
+      upmeta.clearCache();
+      ne.clearCoverCache();
+      bil.clearCoverCache();
+      invalidateUpstreamAudio();
+      const dirs = new Set([path.resolve(getConfiguredCacheDir()), path.resolve(startupCacheDir)]);
+      for (const d of dirs) {
+        await cleanDirContents(path.join(d, 'updates'));
+        await cleanDirContents(path.join(d, 'http'));
+      }
+      const after = await buildCacheInfo();
+      return { ...after, clearedBytes: Math.max(0, before.bytes - after.bytes) };
+    });
+
+    ipcMain.handle('keys:register', (_e, list, report = false) => registerKeys(list, report));
+    ipcMain.handle('keys:clear', () => clearKeys());
+
+    /* ---------------- 关联文件 ---------------- */
+    ipcMain.handle('app:consume-open-files', e => {
+      if (!ctx.win || e.sender !== ctx.win.webContents) return [];
+      ctx.openFiles.ready = true;
+      const files = ctx.openFiles.pending;
+      ctx.openFiles.pending = [];
+      return files;
+    });
+  }
+
+  return {
+    readPlayPosFile,
+    playbackSettings,
+    refreshPlaybackSettings,
+    applySavedSettings,
+    registerLibraryIpc,
+    registerSettingsIpc,
+    registerListsIpc,
+    registerAppVersionIpc,
+    registerWindowAndSystemIpc
+  };
+}
+
+module.exports = { createSystemIpc, DEFAULT_SETTINGS, normalizeSettings, ipcResultError, writeTextFiles };
