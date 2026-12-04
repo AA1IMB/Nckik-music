@@ -73,6 +73,7 @@
   function applyMiniState(on) {
     P2.mini = !!on;
     document.body.classList.toggle('mini', P2.mini);
+    syncThemeMotion();
     const btn = el('#btnMini');
     if (btn) btn.title = P2.mini ? '还原主窗口 (M)' : '迷你模式 (M)';
     if (P2.mini) {

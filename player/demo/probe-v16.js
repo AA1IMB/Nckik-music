@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { isDeepStrictEqual, promisify } = require('node:util');
-const { DEFAULT_CUSTOM_THEME, encodeThemeFile } = require('../core/theme');
+const { DEFAULT_CUSTOM_THEME } = require('../core/theme');
 
 const prefix = 'nckik-v16-';
 const restartArg = process.argv.indexOf('--probe-font-restart');
@@ -53,10 +53,17 @@ const read = filePath => JSON.parse(fs.readFileSync(filePath, 'utf8'));
 const js = code => win.webContents.executeJavaScript(code, true);
 const click = selector => js(`$(${json(selector)}).click(); void 0`);
 const segment = (id, value) => click(`#${id} button[data-value="${value}"]`);
+const toggleEffect = effect => click(`#segRhythmStyle button[data-effect="${effect}"]`);
 const input = (id, value, event = 'input') =>
   js(`(() => { const el = $(${json('#' + id)}); el.value = ${json(String(value))}; el.dispatchEvent(new Event(${json(event)}, { bubbles: true })); })()`);
 const css = key => `getComputedStyle(document.body).getPropertyValue(${json('--' + key)}).trim()`;
 const active = (id, value) => `$(${json('#' + id + ' .on')})?.dataset.value === ${json(value)}`;
+const effectNames = ['ambient', 'bars', 'ring'];
+const selectedEffects = selected => `$$('#segRhythmStyle button').every(button => {
+  const on = ${json(selected)}.includes(button.dataset.effect);
+  return button.getAttribute('aria-pressed') === String(on) && button.classList.contains('on') === on
+    && S.settings.customTheme.rhythm.effects[button.dataset.effect] === on;
+})`;
 const faceCount = "[...document.fonts].filter(face => face.family === 'NckikImportedFont').length";
 const systemFont = `(${faceCount}) === 0 && !${css('font-ui')}.includes('NckikImportedFont')
   && $('#aboutFont').textContent.startsWith('系统默认')`;
@@ -86,8 +93,8 @@ async function expect(name, expression, timeout) {
   const ok = await until(() => js('Boolean(' + expression + ')'), timeout);
   const detail = ok ? undefined : await js(`({
     pane: $('#setNav .on')?.dataset.sec, src: audio.currentSrc, paused: audio.paused, mediaError: audio.error?.message,
-    backend: rhythm.backend, audioContext: rhythm.context?.state, style: document.body.dataset.rhythm,
-    bass: ${css('rhy-bass')}, theme: S.settings?.customTheme, status: $('#themeStatus').textContent,
+    backend: rhythm.backend, audioContext: rhythm.context?.state, bodyClasses: document.body.className,
+    bass: ${css('rhy-bass')}, glow: ${css('rhy-glow')}, theme: S.settings?.customTheme, status: $('#themeStatus').textContent,
     fontReadout: $('#themeFontName').textContent, aboutFont: $('#aboutFont').textContent
   })`).catch(() => undefined);
   check(name, ok, detail);
@@ -403,19 +410,23 @@ async function probeTheme() {
   const invalid = await js(`api.importTheme({ filePath: ${json(openPath)} })`);
   check('拒绝无效 JSON', !invalid.ok && /JSON/.test(invalid.error), invalid);
   for (const tampered of [{ fontFamily: 'Arial; color:red' }, { customBase: 'var(--injected)' }, { bgImage: photo },
-    { fontFile: fonts.ttf }, { fontFile: 'url(file:///字体.ttf)' }, { rhythm: { barScale: 3 } }]) {
+    { fontFile: fonts.ttf }, { fontFile: 'url(file:///字体.ttf)' }, { cover3d: 1 }, { rhythm: { barScale: 3 } }]) {
     fs.writeFileSync(openPath, json({ ...exported, theme: { ...exported.theme, ...tampered } }));
     const invalid = await js(`api.importTheme({ filePath: ${json(openPath)} })`);
     check('严格拒绝主题字段 ' + Object.keys(tampered)[0], !invalid.ok && !!invalid.error, invalid);
   }
   await probeUnavailableFont();
-  openPath = file('有效.nckik-theme.json');
-  fs.writeFileSync(openPath, encodeThemeFile({ preset: 'warm-paper', radius: 9, fontFamily: 'Segoe UI', rhythm: { barScale: .77 } }, '1.6.0'));
+  openPath = file('旧版.nckik-theme.json');
+  fs.writeFileSync(openPath, json({ schema: 'nckik-theme', version: 1, appVersion: '1.6.0', theme: {
+    preset: 'warm-paper', radius: 9, fontFamily: 'Segoe UI', rhythm: { enabled: true, style: 'bars', barScale: .77 }
+  } }));
   await click('#btnThemeImport');
-  await expect('合法主题经设置导入并实时应用', `$('#themeStatus').textContent === '主题已导入'
+  await expect('导入旧版 1.6.0 主题并将 style 迁移为独立频谱开关', `$('#themeStatus').textContent === '主题已导入'
     && ${active('segThemePreset', 'warm-paper')} && ${css('r')} === '9px' && $('#bgPhotoLayer').hidden
     && S.settings.customTheme.fontFile === '' && (${faceCount}) === 0 && ${css('rhy-bar-scale')} === '0.77'
-    && $('#rngRhythmSize').nextElementSibling.value === '77%'`);
+    && $('#rngRhythmSize').nextElementSibling.value === '77%' && ${selectedEffects(['bars'])}
+    && S.settings.customTheme.rhythm.enabled && !Object.hasOwn(S.settings.customTheme.rhythm, 'style')
+    && ${active('segRhythmBarsMode', 'compact')} && $('#rngRhythmOpacity').nextElementSibling.value === '45%'`);
   await pickFont(fonts.ttf);
   await click('#btnThemeReset');
   check('一键恢复默认外观', isDeepStrictEqual(await js('S.settings.customTheme'), DEFAULT_CUSTOM_THEME)
@@ -462,18 +473,25 @@ async function probeBackup() {
   await expect('导出备份前已选本机图片', `S.settings.customTheme.bgImage === ${json(photo)}`);
   await pickFont(fonts.woff2);
   await segment('segThemePreset', 'mist');
-  await segment('segRhythmStyle', 'ring');
+  await toggleEffect('bars');
+  await toggleEffect('ring');
+  await segment('segRhythmBarsMode', 'backdrop');
+  await input('rngRhythmOpacity', 65);
   await input('rngRhythmIntensity', 1.32);
   await input('rngRhythmSmooth', .86);
   await input('rngRhythmSize', 165);
   await click('#swRhythm');
+  await click('#swCover3d');
   savePath = file('备份.nckik-backup.json');
   await click('#setNav [data-sec=secCache]');
   await click('#btnBackupExport');
   await expect('设置内导出备份成功', "$('#backupStatus').textContent.includes('已导出')");
   const { customTheme } = read(savePath).settings;
-  check('备份包含主题与律动设置，剥离本机路径和字体内容', customTheme.preset === 'mist' && hasNoLocalAssets(savePath, customTheme)
-    && isDeepStrictEqual(customTheme.rhythm, { enabled: true, style: 'ring', intensity: 1.32, smoothing: .86, barScale: 1.65 }), customTheme);
+  check('备份包含三特效组合、通栏及 3D 封面，剥离本机路径和字体内容', customTheme.preset === 'mist'
+    && customTheme.cover3d === true && hasNoLocalAssets(savePath, customTheme) && isDeepStrictEqual(customTheme.rhythm, {
+      enabled: true, effects: { ambient: true, bars: true, ring: true }, barsMode: 'backdrop',
+      barScale: 1.65, barOpacity: .65, intensity: 1.32, smoothing: .86
+    }), customTheme);
   for (const [mode, button] of [['merge', 'Merge'], ['overwrite', 'Overwrite']]) {
     await click('#setNav [data-sec=secTheme]');
     await click('#btnThemeReset');
@@ -487,7 +505,9 @@ async function probeBackup() {
     await expect('备份进入导入确认', "!$('#backupImportBox').hidden");
     await click('#btnBackup' + button);
     await expect('备份' + (mode === 'merge' ? '合并' : '覆盖') + '后立即更新外观与律动控件', `
-      ${active('segThemePreset', 'mist')} && ${css('base')} === '#171f29' && ${active('segRhythmStyle', 'ring')}
+      ${active('segThemePreset', 'mist')} && ${css('base')} === '#171f29' && ${selectedEffects(effectNames)}
+      && ${active('segRhythmBarsMode', 'backdrop')} && $('#rngRhythmOpacity').nextElementSibling.value === '65%'
+      && $('#swCover3d').getAttribute('aria-checked') === 'true'
       && $('#swRhythm').getAttribute('aria-checked') === 'true' && $('#rngRhythmIntensity').value === '1.32'
       && $('#rngRhythmSmooth').value === '0.86' && $('#rngRhythmSize').nextElementSibling.value === '165%'
       && ${css('rhy-bar-scale')} === '1.65' && S.settings.customTheme.bgImage === ${json(mode === 'merge' ? otherPhoto : '')}
@@ -501,27 +521,129 @@ async function probeBackup() {
   await click('#btnThemeReset');
 }
 
+async function probeCoverTilt() {
+  const artBounds = async () => js(`(() => {
+    const { left, top, width, height } = $('.cover-art').getBoundingClientRect();
+    return { left, top, width, height };
+  })()`);
+  const tint = (key, element = '#coverTilt') => `parseFloat(getComputedStyle($(${json(element)})).getPropertyValue('--${key}'))`;
+  const resting = `!coverTilt.frame && getComputedStyle($('#coverTilt')).transform === 'none'
+    && ${tint('tilt-rx')} === 0 && ${tint('tilt-ry')} === 0 && ${tint('tilt-scale')} === 1`;
+  const tilted = `getComputedStyle($('#coverTilt')).transform.startsWith('matrix3d') && ${tint('tilt-scale')} > 1.01`;
+  const moveMouse = (x, y) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const hover = async (x, y) => {
+    const box = await artBounds();
+    await moveMouse(box.left + box.width * x, box.top + box.height * y);
+  };
+  await js('closeDrawers(); void 0');
+  win.webContents.debugger.attach('1.3');
+  try {
+    await hover(.24, .24);
+    check('3D 封面默认关闭，真实指针悬停无倾斜', await js(`(${resting}) && $('#swCover3d').getAttribute('aria-checked') === 'false'`));
+    await moveMouse(4, 70);
+    await click('#swCover3d');
+    await moveMouse(6, 94);
+    check('开启后在封面外移动指针不触发倾斜', await js(`(${resting}) && $('#swCover3d').getAttribute('aria-checked') === 'true'`));
+    await hover(.24, .24);
+    await expect('左上角倾斜并将高光向右下移动，收敛后停止 rAF', `(${tilted}) && !coverTilt.frame
+      && ${tint('tilt-rx')} > 4 && ${tint('tilt-ry')} < -4
+      && ${tint('sheen-x', '.coversheen')} > 20 && ${tint('sheen-y', '.coversheen')} > 4`);
+    await hover(.76, .76);
+    await expect('右下角向相反方向倾斜并将高光向左上移动', `(${tilted}) && !coverTilt.frame
+      && ${tint('tilt-rx')} < -4 && ${tint('tilt-ry')} > 4
+      && ${tint('sheen-x', '.coversheen')} < 20 && ${tint('sheen-y', '.coversheen')} < 4`);
+    await moveMouse(4, 70);
+    await expect('指针离开封面后归零并停止 rAF', `(${resting})
+      && ${tint('sheen-x', '.coversheen')} === 20 && ${tint('sheen-y', '.coversheen')} === 4`);
+    await hover(.24, .24);
+    await expect('再次进入封面时恢复倾斜', tilted);
+    await click('#swLowMotion');
+    check('开启低动效时立即复位并取消待执行 rAF', await js(resting));
+    await hover(.76, .76);
+    check('低动效阻止后续封面悬停', await js(resting));
+    await click('#swLowMotion');
+    await hover(.24, .24);
+    await expect('关闭低动效后恢复 3D 封面', tilted);
+    await js("window.dispatchEvent(new Event('blur')); void 0");
+    check('窗口失焦立即复位', await js(resting));
+    await hover(.76, .76);
+    await expect('失焦复位后仍可跟随新的封面指针事件', tilted);
+    await js("Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); void 0");
+    check('页面隐藏时立即复位', await js(resting));
+    await js("delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); void 0");
+    await hover(.24, .24);
+    await expect('页面恢复后响应新的封面指针事件', tilted);
+    await click('#btnMini');
+    await expect('进入迷你模式时复位封面并停止 rAF', `window.P2.state.mini && (${resting})`);
+    await click('#miniExpand');
+    await expect('退出迷你模式后封面保持静止', `!window.P2.state.mini && (${resting})`);
+    await hover(.76, .76);
+    await expect('退出迷你模式后可以重新悬停', tilted);
+    await click('#swCover3d');
+    check('关闭 3D 封面立即复位', await js(resting));
+  } finally {
+    win.webContents.debugger.detach();
+  }
+}
+
 async function probeRhythm() {
-  const sleeping = `!rhythm.frame && !document.body.dataset.rhythm && +${css('rhy-glow')} === 0 && +${css('rhy-bass')} === 0`;
+  const effectClasses = selected => `${json(effectNames)}.every(effect =>
+    document.body.classList.contains('rhy-' + effect) === ${json(selected)}.includes(effect))`;
+  const halo = "getComputedStyle($('.cover-art'), '::before')";
+  const glow = css('rhy-glow');
+  const ambientHidden = `${glow} === '0' && ${halo}.display === 'none'
+    && rhythm.glow === 0 && rhythm.glowBaseline === null`;
+  const sleeping = `!rhythm.frame && !rhythm.analysing && !activeRhythmBackend() && (${effectClasses([])})
+    && (${ambientHidden}) && +${css('rhy-bass')} === 0`;
+  check('频谱滑块标签使用「频谱不透明度」', await js("$('#rngRhythmOpacity').labels[0]?.textContent.trim() === '频谱不透明度'"));
   await js('void playAt(0)');
   await expect('默认关闭时真实混音播放，未创建 AudioContext', "audio.currentTime > .1 && !pbPaused() && !rhythm.context && !rhythm.frame");
+  await toggleEffect('ambient');
   await click('#swRhythm');
-  await expect('混音分析器由真实 WAV 驱动氛围呼吸', `rhythm.backend === 'shared' && rhythm.analyser?.fftSize === 256
-    && rhythm.context.state === 'running' && document.body.dataset.rhythm === 'ambient' && +${css('rhy-glow')} > .05`);
-  await segment('segRhythmStyle', 'bars');
-  const hasBars = `(() => {
+  await expect('律动总开关已启用且三项全关，混音未创建 AudioContext', `(${sleeping})
+    && S.settings.customTheme.rhythm.enabled && ${selectedEffects([])} && !rhythm.context && !rhythm.pen && !audio.paused`);
+  const beforeInactiveExclusive = telemetryCalls.length;
+  await js('toggleUsbExclusive(true)');
+  await expect('三项全关时独占播放也保持律动休眠', `S.excl.active && !pbPaused() && (${sleeping}) && !rhythm.context`);
+  check('三项全关时无独占遥测启用请求', telemetryCalls.slice(beforeInactiveExclusive).every(enabled => enabled === false), telemetryCalls);
+  await js('toggleUsbExclusive(false)');
+  await expect('切回混音继续真实播放', '!S.excl.active && !audio.paused');
+
+  const barAlpha = `(() => {
+    if (!rhythm.pen) return 0;
     const { canvas } = rhythm.pen;
+    if (!canvas.width || !canvas.height) return 0;
     const scratch = window.__probeRhyScratch ||= document.createElement('canvas');
     scratch.width = canvas.width; scratch.height = canvas.height;
     const ctx = scratch.getContext('2d', { willReadFrequently: true });
-    ctx.clearRect(0, 0, scratch.width, scratch.height);
     ctx.drawImage(canvas, 0, 0);
-    return ctx.getImageData(0, 0, scratch.width, scratch.height).data.some((v, i) => i % 4 === 3 && v > 0);
+    const pixels = ctx.getImageData(0, 0, scratch.width, scratch.height).data;
+    let max = 0;
+    for (let i = 3; i < pixels.length; i += 4) max = Math.max(max, pixels[i]);
+    return max;
   })()`;
-  await expect('混音频谱在画布绘出细条', "document.body.dataset.rhythm === 'bars' && " + hasBars);
+  const ring = "getComputedStyle($('#coverTilt > .rhy-ring'))";
+  const renderedEffects = selected => `(${effectClasses(selected)}) && (${selectedEffects(selected)})
+    && (${selected.includes('ambient') ? `+${glow} > .05 && ${halo}.display === 'block' && +${halo}.opacity > 0` : ambientHidden})
+    && +${css('rhy-bass')} ${selected.includes('ring') ? '> .05' : '=== 0'}
+    && ${ring}.display === '${selected.includes('ring') ? 'block' : 'none'}'
+    && ${barAlpha} ${selected.includes('bars') ? '> 0' : '=== 0'}`;
+  const combinations = [
+    ['ambient', ['ambient']], ['bars', ['ambient', 'bars']], ['ambient', ['bars']],
+    ['ring', ['bars', 'ring']], ['ambient', effectNames], ['bars', ['ambient', 'ring']],
+    ['ambient', ['ring']], ['ring', []]
+  ];
+  for (const [effect, selected] of combinations) {
+    await toggleEffect(effect);
+    const backend = selected.length ? "rhythm.backend === 'shared' && rhythm.context?.state === 'running' && rhythm.analyser?.fftSize === 256" : sleeping;
+    await expect('真实混音驱动特效组合 ' + (selected.join(' + ') || '全关'), `(${backend}) && (${renderedEffects(selected)})`);
+  }
+
+  await toggleEffect('bars');
   const canvasGeometry = `(() => {
     const canvas = $('#rhyCanvas'), rect = canvas.getBoundingClientRect();
-    return { width: rect.width, height: rect.height, pixelsWide: canvas.width, pixelsHigh: canvas.height,
+    return { width: rect.width, height: rect.height, innerWidth, pixelsWide: canvas.width, pixelsHigh: canvas.height,
+      fullWidth: Math.abs(rect.width - innerWidth) <= 1 && Math.abs(rect.left) <= 1 && Math.abs(rect.bottom - innerHeight) <= 1,
       sharp: canvas.width === Math.round(rect.width * devicePixelRatio) && canvas.height === Math.round(rect.height * devicePixelRatio),
       safe: rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= $('.ctrl').getBoundingClientRect().top + 1 };
   })()`;
@@ -535,52 +657,119 @@ async function probeRhythm() {
     && Math.abs(larger.width / smaller.width - 3.6) < .05 && Math.abs(larger.height / smaller.height - 3.6) < .05
     && larger.pixelsWide > smaller.pixelsWide && larger.pixelsHigh > smaller.pixelsHigh
     && await js(`${css('rhy-bar-scale')} === '1.8' && $('#rngRhythmSize').nextElementSibling.value === '180%'`), { smaller, larger });
-  await expect('放大后的画布仍在绘制频谱', hasBars);
+  await expect('放大后的画布仍在绘制频谱', `${barAlpha} > 0`);
   await input('rngRhythmSize', 200);
   check('200% 上限在最小窗口内避开控制栏', (await js(canvasGeometry)).safe);
+  await input('rngRhythmSize', 50);
+  await segment('segRhythmBarsMode', 'backdrop');
+  const lowBackdrop = await js(canvasGeometry);
   await input('rngRhythmSize', 180);
-  check('拖动频谱滑块后 180% 持久化', await until(() => read(path.join(profile, 'settings.json')).customTheme.rhythm.barScale === 1.8));
+  const tallBackdrop = await js(canvasGeometry);
+  check('通栏切换立即对齐窗口下沿与全宽，大小滑块只调节高度', lowBackdrop.fullWidth && lowBackdrop.sharp
+    && tallBackdrop.fullWidth && tallBackdrop.sharp && tallBackdrop.height > lowBackdrop.height, { lowBackdrop, tallBackdrop });
+  await js('closeDrawers(); void 0');
+  await expect('通栏在背景之上和应用之下，底栏命中播放按钮', `(() => {
+    const canvas = $('#rhyCanvas'), app = $('.app'), button = $('#btnPlay');
+    const bounds = button.getBoundingClientRect(), x = bounds.left + bounds.width / 2, y = bounds.top + bounds.height / 2;
+    return canvas.parentElement === document.body && canvas.previousElementSibling.id === 'bgPhotoLayer'
+      && canvas.nextElementSibling === app && getComputedStyle(canvas).position === 'fixed'
+      && getComputedStyle(canvas).zIndex === '1' && getComputedStyle(canvas).pointerEvents === 'none'
+      && getComputedStyle(app).position === 'relative' && getComputedStyle(app).zIndex === '2'
+      && getComputedStyle($('#bgPhotoLayer')).zIndex === '0' && getComputedStyle(document.body, '::before').zIndex === '0'
+      && y >= canvas.getBoundingClientRect().top && document.elementFromPoint(x, y)?.closest('button') === button;
+  })()`);
+  await input('rngRhythmOpacity', 10);
+  await expect('不透明度调至 10% 时通栏立即变淡', `${barAlpha} > 0 && ${barAlpha} <= 26
+    && rhythm.pen.globalAlpha === .1 && $('#rngRhythmOpacity').nextElementSibling.value === '10%'`);
+  await input('rngRhythmOpacity', 85);
+  await expect('不透明度调至 85% 时通栏立即加深', `${barAlpha} > 26 && rhythm.pen.globalAlpha === .85
+    && $('#rngRhythmOpacity').nextElementSibling.value === '85%'`);
+  check('通栏模式、高度和不透明度持久化', await until(() => {
+    const { barsMode, barScale, barOpacity } = read(path.join(profile, 'settings.json')).customTheme.rhythm;
+    return barsMode === 'backdrop' && barScale === 1.8 && barOpacity === .85;
+  }));
+  const [width, height] = win.getContentSize();
+  win.setContentSize(width + 124, height + 88);
+  await expect('窗口 resize 后通栏重新对齐并更新 DPR 缓冲区', `(() => {
+    const g = ${canvasGeometry}; return g.fullWidth && g.sharp && g.innerWidth > ${tallBackdrop.innerWidth};
+  })()`);
+  await js('setFullscreen(true)');
+  await expect('全屏下通栏全宽并按 DPR 对齐', `isFs && (${canvasGeometry}).fullWidth && (${canvasGeometry}).sharp`);
+  await js('setFullscreen(false)');
+  win.setContentSize(width, height);
+  await expect('退出全屏恢复窗口通栏尺寸', `!isFs && innerWidth === ${tallBackdrop.innerWidth} && (${canvasGeometry}).fullWidth && (${canvasGeometry}).sharp`);
+  await segment('segRhythmBarsMode', 'compact');
+  await expect('切回居中紧凑后沿用不透明度并避开控制栏', `(${canvasGeometry}).safe && rhythm.pen.globalAlpha === .85 && ${barAlpha} > 0`);
   await js('window.probeRhythmSource = rhythm.source; void 0');
   await click('#swRhythm');
-  await expect('关闭律动立即清空画布及 CSS，混音继续播放', `(${sleeping}) && !(${hasBars}) && !audio.paused && !rhythm.analysing`);
+  await expect('关闭律动立即清空画布及 CSS，混音继续播放', `(${sleeping}) && ${barAlpha} === 0 && !audio.paused && !rhythm.analysing`);
   await click('#swRhythm');
-  await expect('再次开启复用已连接的媒体源', "rhythm.source === window.probeRhythmSource && rhythm.analysing && document.body.dataset.rhythm === 'bars'");
+  await expect('再次开启复用已连接的媒体源', `rhythm.source === window.probeRhythmSource && rhythm.analysing && (${renderedEffects(['bars'])})`);
 
-  await js('void toggleUsbExclusive(true)');
+  await js('toggleUsbExclusive(true)');
   await expect('切换模拟 WASAPI 独占并退出混音分析', "S.excl.active && rhythm.backend === 'exclusive' && !rhythm.analysing");
   check('独占会话请求启用遥测', await until(() => telemetryCalls.at(-1) === true), telemetryCalls);
   const packet = () => win.webContents.send('excl:event', {
     ev: 'rhythm', bass: .9, level: .7, bands: Array.from({ length: 16 }, (_, i) => (16 - i) / 16)
   });
-  for (const style of ['ambient', 'bars', 'ring']) {
-    await segment('segRhythmStyle', style);
-    packet();
-    await expect('模拟独占遥测驱动 ' + style, `document.body.dataset.rhythm === ${json(style)} && +${css('rhy-bass')} > .05
-      && (${style === 'ambient' ? `+${css('rhy-glow')} > .05` : style === 'bars' ? hasBars
-        : "getComputedStyle($('.rhy-ring')).display === 'block' && +getComputedStyle($('.rhy-ring')).opacity > 0"})`);
-  }
+  await toggleEffect('ambient');
+  await toggleEffect('ring');
+  packet();
+  await expect('模拟独占遥测同时驱动三项特效', renderedEffects(effectNames));
 
-  await click('#swLowMotion');
+  const { dim, bright } = await js(`(() => {
+    const style = document.body.style, previous = style.getPropertyValue('--rhy-glow');
+    const measure = value => {
+      style.setProperty('--rhy-glow', value);
+      const halo = ${halo};
+      const scale = new DOMMatrixReadOnly(halo.transform).a;
+      const background = getComputedStyle(document.body, '::before').backgroundImage.split(/, (?=(?:radial|linear)-gradient)/);
+      return { scale, opacity: Number(halo.opacity), background, shadow: getComputedStyle($('#cover')).boxShadow };
+    };
+    try { return { dim: measure('.2'), bright: measure('.8') }; }
+    finally { style.setProperty('--rhy-glow', previous); }
+  })()`);
+  check('封面后方呼吸光晕随包络扩张并提亮，外缘辉光同步变化', bright.scale - dim.scale > .15
+    && bright.opacity - dim.opacity > .45 && bright.shadow !== dim.shadow, { dim, bright });
+  check('整屏两团径向光晕均响应包络', dim.background.length === 3 && bright.background.length === 3
+    && bright.background[0] !== dim.background[0] && bright.background[1] !== dim.background[1]
+    && bright.background[2] === dim.background[2], { dim, bright });
+
+  check('开启低动效立即停止绘制并隐藏呼吸光晕', await js(`$('#swLowMotion').click(); Boolean(${sleeping})`));
   packet();
   await expect('低动效即时归零，忽略后续遥测并关闭歌词模糊', `(${sleeping}) && +${css('lyr-blur-mul')} === 0`);
   check('低动效向主进程关闭遥测', await until(() => telemetryCalls.at(-1) === false), telemetryCalls);
   await click('#swLowMotion');
-  await expect('退出低动效后恢复律动', "document.body.dataset.rhythm === 'ring'");
-  await js("Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'));");
+  await expect('退出低动效后恢复律动', effectClasses(effectNames));
+  check('页面转为隐藏时呼吸光晕立即归零', await js(`Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange')); Boolean(${sleeping})`));
   packet();
   await expect('document.hidden 即时停止绘制和遥测', sleeping);
   check('隐藏态向主进程关闭遥测', await until(() => telemetryCalls.at(-1) === false), telemetryCalls);
   await js("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'));");
-  await expect('页面重新可见后恢复律动', "document.body.dataset.rhythm === 'ring'");
+  await expect('页面重新可见后恢复律动', effectClasses(effectNames));
   win.hide();
   await expect('主窗口隐藏也会休眠', sleeping);
   win.showInactive();
-  await expect('主窗口恢复后重新绘制', "document.body.dataset.rhythm === 'ring'");
+  await expect('主窗口恢复后重新绘制', effectClasses(effectNames));
+  check('单独关闭氛围呼吸后立即归零和隐藏，频谱及光环继续运行', await js(`
+    $('#segRhythmStyle button[data-effect="ambient"]').click();
+    Boolean((${ambientHidden}) && rhythm.frame && (${effectClasses(['bars', 'ring'])}))`));
+  await toggleEffect('bars');
+  await toggleEffect('ring');
+  await expect('独占播放中取消全部特效后清空画布并休眠', `(${sleeping}) && ${selectedEffects([])} && ${barAlpha} === 0 && !pbPaused()`);
+  check('独占播放中取消全部特效会关闭遥测', await until(() => telemetryCalls.at(-1) === false), telemetryCalls);
+  await toggleEffect('ring');
+  await expect('重新启用单项特效时恢复独占后端', "rhythm.backend === 'exclusive'");
+  await toggleEffect('ambient');
+  packet();
+  await expect('暂停前两种封面特效均已点亮', renderedEffects(['ambient', 'ring']));
   win.webContents.send('excl:event', { ev: 'state', playing: false });
   await expect('独占暂停停止绘制和遥测', sleeping);
   check('暂停向主进程关闭遥测', await until(() => telemetryCalls.at(-1) === false), telemetryCalls);
-  check('三种律动均为不可交互的辅助装饰', await js(`['#rhyCanvas','.rhy-ring'].every(s =>
+  check('三种律动均为不可交互的辅助装饰', await js(`['#rhyCanvas','#coverTilt > .rhy-ring'].every(s =>
     $(s).getAttribute('aria-hidden') === 'true' && getComputedStyle($(s)).pointerEvents === 'none')
+    && ${halo}.pointerEvents === 'none' && ${halo}.zIndex === '-1'
     && ${json(stageButtons)}.join() === $$('.bar button,.stage button,.ctrl button').map(b => b.id).join()`));
 }
 
@@ -646,7 +835,7 @@ async function run() {
   mockNativePlayback();
   const ready = await until(() =>
     win && !win.webContents.isLoading() && win.webContents.getURL()
-    && js("typeof S !== 'undefined' && S.q.length === 1 && $('#verNum').textContent === 'v1.6.0'"), 12_000);
+    && js("typeof S !== 'undefined' && S.q.length === 1 && $('#verNum').textContent === 'v1.6.1'"), 12_000);
   if (!ready) throw new Error('播放器未能启动：' + json({
     url: win?.webContents.getURL(), loading: win?.webContents.isLoading(), errors
   }));
@@ -657,7 +846,8 @@ async function run() {
     finish(0);
     return;
   }
-  check('播放器以隔离配置启动且版本为 1.6.0', app.getPath('userData') === profile);
+  check('播放器以隔离配置启动且版本与产品名正确', app.getPath('userData') === profile && require('../package.json').version === '1.6.1'
+    && require('../package.json').build.productName === "Nckik's music");
   win.showInactive();
   await js(`(() => { const style = document.createElement('style'); style.textContent =
     '*{transition:none!important;animation:none!important}'; document.head.append(style); })()`);
@@ -665,6 +855,7 @@ async function run() {
   await probeAccountCards();
   await probeTheme();
   await probeBackup();
+  await probeCoverTilt();
   await probeRhythm();
   check('渲染层无 JavaScript 或资源加载错误', errors.length === 0, errors);
   finish(0);

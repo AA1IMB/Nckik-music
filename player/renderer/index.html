@@ -9,6 +9,7 @@
 <body data-theme="dark">
 
 <img id="bgPhotoLayer" alt="" aria-hidden="true" hidden>
+<canvas id="rhyCanvas" class="rhy-canvas" aria-hidden="true"></canvas>
 <div class="app">
 
   <header class="bar">
@@ -55,18 +56,19 @@
   </button>
 
   <main class="stage">
-    <canvas id="rhyCanvas" class="rhy-canvas" aria-hidden="true"></canvas>
     <section class="covercol">
       <div class="cover-art">
-        <div class="cover" id="cover">
-          <img id="coverImg" alt="">
-          <div class="coversheen"></div>
-          <div class="cover-empty" id="coverEmpty">
-            <div class="ce-t" id="ceT">还没有音乐</div>
-            <div class="ce-d" id="ceD">拖入文件，或点击导入</div>
+        <div class="cover-tilt" id="coverTilt">
+          <div class="cover" id="cover">
+            <img id="coverImg" alt="">
+            <div class="coversheen"></div>
+            <div class="cover-empty" id="coverEmpty">
+              <div class="ce-t" id="ceT">还没有音乐</div>
+              <div class="ce-d" id="ceD">拖入文件，或点击导入</div>
+            </div>
           </div>
+          <div class="rhy-ring" aria-hidden="true"></div>
         </div>
-        <div class="rhy-ring" aria-hidden="true"></div>
       </div>
       <div class="meta">
         <div class="mt" id="npT">未载入</div>
@@ -337,6 +339,10 @@
             </div>
             <div class="lbl">氛围与质感</div>
             <div class="group">
+              <div class="line">
+                <div class="k"><span id="lblCover3d">3D 封面动效</span><small id="descCover3d">鼠标悬停在专辑封面上时，封面随指针方向平滑倾斜并联动光影</small></div>
+                <button type="button" class="sw" id="swCover3d" role="switch" aria-checked="false" aria-labelledby="lblCover3d" aria-describedby="descCover3d"><i></i></button>
+              </div>
               <div class="line"><label class="k" for="rngGlowStrength">封面光晕强度</label>
                 <div class="v theme-range"><input id="rngGlowStrength" type="range" min="0" max="150" step="1"><output for="rngGlowStrength"></output></div>
               </div>
@@ -394,11 +400,12 @@
                 <button type="button" class="sw" id="swRhythm" role="switch" aria-checked="false" aria-labelledby="lblRhythm"><i></i></button>
               </div>
               <div class="line col">
-                <div class="seg theme-seg" id="segRhythmStyle" role="group" aria-labelledby="lblRhythmStyle">
-                  <button type="button" data-value="ambient">氛围呼吸</button>
-                  <button type="button" data-value="bars">极简频谱</button>
-                  <button type="button" data-value="ring">封面微光环</button>
+                <div class="seg theme-seg theme-effects" id="segRhythmStyle" role="group" aria-labelledby="lblRhythmStyle" aria-describedby="descRhythmStyle">
+                  <button type="button" data-effect="ambient" aria-pressed="true" class="on">氛围呼吸</button>
+                  <button type="button" data-effect="bars" aria-pressed="false">极简频谱</button>
+                  <button type="button" data-effect="ring" aria-pressed="false">封面微光环</button>
                 </div>
+                <div class="k"><small id="descRhythmStyle">可同时启用多项特效</small></div>
               </div>
               <div class="line"><label class="k" for="rngRhythmIntensity">响应强度</label>
                 <div class="v theme-range"><input id="rngRhythmIntensity" type="range" min="0.2" max="1.5" step="0.01"><output for="rngRhythmIntensity"></output></div>
@@ -406,8 +413,18 @@
               <div class="line"><label class="k" for="rngRhythmSmooth">平滑阻尼</label>
                 <div class="v theme-range"><input id="rngRhythmSmooth" type="range" min="0.4" max="0.92" step="0.01"><output for="rngRhythmSmooth"></output></div>
               </div>
-              <div class="line"><label class="k" for="rngRhythmSize">极简频谱大小</label>
+              <div class="line col">
+                <span class="k" id="lblRhythmBarsMode">频谱显示模式</span>
+                <div class="seg theme-seg" id="segRhythmBarsMode" role="group" aria-labelledby="lblRhythmBarsMode">
+                  <button type="button" data-value="compact" aria-pressed="true" class="on">居中紧凑</button>
+                  <button type="button" data-value="backdrop" aria-pressed="false">背景通栏</button>
+                </div>
+              </div>
+              <div class="line"><label class="k" for="rngRhythmSize">极简频谱大小 / 高度</label>
                 <div class="v theme-range"><input id="rngRhythmSize" type="range" min="50" max="200" step="5" value="100"><output for="rngRhythmSize">100%</output></div>
+              </div>
+              <div class="line"><label class="k" for="rngRhythmOpacity">频谱不透明度</label>
+                <div class="v theme-range"><input id="rngRhythmOpacity" type="range" min="10" max="100" step="5" value="45"><output for="rngRhythmOpacity">45%</output></div>
               </div>
             </div>
           </div>

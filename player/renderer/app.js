@@ -582,20 +582,17 @@ function applyTheme() {
   const tone = contrast(tokens.fg, '#000000') > contrast(tokens.fg, '#ffffff') ? 'dark' : 'light';
   body.dataset.theme = mode;
   body.dataset.tone = tone;
-  const barScale = String(tokens.rhythm.barScale);
-  const barScaleChanged = body.style.getPropertyValue('--rhy-bar-scale') !== barScale;
   for (const [key, value] of Object.entries({
     '--base': tokens.base, '--panel': tokens.panel, '--fg': tokens.fg, '--r': tokens.radius + 'px',
     '--acA1': (tone === 'dark' ? .34 : .26) * tokens.glowStrength,
     '--acA2': (tone === 'dark' ? .18 : .14) * tokens.glowStrength,
-    '--bg-blur': tokens.bgBlur + 'px', '--bg-opacity': tokens.bgOpacity, '--rhy-bar-scale': barScale
+    '--bg-blur': tokens.bgBlur + 'px', '--bg-opacity': tokens.bgOpacity, '--rhy-bar-scale': tokens.rhythm.barScale
   })) body.style.setProperty(key, value);
   syncThemeFont(tokens.fontFile);
   applyThemeTypography(tokens);
   applyAccentTokens(tokens);
   applyThemeBackground(tokens.bgImage);
-  syncThemeMotion();
-  if (barScaleChanged) sizeRhythmCanvas();
+  syncThemeMotion(true);
   syncThemeControls(tokens);
   $$('#segTheme b').forEach(b => b.classList.toggle('on', b.dataset.t === st.theme));
   $('#sunTxt').textContent = rise === null || set === null
@@ -603,25 +600,28 @@ function applyTheme() {
     : formatSunHour(rise) + ' · ' + formatSunHour(set);
 }
 
-const themeSegments = { segThemePreset: 'preset', segAccentMode: 'accentMode', segRhythmStyle: 'style' };
+const themeSegments = { segThemePreset: 'preset', segAccentMode: 'accentMode', segRhythmBarsMode: 'barsMode' };
 const themeColors = { inpThemeBase: 'customBase', inpThemePanel: 'customPanel', inpThemeAccent: 'accentColor' };
 const themeRanges = {
   rngGlowStrength: ['glowStrength', 100, '%'], rngThemeRadius: ['radius', 1, ' px'],
   rngLyricBlur: ['lyricBlur', 100, '%'], rngFontScale: ['fontScale', 100, '%'],
   rngBgBlur: ['bgBlur', 1, ' px'], rngBgOpacity: ['bgOpacity', 100, '%'],
   rngRhythmIntensity: ['intensity', 1, ''], rngRhythmSmooth: ['smoothing', 1, ''],
-  rngRhythmSize: ['barScale', 100, '%']
+  rngRhythmSize: ['barScale', 100, '%'], rngRhythmOpacity: ['barOpacity', 100, '%']
 };
-const isRhythmField = key => ['style', 'enabled', 'intensity', 'smoothing', 'barScale'].includes(key);
+const isRhythmField = key => ['enabled', 'effects', 'barsMode', 'barScale', 'barOpacity', 'intensity', 'smoothing'].includes(key);
+
+function syncThemeButton(button, active, attribute) {
+  button.classList.toggle('on', active);
+  button.setAttribute(attribute, String(active));
+}
 
 function syncThemeControls(tokens) {
   const theme = S.settings.customTheme;
   for (const [id, key] of Object.entries(themeSegments)) {
     const value = (isRhythmField(key) ? theme.rhythm : theme)[key];
     for (const button of $$('#' + id + ' button')) {
-      const active = button.dataset.value === value;
-      button.classList.toggle('on', active);
-      button.setAttribute('aria-pressed', String(active));
+      syncThemeButton(button, button.dataset.value === value, 'aria-pressed');
     }
   }
   $('#themeCustomColors').hidden = theme.preset !== 'custom';
@@ -634,15 +634,17 @@ function syncThemeControls(tokens) {
   fontSelect.value = theme.fontFile ? 'imported' : theme.fontFamily;
   $('#btnThemeFontClear').disabled = !theme.fontFile;
   $('#btnThemeBgClear').disabled = !theme.bgImage;
-  const sw = $('#swRhythm');
-  sw.classList.toggle('on', theme.rhythm.enabled);
-  sw.setAttribute('aria-checked', String(theme.rhythm.enabled));
+  syncThemeButton($('#swRhythm'), theme.rhythm.enabled, 'aria-checked');
+  syncThemeButton($('#swCover3d'), theme.cover3d, 'aria-checked');
+  for (const button of $$('#segRhythmStyle button')) {
+    syncThemeButton(button, theme.rhythm.effects[button.dataset.effect], 'aria-pressed');
+  }
   for (const [id, [key, scale, suffix]] of Object.entries(themeRanges)) {
     const input = $('#' + id);
     const value = (isRhythmField(key) ? theme.rhythm : theme)[key];
     const exact = String(Number((value * scale).toFixed(2)));
     input.value = exact;
-    const label = (key === 'barScale' ? exact : input.value) + suffix;
+    const label = (key === 'barScale' || key === 'barOpacity' ? exact : input.value) + suffix;
     input.nextElementSibling.value = label;
     if (suffix) input.setAttribute('aria-valuetext', label);
   }
@@ -677,12 +679,15 @@ function bindThemeSettings() {
     resetThemeFont();
     commit({ ...S.settings.customTheme, fontFamily: fontSelect.value, fontFile: '' });
   };
-  $('#swRhythm').onclick = () => {
-    const rhythm = S.settings.customTheme.rhythm;
-    commit({ ...S.settings.customTheme, rhythm: {
-      ...rhythm, enabled: !rhythm.enabled, style: rhythm.style === 'off' ? 'ambient' : rhythm.style
-    } });
-  };
+  $('#swRhythm').onclick = () => change('enabled', !S.settings.customTheme.rhythm.enabled);
+  $('#swCover3d').onclick = () => change('cover3d', !S.settings.customTheme.cover3d);
+  for (const button of $$('#segRhythmStyle button')) {
+    button.onclick = () => {
+      const effects = S.settings.customTheme.rhythm.effects;
+      const effect = button.dataset.effect;
+      change('effects', { ...effects, [effect]: !effects[effect] });
+    };
+  }
 
   const actions = $$('.theme-actions button');
   function run(action) {
@@ -748,9 +753,10 @@ function bindThemeSettings() {
   });
 }
 
-function syncThemeMotion() {
+function syncThemeMotion(resizeBars = false) {
   document.body.style.setProperty('--lyr-blur-mul', S.settings.lowMotion ? 0 : S.settings.customTheme.lyricBlur);
-  syncRhythm();
+  if (!coverTiltEnabled()) resetCoverTilt();
+  syncRhythm(resizeBars);
 }
 
 function commitGeo() {
@@ -826,7 +832,8 @@ function setAccent(hex, animate = true) {
 
 /* ------------------------------------------------------------------ 音乐律动 */
 const rhythm = {
-  backend: '', style: '', frame: 0, lastFrame: 0, lastPacket: 0, targetBass: 0, bass: 0,
+  backend: '', frame: 0, lastFrame: 0, lastPacket: 0, targetBass: 0, bass: 0,
+  targetLevel: 0, glowBaseline: null, glow: 0, samples: null,
   target: new Float32Array(16), bands: new Float32Array(16),
   context: null, contextPlaying: null, source: null, analyser: null, frequency: null, analysing: false,
   pen: null
@@ -834,7 +841,8 @@ const rhythm = {
 
 function activeRhythmBackend() {
   const settings = S.settings?.customTheme?.rhythm;
-  if (!settings?.enabled || settings.style === 'off' || S.settings.lowMotion
+  if (!settings?.enabled || !(settings.effects.ambient || settings.effects.bars || settings.effects.ring)
+      || S.settings.lowMotion || window.P2?.state.mini
       || isPlayerWindowBackground() || !S.playing || pbPaused()) return '';
   return S.excl.active ? 'exclusive' : 'shared';
 }
@@ -883,18 +891,23 @@ function clearRhythmCanvas() {
   rhythm.pen.clearRect(0, 0, canvas.width, canvas.height);
 }
 
+function resetRhythmGlow() {
+  rhythm.targetLevel = rhythm.glow = 0;
+  rhythm.glowBaseline = null;
+  document.body.style.setProperty('--rhy-glow', '0');
+}
+
 function stopRhythm() {
   if (!rhythm.backend) return;
   const wasExclusive = rhythm.backend === 'exclusive';
   rhythm.backend = '';
-  rhythm.style = '';
   cancelAnimationFrame(rhythm.frame);
   rhythm.frame = rhythm.lastFrame = rhythm.lastPacket = 0;
   rhythm.bass = rhythm.targetBass = 0;
   rhythm.bands.fill(0);
   rhythm.target.fill(0);
-  delete document.body.dataset.rhythm;
-  document.body.style.setProperty('--rhy-glow', '0');
+  document.body.classList.remove('rhy-ambient', 'rhy-bars', 'rhy-ring', 'rhy-bars-backdrop');
+  resetRhythmGlow();
   document.body.style.setProperty('--rhy-bass', '0');
   clearRhythmCanvas();
   setSharedAnalysis(false);
@@ -902,18 +915,18 @@ function stopRhythm() {
 }
 
 function sizeRhythmCanvas() {
-  if (rhythm.style !== 'bars') return;
+  if (!document.body.classList.contains('rhy-bars')) return;
   const canvas = $('#rhyCanvas');
   const { width, height } = canvas.getBoundingClientRect();
   const pixelsWide = Math.round(width * devicePixelRatio), pixelsHigh = Math.round(height * devicePixelRatio);
   if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
   if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
   rhythm.pen ||= canvas.getContext('2d');
+  paintRhythmBars(S.settings.customTheme.rhythm);
 }
 
-function syncRhythm() {
+function syncRhythm(resizeBars = false) {
   const backend = activeRhythmBackend();
-  const style = backend && S.settings.customTheme.rhythm.style;
   if (backend !== rhythm.backend) {
     stopRhythm();
     rhythm.backend = backend;
@@ -921,14 +934,19 @@ function syncRhythm() {
     else if (backend === 'shared') setSharedAnalysis(true);
   }
   syncSharedAudioContext();
-  if (!backend) return;
-  if (style !== rhythm.style) {
-    clearRhythmCanvas();
-    rhythm.style = style;
-    document.body.dataset.rhythm = style;
-    sizeRhythmCanvas();
-  }
-  if (!rhythm.frame) rhythm.frame = requestAnimationFrame(drawRhythm);
+  const { effects, barsMode } = S.settings.customTheme.rhythm;
+  const body = document.body;
+  const barsWereVisible = body.classList.contains('rhy-bars');
+  const wasBackdrop = body.classList.contains('rhy-bars-backdrop');
+  const ambient = body.classList.toggle('rhy-ambient', Boolean(backend && effects.ambient));
+  const bars = body.classList.toggle('rhy-bars', Boolean(backend && effects.bars));
+  const ring = body.classList.toggle('rhy-ring', Boolean(backend && effects.ring));
+  const backdrop = body.classList.toggle('rhy-bars-backdrop', bars && barsMode === 'backdrop');
+  if (!ambient) resetRhythmGlow();
+  if (!ring) body.style.setProperty('--rhy-bass', '0');
+  if (bars && (resizeBars || !barsWereVisible || backdrop !== wasBackdrop)) sizeRhythmCanvas();
+  if (!bars && barsWereVisible) clearRhythmCanvas();
+  if (backend && !rhythm.frame) rhythm.frame = requestAnimationFrame(drawRhythm);
 }
 
 function readRhythmPacket(event) {
@@ -936,15 +954,23 @@ function readRhythmPacket(event) {
       || !Array.isArray(event.bands) || event.bands.length !== 16) return;
   const unit = value => Number.isFinite(value) ? clamp(value, 0, 1) : 0;
   rhythm.targetBass = unit(event.bass);
+  if (S.settings.customTheme.rhythm.effects.ambient) rhythm.targetLevel = unit(event.level);
   for (let i = 0; i < 16; i++) rhythm.target[i] = unit(event.bands[i]);
   rhythm.lastPacket = performance.now();
 }
 
-function readSharedRhythm() {
+function readSharedRhythm(ambient) {
   if (!rhythm.analysing || rhythm.context.state !== 'running') return;
   const { analyser, frequency, target } = rhythm;
   analyser.getByteFrequencyData(frequency);
   rhythm.targetBass = Math.max(frequency[1], frequency[2]) / 255;
+  if (ambient) {
+    const samples = rhythm.samples ||= new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(samples);
+    let power = 0;
+    for (const sample of samples) power += sample * sample;
+    rhythm.targetLevel = Math.min(1, Math.sqrt(power / samples.length));
+  }
   for (let band = 0; band < 16; band++) {
     let peak = 0;
     for (let bin = Math.max(1, band * 8); bin < (band + 1) * 8; bin++) peak = Math.max(peak, frequency[bin]);
@@ -952,53 +978,157 @@ function readSharedRhythm() {
   }
 }
 
-function paintRhythmBars() {
+function smoothRhythmBand(bands, index) {
+  const last = bands.length - 1;
+  return bands[Math.max(0, index - 1)] * .1 + bands[index] * .8 + bands[Math.min(last, index + 1)] * .1;
+}
+
+function paintRhythmBars(settings) {
   const pen = rhythm.pen;
   if (!pen) return;
   const { width, height } = pen.canvas;
-  const pitch = width / 16;
-  const barWidth = Math.min(pitch * .24, height * .16);
+  const backdrop = settings.barsMode === 'backdrop';
+  const { bands } = rhythm;
+  const count = backdrop ? clamp(Math.round(width / devicePixelRatio / 28), 32, 48) : bands.length;
+  const pitch = width / count;
+  const barWidth = backdrop ? Math.min(pitch * .42, 8 * devicePixelRatio) : Math.min(pitch * .24, height * .16);
   if (!barWidth) return;
   const minHeight = Math.max(1, height * .04);
   const radius = barWidth * .5;
+  const ink = S.accentInk || S.accent;
   pen.clearRect(0, 0, width, height);
-  pen.fillStyle = S.accentInk || S.accent;
-  pen.globalAlpha = .3;
+  pen.fillStyle = ink;
+  pen.globalAlpha = settings.barOpacity;
   pen.beginPath();
-  for (let i = 0; i < 16; i++) {
-    const h = rhythm.bands[i] * height;
-    if (h >= height * .016) {
-      const barHeight = Math.max(h, minHeight);
-      pen.roundRect((i + .5) * pitch - radius, height - barHeight, barWidth, barHeight, Math.min(radius, barHeight / 2));
+  for (let i = 0; i < count; i++) {
+    let energy = bands[i];
+    if (backdrop) {
+      const band = i * (bands.length - 1) / (count - 1);
+      const left = Math.floor(band), right = Math.min(left + 1, bands.length - 1);
+      const mix = band - left;
+      energy = smoothRhythmBand(bands, left) * (1 - mix) + smoothRhythmBand(bands, right) * mix;
     }
+    const h = energy * height;
+    if (h < height * .016) continue;
+    const barHeight = Math.max(h, minHeight);
+    const top = height - barHeight;
+    if (backdrop) {
+      const gradient = pen.createLinearGradient(0, height, 0, top);
+      gradient.addColorStop(0, ink + '20');
+      gradient.addColorStop(1, ink);
+      pen.fillStyle = gradient;
+      pen.beginPath();
+    }
+    pen.roundRect((i + .5) * pitch - radius, top, barWidth, barHeight, Math.min(radius, barHeight / 2));
+    if (backdrop) pen.fill();
   }
-  pen.fill();
+  if (!backdrop) pen.fill();
 }
 
 function drawRhythm(now) {
   rhythm.frame = 0;
   if (activeRhythmBackend() !== rhythm.backend) { syncRhythm(); return; }
   if (!rhythm.backend) return;
-  if (rhythm.backend === 'shared') readSharedRhythm();
+  const settings = S.settings.customTheme.rhythm;
+  const { effects } = settings;
+  if (rhythm.backend === 'shared') readSharedRhythm(effects.ambient);
   else if (now - rhythm.lastPacket > 150) {
-    rhythm.targetBass = 0;
+    rhythm.targetBass = rhythm.targetLevel = 0;
     rhythm.target.fill(0);
   }
-  const settings = S.settings.customTheme.rhythm;
   const intensity = clamp(settings.intensity, .2, 1.5);
   const smoothing = clamp(settings.smoothing, .4, .92);
-  const delta = rhythm.lastFrame ? now - rhythm.lastFrame : 16.7;
+  const frameSpan = rhythm.lastFrame ? (now - rhythm.lastFrame) / 16.7 : 1;
   rhythm.lastFrame = now;
-  const keep = Math.pow(smoothing, delta / 16.7);
+  const keep = Math.pow(smoothing, frameSpan);
   rhythm.bass = rhythm.bass * keep + clamp(rhythm.targetBass * intensity, 0, 1) * (1 - keep);
   for (let i = 0; i < 16; i++) {
     rhythm.bands[i] = rhythm.bands[i] * keep + clamp(rhythm.target[i] * intensity, 0, 1) * (1 - keep);
   }
-  const bass = rhythm.bass.toFixed(3);
-  document.body.style.setProperty('--rhy-bass', bass);
-  document.body.style.setProperty('--rhy-glow', rhythm.style === 'ambient' ? bass : '0');
-  if (rhythm.style === 'bars') paintRhythmBars();
+  if (effects.ring) document.body.style.setProperty('--rhy-bass', rhythm.bass.toFixed(3));
+  if (effects.ambient) {
+    // 响度在低频测量饱和时仍能保留起伏，慢速基线拉开重拍与句间的落差。
+    const energy = rhythm.targetBass * .55 + Math.sqrt(rhythm.targetLevel) * .45;
+    const baseline = rhythm.glowBaseline ?? energy;
+    rhythm.glowBaseline = energy + (baseline - energy) * Math.pow(.98, frameSpan);
+    const target = clamp((Math.pow(energy, 1.25) * .52 + (energy - baseline) * 2.4) * intensity, 0, 1);
+    // 起拍快速展开，回落按平滑阻尼收拢。按帧间隔计算，保持不同刷新率下的节奏。
+    const glowKeep = Math.pow(target > rhythm.glow ? .35 : .74 + smoothing * .21, frameSpan);
+    rhythm.glow = target + (rhythm.glow - target) * glowKeep;
+    document.body.style.setProperty('--rhy-glow', rhythm.glow < .0005 ? '0' : rhythm.glow.toFixed(3));
+  }
+  if (effects.bars) paintRhythmBars(settings);
   rhythm.frame = requestAnimationFrame(drawRhythm);
+}
+
+/* ------------------------------------------------------------------ 封面悬停动效 */
+const coverTilt = {
+  el: $('#coverTilt'), frame: 0, lastFrame: 0,
+  x: 0, y: 0, scale: 1, targetX: 0, targetY: 0, targetScale: 1
+};
+
+function coverTiltEnabled() {
+  return S.settings.customTheme.cover3d && !S.settings.lowMotion && !window.P2?.state.mini && !document.hidden;
+}
+
+function resetCoverTilt() {
+  if (!coverTilt.frame && !coverTilt.el.classList.contains('tilting')) return;
+  if (coverTilt.frame) cancelAnimationFrame(coverTilt.frame);
+  Object.assign(coverTilt, { frame: 0, lastFrame: 0, x: 0, y: 0, scale: 1, targetX: 0, targetY: 0, targetScale: 1 });
+  coverTilt.el.classList.remove('tilting');
+  for (const prop of ['--tilt-rx', '--tilt-ry', '--tilt-scale', '--sheen-x', '--sheen-y']) {
+    coverTilt.el.style.removeProperty(prop);
+  }
+}
+
+function drawCoverTilt(now) {
+  coverTilt.frame = 0;
+  if (!coverTiltEnabled()) { resetCoverTilt(); return; }
+  const { el, lastFrame, targetX, targetY, targetScale } = coverTilt;
+  const keep = Math.pow(.74, (lastFrame ? now - lastFrame : 16.7) / 16.7);
+  coverTilt.x = targetX + (coverTilt.x - targetX) * keep;
+  coverTilt.y = targetY + (coverTilt.y - targetY) * keep;
+  coverTilt.scale = targetScale + (coverTilt.scale - targetScale) * keep;
+  const settled = Math.abs(coverTilt.x - targetX) < .001 && Math.abs(coverTilt.y - targetY) < .001
+    && Math.abs(coverTilt.scale - targetScale) < .0001;
+  if (settled && targetScale === 1) { resetCoverTilt(); return; }
+  if (settled) Object.assign(coverTilt, { x: targetX, y: targetY, scale: targetScale });
+  const { x, y, scale } = coverTilt;
+  el.style.setProperty('--tilt-rx', (-y * 10) + 'deg');
+  el.style.setProperty('--tilt-ry', (x * 10) + 'deg');
+  el.style.setProperty('--tilt-scale', scale);
+  el.style.setProperty('--sheen-x', (20 - x * 24) + '%');
+  el.style.setProperty('--sheen-y', (4 - y * 18) + '%');
+  coverTilt.lastFrame = settled ? 0 : now;
+  if (!settled) coverTilt.frame = requestAnimationFrame(drawCoverTilt);
+}
+
+function bindCoverTilt() {
+  const art = coverTilt.el.parentElement;
+  function leave() {
+    if (coverTilt.targetScale === 1) return;
+    Object.assign(coverTilt, { targetX: 0, targetY: 0, targetScale: 1 });
+    if (!coverTilt.frame) coverTilt.frame = requestAnimationFrame(drawCoverTilt);
+  }
+  function move(event) {
+    if (event.pointerType !== 'mouse' || !coverTiltEnabled()) return;
+    const { left, top, right, bottom, width, height } = art.getBoundingClientRect();
+    const { clientX, clientY } = event;
+    if (!width || !height || clientX < left || clientX > right || clientY < top || clientY > bottom) {
+      leave();
+      return;
+    }
+    const x = clamp((clientX - left) * 2 / width - 1, -1, 1);
+    const y = clamp((clientY - top) * 2 / height - 1, -1, 1);
+    if (coverTilt.targetX === x && coverTilt.targetY === y && coverTilt.targetScale === 1.018) return;
+    Object.assign(coverTilt, { targetX: x, targetY: y, targetScale: 1.018 });
+    coverTilt.el.classList.add('tilting');
+    if (!coverTilt.frame) coverTilt.frame = requestAnimationFrame(drawCoverTilt);
+  }
+  art.addEventListener('pointerenter', move);
+  art.addEventListener('pointermove', move);
+  art.addEventListener('pointerleave', leave);
+  window.addEventListener('blur', resetCoverTilt);
 }
 
 /* ------------------------------------------------------------------ 封面缓存 */
@@ -7041,6 +7171,7 @@ function applyFs(on) {
   $('#wFs').title = isFs ? '退出全屏 (F11)' : '全屏 (F11)';
   if (isFs) pokeFsHint();
   else { $('#fsExit').classList.remove('show'); clearTimeout(fsTimer); }
+  sizeRhythmCanvas();
   // 封面与字号都随视口变了：先把歌词的过渡锁住并逐帧居中，等窗口尺寸稳定
   // 再交还过渡。锁得比尺寸变化久一点（520ms），避免最后一帧 resize 落在解锁之后。
   // 第二个参数 true：这次是「换版」而不是拖动窗口，允许一次短促的推近 + 淡入。
@@ -7314,6 +7445,7 @@ function bind() {
     startFrame();
   });
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden) resetCoverTilt();
     if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
   });
   window.addEventListener('resize', sizeRhythmCanvas);
@@ -7636,6 +7768,7 @@ function bind() {
   cacheBind();
   bindBackup();
   bindThemeSettings();
+  bindCoverTilt();
   updBind();
 
   // 网易云：扫码登录。二维码由主进程生成，这里只管开关与状态文案

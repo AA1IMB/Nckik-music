@@ -1,17 +1,17 @@
-# Nckik′s music（v1.6.0）
+# Nckik′s music（v1.6.1）
 
 这是一个基于 **Electron 33 + 原生 C++20 WASAPI 引擎** 的 Windows 单界面桌面音乐播放器：左侧封面 + 右侧逐字歌词 + 单个统一播放列表，同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 四个在线来源。
 
 - **开源治理与规划文档**：[更新日志](CHANGELOG.md) · [v1.6–v2.0 升级路线](docs/v2.0-roadmap.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [第三方组件与字体许可](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
 - **安装包下载**：前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases) 下载 `NckiksMusic-Setup-<version>.exe`（安装版）或 `NckiksMusic-Portable-<version>.exe`（免安装版）。
-- **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明v160)。
+- **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明v161)。
 
 ---
 
-## 核心特性（截至 v1.6.0）
+## 核心特性（截至 v1.6.1）
 
-- **二级分栏设置、跨端自定义主题与本机导入字体**：点击设置打开居中宽幅二级界面（左端竖排 5 分类、右端独立滚动，QQ 音乐与酷狗音乐独立白色圆角卡片）；「外观」内置 5 档预设、主色策略（封面/固定/灰阶）、圆角/光晕/模糊/字号缩放、系统字体栈与本机 `.ttf/.otf/.woff2/.woff` 字体导入、本机背景图及 `.nckik-theme.json` 导入导出（自动双边对比度护栏、禁止 raw CSS 注入）。
-- **全链路音乐律动（混音 + WASAPI 独占双通路）**：内置「氛围呼吸」「极简频谱（支持 `50%–200%` 实时大小调节）」「封面微光环」三种单主色律动，混音走原生 Web Audio `AnalyserNode`，WASAPI 独占走 `nckik-audio.exe` 只读零分配 16 段遥测（严守 100% 位完美直通），暂停、窗口隐藏与低动效模式自动休眠。
+- **二级分栏设置、跨端自定义主题、本机导入字体与 3D 封面动效**：点击设置打开居中宽幅二级界面（左端竖排 5 分类、右端独立滚动，QQ 音乐与酷狗音乐独立白色圆角卡片）；「外观」内置 5 档预设、主色策略（封面/固定/灰阶）、圆角/光晕/模糊/字号缩放、系统字体栈与本机 `.ttf/.otf/.woff2/.woff` 字体导入、本机背景图、悬停触发的 **3D 封面倾斜与动态高光**及 `.nckik-theme.json` 导入导出（自动双边对比度护栏、禁止 raw CSS 注入）。
+- **全链路自由组合音乐律动（混音 + WASAPI 独占双通路）**：支持「氛围呼吸（整屏双光晕 + 封面后方呼吸光团 + 鼓点快起慢落包络）」「极简频谱（居中紧凑 / 与窗口等宽的控件下层背景通栏双模式，支持 `50%–200%` 大小/高度与 `10%–100%` 频谱不透明度调节）」「封面微光环」三特效自由多选叠加；混音按需走原生 Web Audio `AnalyserNode`，WASAPI 独占走 `nckik-audio.exe` 只读零分配 16 段遥测（严守 100% 位完美直通），暂停、窗口隐藏与低动效模式自动休眠。
 - **统一播放列表与跨源自定义歌单（S1）**：本地音频与四大在线平台混排进同一队列；支持跨源红心收藏、最近播放（200 首）、自定义歌单增删改查、拖拽排序、「下一首播放」插队，以及 `.nckik-pl.json` / `.m3u8` / `.m3u` 导入导出。
 - **灰歌与短时试听跨源匹配（S2）**：支持设置开启自动跨源匹配（当网易云曲目不可播或仅 30 秒试听时自动验证并切换至其他可用音源完整流），也支持在音质浮窗内手动搜索换源与一键还原原源，并保留原曲收藏、历史、歌词偏移与 WASAPI 独占衔接。
 - **脱敏备份与跨机迁移（S3）**：支持在「设置 → 存储」导出 `.nckik-backup.json` 迁移包（含自定义主题与律动安全字段），严格剥离账号凭据、本机字体/壁纸/曲库路径、音频设备 ID 与封面 base64；目标设备可先预览统计再执行「合并导入」或「覆盖导入」，本地曲目通过内容元数据指纹跨机重绑。
@@ -62,7 +62,7 @@ npm start
 ```powershell
 cd player
 npx tsc -p tsconfig.accounts.json --noEmit
-node tools/test-core.mjs       # 共享核心零依赖边界 + 黄金向量 337 项单测
+node tools/test-core.mjs       # 共享核心零依赖边界 + 黄金向量 366 项单测
 npx tsc -p tsconfig.accounts.json
 node tools/test-accounts.mjs   # 账号抽象与凭据存储 76 项单测
 ```
@@ -96,7 +96,7 @@ node node_modules/electron/cli.js --no-sandbox demo/probe-v15-batch-a.js
 node node_modules/electron/cli.js --no-sandbox demo/probe-v16.js
 ```
 
-**v1.6.0 回归基线**：`test-core 337/337`、`test-accounts 76/76`、`p0 19/19`、`exclusive 25/25`、`playmode 50/50`、`playlist 53/53`、`lyric 46/46`、`lyric-tr 32/32`、`p1 22/22`、`p2 19/19`、`thumbar 22/22`、`edge 19/19`、`updater 20/20`、`quality-ui 39/39`、`brand 23/23`、`v14-batch-a 48/48`、`v14-batch-b 60/60`、`v15-batch-a 91/91`、`v16 98/98`（合计 **1,099/1,099 PASS**）。
+**v1.6.1 回归基线**：`test-core 366/366`、`test-accounts 76/76`、`p0 19/19`、`exclusive 25/25`、`playmode 50/50`、`playlist 53/53`、`lyric 46/46`、`lyric-tr 32/32`、`p1 22/22`、`p2 19/19`、`thumbar 22/22`、`edge 19/19`、`updater 20/20`、`quality-ui 39/39`、`brand 23/23`、`v14-batch-a 48/48`、`v14-batch-b 60/60`、`v15-batch-a 91/91`、`v16 142/142`（合计 **1,172/1,172 PASS**）。
 
 > 运行探针前请确保没有残留的 `electron.exe` / `nckik-audio.exe` 进程，避免单实例锁或音频设备争用导致误报。
 
@@ -194,16 +194,16 @@ npm run dist
 
 ---
 
-## 附录：用户使用说明（v1.6.0）
+## 附录：用户使用说明（v1.6.1）
 
-> 版本 **1.6.0** | Windows 10 / 11（64 位） | 本地无损播放 + 四大在线音源 + WASAPI USB 独占直通 + 自定义主题与音乐律动
+> 版本 **1.6.1** | Windows 10 / 11（64 位） | 本地无损播放 + 四大在线音源 + WASAPI USB 独占直通 + 自定义主题与多特效音乐律动
 
 ### 1. 软件简介
 
 Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器：
 
 - **本地无损与自动监控**：支持 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS 拖拽导入、关联扩展名双击直接播、自动读取内嵌封面/歌词/ReplayGain 与同目录旁挂 `.lrc`；可配置监控目录实现增量同步与失效曲目清理。
-- **二级分栏设置、自定义主题与音乐律动**：点击设置打开居中分栏界面（左端竖排分类、右端独立展示）；支持 5 档主题预设、主色策略、圆角/光晕/模糊/字号缩放、导入本机字体（`.ttf/.otf/.woff2/.woff`）、本机背景图与 `.nckik-theme.json` 分享，以及混音与独占均支持的单主色音乐律动（氛围呼吸 / 50%–200% 可调极简频谱 / 封面微光环）。
+- **二级分栏设置、自定义主题、3D 封面与多特效音乐律动**：点击设置打开居中分栏界面（左端竖排分类、右端独立展示）；支持 5 档主题预设、主色策略、圆角/光晕/模糊/字号缩放、导入本机字体（`.ttf/.otf/.woff2/.woff`）、本机背景图、悬停触发的 **3D 封面倾斜**与 `.nckik-theme.json` 分享，以及混音与独占均支持的三特效自由组合音乐律动（氛围呼吸 / 居中紧凑或整窗等宽背景通栏极简频谱（可调高度与频谱不透明度） / 封面微光环）。
 - **多音源统一队列与自定义歌单**：集成网易云音乐、QQ 音乐、哔哩哔哩（含多 P 合集）、酷狗音乐；可将本地曲目与各平台曲目混编进同一个播放列表或跨源自定义歌单，支持拖拽排序与 `.nckik-pl.json` / `.m3u8` 导入导出。
 - **灰歌 / 试听自动与手动换源**：设置中开启「灰歌与试听自动跨源匹配」后，遇到平台下架灰歌或 30 秒试听片段会自动匹配其他音源完整版；也可随时在音质浮窗内手动搜源切换或还原原源。
 - **USB 独占与无缝衔接**：开启「WASAPI 独占」后，本地与在线音源均按原始采样率/位深直通 DAC；100% 音量进入 Bit-Perfect 旁路直通，同规格曲目支持原生双缓冲 Gapless 零间隙衔接。
@@ -215,12 +215,12 @@ Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器：
 ### 2. 安装与卸载
 
 #### 安装版（推荐）
-1. 从 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases) 下载 `NckiksMusic-Setup-1.6.0.exe`。
+1. 从 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases) 下载 `NckiksMusic-Setup-1.6.1.exe`。
 2. 双击安装（**无需管理员权限**，建议普通权限运行以正常使用任务栏缩略图控制按钮）；若系统提示「SmartScreen 已保护你的电脑」，点击「更多信息 → 仍要运行」即可（安装包未做商业代码签名）。
 3. 可通过 Windows「设置 → 应用 → 已安装的应用」卸载，卸载不删除 `%APPDATA%\NckiksMusic` 中的歌单与曲库数据。
 
 #### 免安装版
-1. 下载 `NckiksMusic-Portable-1.6.0.exe` 放到任意独立目录，双击即可运行；删除文件即卸载。
+1. 下载 `NckiksMusic-Portable-1.6.1.exe` 放到任意独立目录，双击即可运行；删除文件即卸载。
 
 ![图 2 安装向导与桌面快捷方式](docs/manual/fig2.jpg)
 

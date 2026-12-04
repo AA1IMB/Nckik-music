@@ -4,6 +4,7 @@
   --lyr-blur-mul: 1;
   --rhy-glow: 0;
   --rhy-bass: 0;
+  --padx: clamp(18px, 3.09vw, 120px);      /* 34 / 1100 */
   --ease: cubic-bezier(.22, 1, .36, 1);
   /* 全局字体只有这一处定义：正文、按钮、输入框、弹层都走它 */
   --font-sys: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -85,15 +86,17 @@ body {
 }
 body.low-motion #bgPhotoLayer { filter: none; }
 
-body::after {
+body::before {
   content: "";
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(58% 46% at 22% 4%, rgba(var(--acRgb), calc(var(--acA1) + var(--rhy-glow) * .12)) 0%, transparent 68%),
-    radial-gradient(72% 54% at 84% 104%, rgba(var(--acRgb), var(--acA2)) 0%, transparent 70%),
+    radial-gradient(calc(58% + var(--rhy-glow) * 26%) calc(46% + var(--rhy-glow) * 22%) at 22% 4%,
+      rgba(var(--acRgb), clamp(0, calc(var(--acA1) + var(--rhy-glow) * .42), .88)) 0%, transparent 68%),
+    radial-gradient(calc(72% + var(--rhy-glow) * 24%) calc(54% + var(--rhy-glow) * 20%) at 84% 104%,
+      rgba(var(--acRgb), clamp(0, calc(var(--acA2) + var(--rhy-glow) * .36), .78)) 0%, transparent 70%),
     linear-gradient(180deg, var(--veilA) 0%, var(--veilB) 100%);
   /* 渐变之间无法用 transition 插值（会直接跳变），主色改由 JS 逐帧补间 --ac */
 }
@@ -109,8 +112,7 @@ body::after {
  */
 .app {
   position: relative;
-  z-index: 1;
-  --padx: clamp(18px, 3.09vw, 120px);      /* 34 / 1100 */
+  z-index: 2;
   --gapx: clamp(26px, 4.18vw, 160px);     /* 46 / 1100 */
   --cov: clamp(180px, min(36.4vw, 54vh), 980px);
   --lnfs: calc(clamp(15px, 2.09vw, 56px) * var(--font-scale));      /* 23 / 1100 */
@@ -191,28 +193,67 @@ body::after {
 }
 
 .covercol { display: flex; flex-direction: column; gap: clamp(12px, 2.86vh, 36px); min-width: 0; }
-.cover-art { position: relative; width: var(--cov); }
-
-.rhy-canvas, .rhy-ring { display: none; position: absolute; pointer-events: none; }
-.rhy-canvas {
+.cover-art { position: relative; width: var(--cov); perspective: 900px; }
+.cover-art::before {
+  content: "";
+  display: none;
+  position: absolute;
+  inset: -20%;
   z-index: -1;
-  bottom: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse, rgba(var(--acRgb), .92), rgba(var(--acRgb), .64) 46%, transparent 72%);
+  filter: blur(38px);
+  transform: scale(calc(.92 + var(--rhy-glow) * .28));
+  opacity: calc(var(--rhy-glow) * .82);
+}
+body.rhy-ambient:not(.low-motion) .cover-art::before {
+  display: block;
+  will-change: transform, opacity;
+}
+.cover-tilt {
+  position: relative;
+  --tilt-rx: 0deg;
+  --tilt-ry: 0deg;
+  --tilt-scale: 1;
+  --sheen-x: 20%;
+  --sheen-y: 4%;
+}
+.cover-tilt.tilting {
+  transform: rotateX(var(--tilt-rx)) rotateY(var(--tilt-ry)) scale(var(--tilt-scale));
+}
+
+.rhy-canvas, .cover-tilt > .rhy-ring { display: none; pointer-events: none; }
+.rhy-canvas {
+  position: fixed;
+  z-index: 1;
+  bottom: max(126px, 21.43vh);
   left: 50%;
   transform: translateX(-50%);
   width: min(calc(42vw * var(--rhy-bar-scale, 1)), calc(360px * var(--rhy-bar-scale, 1)), calc(100vw - 2 * var(--padx)));
   height: min(calc(4vh * var(--rhy-bar-scale, 1)), calc(28px * var(--rhy-bar-scale, 1)));
 }
-.rhy-ring {
+body.rhy-bars-backdrop .rhy-canvas {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: clamp(44px, calc(14vh * var(--rhy-bar-scale, 1)), 42vh);
+  transform: none;
+}
+.cover-tilt > .rhy-ring {
+  position: absolute;
   inset: -4px;
   border: 1px solid var(--acInk, var(--ac));
   border-radius: calc(var(--r) + 12px);
   opacity: calc(var(--rhy-bass) * .55);
   box-shadow: 0 0 16px var(--ac);
 }
-body[data-rhythm="bars"] .rhy-canvas,
-body[data-rhythm="ring"] .rhy-ring { display: block; }
-body[data-rhythm="ambient"] .cover {
-  box-shadow: var(--shadow), 0 0 44px rgba(var(--acRgb), calc(var(--rhy-glow) * .36));
+body.rhy-bars .rhy-canvas,
+body.rhy-ring .cover-tilt > .rhy-ring { display: block; }
+body.rhy-ambient:not(.low-motion) .cover {
+  box-shadow: var(--shadow),
+    0 0 calc(28px + var(--rhy-glow) * 68px) rgba(var(--acRgb), calc(var(--rhy-glow) * .68)),
+    0 0 calc(10px + var(--rhy-glow) * 24px) rgba(var(--acRgb), calc(var(--rhy-glow) * .48));
 }
 
 .cover {
@@ -237,7 +278,7 @@ body[data-rhythm="ambient"] .cover {
 .cover.has-art img { display: block; }
 .cover .coversheen {
   position: absolute; inset: 0; pointer-events: none;
-  background: radial-gradient(84% 58% at 20% 4%, rgba(255, 255, 255, .18), transparent 62%);
+  background: radial-gradient(84% 58% at var(--sheen-x) var(--sheen-y), rgba(255, 255, 255, .18), transparent 62%);
 }
 .cover-empty {
   position: absolute; inset: 0; display: none; flex-direction: column; gap: 10px;
@@ -1356,6 +1397,11 @@ button.keychip.recording {
   white-space: nowrap; cursor: pointer;
 }
 .theme-seg button:is(:hover, .on) { background: var(--cardHover); color: var(--fg); }
+.theme-effects, .theme-effects button { border-radius: 999px; }
+.theme-effects button.on {
+  background: color-mix(in srgb, var(--acInk, var(--ctl)) 18%, var(--card));
+  color: var(--fg);
+}
 .theme-seg button:focus-visible, #themeCustomMount .sw:focus-visible { outline-offset: -2px; }
 .theme-range { display: flex; align-items: center; gap: 8px; width: min(56%, 220px); }
 .theme-range input { flex: 1; min-width: 0; margin: 0; accent-color: var(--acInk); }
@@ -1371,7 +1417,7 @@ button.keychip.recording {
 .theme-actions { flex-wrap: wrap; }
 .theme-actions .ghost { padding-inline: 10px; border-radius: calc(var(--r) - 3px); }
 .theme-actions .ghost:disabled { opacity: .45; cursor: default; }
-#swRhythm { border: 0; padding: 0; }
+#swRhythm, #swCover3d { border: 0; padding: 0; }
 #themeStatus:empty { display: none; }
 @media (max-width: 920px) {
   #dSet { width: calc(100vw - 24px); height: calc(100vh - 40px); }

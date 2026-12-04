@@ -247,8 +247,9 @@ group('歌单编解码与备份', () => {
     settings: {
       playMode: 'one', muted: true, volume: 4, sinkId: 'device01', cookie: 'private_sample', watchDirs: ['C:\\私有'],
       lyricOffsets: { [localPath]: 2, [track.id]: 30 }, dlyrStyle: { fontSize: 100 }, keyMap: { next: 'invalid/key', prev: 'Alt+Left' },
-      customTheme: { preset: 'mist', bgImage: 'C:\\私有\\背景.webp', fontFile: 'C:\\私有\\字体.woff2', fontFamily: 'Segoe UI', rhythm: {
-        enabled: true, style: 'ring', intensity: 1.24, smoothing: .85, barScale: 1.8
+      customTheme: { preset: 'mist', bgImage: 'C:\\私有\\背景.webp', fontFile: 'C:\\私有\\字体.woff2', fontFamily: 'Segoe UI', cover3d: true, rhythm: {
+        enabled: true, effects: { ambient: false, bars: true, ring: true }, barsMode: 'backdrop',
+        barScale: 1.8, barOpacity: .65, intensity: 1.24, smoothing: .85
       } }
     },
     library: [local],
@@ -279,19 +280,29 @@ group('歌单编解码与备份', () => {
   eq('备份校验往返保持数据', decoded, { appVersion: backup.appVersion, exportedAt: backup.exportedAt, settings: backup.settings, userLists: backup.userLists });
   const { bgImage, fontFile, ...portableTheme } = theme.normalizeCustomTheme(source.settings.customTheme);
   eq('备份保留可移植主题与律动，剥离本机图片和字体字段', decoded.settings.customTheme, portableTheme);
+  const legacyBackup = { ...backup, appVersion: '1.6.0', settings: { customTheme: { rhythm: { enabled: true, style: 'ring' } } } };
+  eq('旧备份导入迁移原律动样式', decodeBackup(JSON.stringify(legacyBackup), options).settings.customTheme.rhythm, {
+    ...theme.DEFAULT_CUSTOM_THEME.rhythm, enabled: true, effects: { ambient: false, bars: false, ring: true }
+  });
   for (const localFile of [bgImage, fontFile]) {
     eq('备份文本剥离本机路径 ' + localFile.split('\\').at(-1),
       JSON.stringify(backup).includes(JSON.stringify(localFile).slice(1, -1)), false);
   }
   const unsafeTheme = {
     ...portableTheme, bgImage, fontFile, fontFamily: 'Arial; color: red', customBase: 'url(file:///私有)', cssText: 'body{}',
-    fontBytes: [0, 1, 0, 0], rhythm: { ...portableTheme.rhythm, smoothing: 9, barScale: .1, style: 'var(--bad)', payload: 'url(test)' }
+    fontBytes: [0, 1, 0, 0], cover3d: 'true', rhythm: {
+      ...portableTheme.rhythm, effects: { ambient: 'var(--bad)', bars: true, ring: false, extra: true },
+      barsMode: 'var(--bad)', barOpacity: 2, smoothing: 9, barScale: .1, style: 'var(--bad)', payload: 'url(test)'
+    }
   };
   const sanitizedTheme = decodeBackup(JSON.stringify({ ...backup, settings: { customTheme: unsafeTheme } }), options).settings.customTheme;
   eq('手工修改的备份仍清洗 CSS、自定义字段、本机路径与字体二进制', [
     sanitizedTheme.fontFamily, sanitizedTheme.customBase, sanitizedTheme.bgImage,
-    sanitizedTheme.fontFile, sanitizedTheme.fontBytes, sanitizedTheme.cssText, sanitizedTheme.rhythm
-  ], ['', '', undefined, undefined, undefined, undefined, { enabled: true, style: 'ambient', intensity: 1.24, smoothing: 1, barScale: .5 }]);
+    sanitizedTheme.fontFile, sanitizedTheme.fontBytes, sanitizedTheme.cssText, sanitizedTheme.cover3d, sanitizedTheme.rhythm
+  ], ['', '', undefined, undefined, undefined, undefined, false, {
+    enabled: true, effects: { ambient: true, bars: true, ring: false }, barsMode: 'compact',
+    barScale: .5, barOpacity: 1, intensity: 1.24, smoothing: 1
+  }]);
   for (const localTheme of [{ bgImage, fontFile }, { fontFile }, { bgImage }, {}]) {
     eq('合并备份保留本机素材：' + Object.keys(localTheme).join('、'), mergeBackupSettings(
       { customTheme: localTheme }, decoded.settings, 'merge', defaultSettings
@@ -467,10 +478,44 @@ group('日夜计算', () => {
 
 group('主题与对比度', () => {
   eq('主题预设齐全', Object.keys(theme.THEME_PRESETS), ['default', 'oled', 'warm-paper', 'mist']);
+  const allEffects = { ambient: true, bars: true, ring: true };
+  const portable = { fontFamily: 'Noto Sans SC', radius: 9, cover3d: true,
+    rhythm: { effects: allEffects, barsMode: 'backdrop', barScale: 1.75, barOpacity: .65 } };
   eq('导出导入保留可移植设置', theme.decodeThemeFile(theme.encodeThemeFile({
-    bgImage: 'C:\\图片\\封面.png', fontFile: 'C:\\字体\\本机.ttf', fontFamily: 'Noto Sans SC', radius: 9,
-    rhythm: { style: 'bars', barScale: 1.75 }
-  }, '1.6.0')), theme.normalizeCustomTheme({ fontFamily: 'Noto Sans SC', radius: 9, rhythm: { style: 'bars', barScale: 1.75 } }));
+    ...portable, bgImage: 'C:\\图片\\封面.png', fontFile: 'C:\\字体\\本机.ttf'
+  }, '1.6.1')), theme.normalizeCustomTheme(portable));
+  const decodeRhythm = rhythm => theme.decodeThemeFile(JSON.stringify({
+    schema: 'nckik-theme', version: 1, appVersion: '1.6.0', theme: { rhythm }
+  })).rhythm;
+  for (const style of ['off', 'ambient', 'bars', 'ring']) {
+    const oldRhythm = { enabled: true, style };
+    const expected = { ...theme.DEFAULT_CUSTOM_THEME.rhythm, enabled: true,
+      effects: { ambient: style === 'ambient', bars: style === 'bars', ring: style === 'ring' } };
+    eq('本机配置迁移旧律动样式 ' + style, theme.normalizeCustomTheme({ rhythm: oldRhythm }).rhythm, expected);
+    eq('主题文件迁移旧律动样式 ' + style, decodeRhythm(oldRhythm), expected);
+  }
+  const noEffects = { ambient: false, bars: false, ring: false };
+  eq('显式全关优先于合法旧样式', decodeRhythm({ enabled: true, style: 'ambient', effects: noEffects }), {
+    ...theme.DEFAULT_CUSTOM_THEME.rhythm, enabled: true, effects: noEffects
+  });
+  eq('新旧字段并存时输出三项新开关，剔除旧样式', decodeRhythm({ style: 'off', effects: allEffects }), {
+    ...theme.DEFAULT_CUSTOM_THEME.rhythm, effects: allEffects
+  });
+  for (const fields of [
+    { barsMode: 'compact', barScale: .5, barOpacity: .1, intensity: 0, smoothing: 0 },
+    { barsMode: 'backdrop', barScale: 2, barOpacity: 1, intensity: 1.5, smoothing: 1 }
+  ]) {
+    eq('严格校验接受律动边界 ' + fields.barsMode, decodeRhythm(fields), { ...theme.DEFAULT_CUSTOM_THEME.rhythm, ...fields });
+  }
+  for (const [fields, error] of [
+    [{ effects: null }, /effects/], [{ effects: [] }, /effects/], [{ effects: { ambient: true } }, /effects/],
+    [{ effects: { ...allEffects, extra: true } }, /未知字段/], [{ effects: { ...allEffects, ring: 'true' } }, /ring/],
+    [{ style: 'invalid', effects: allEffects }, /style/], [{ barsMode: 'cover' }, /barsMode/],
+    [{ barOpacity: .099 }, /barOpacity/], [{ barOpacity: 1.001 }, /barOpacity/], [{ barOpacity: '0.5' }, /barOpacity/],
+    [{ intensity: -1 }, /intensity/], [{ smoothing: 1.01 }, /smoothing/]
+  ]) {
+    check('严格拒绝非法律动字段 ' + JSON.stringify(fields), () => assert.throws(() => decodeRhythm(fields), error));
+  }
   eq('有效本地路径可在配置内保留', theme.normalizeCustomTheme({ bgImage: 'C:\\图片\\封面.png' }).bgImage, 'C:\\图片\\封面.png');
   eq('有效字体路径可在配置内保留', theme.normalizeCustomTheme({ fontFile: 'C:\\字体\\本机.ttf' }).fontFile, 'C:\\字体\\本机.ttf');
   for (const fontFile of ['本机.ttf', 'C:字体.ttf', 'https://example.invalid/字体.ttf', '/字体/坏\n路径.ttf', 'url(本机.ttf)', 42]) {

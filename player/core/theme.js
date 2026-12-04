@@ -30,7 +30,12 @@
     preset: 'default', accentMode: 'cover', accentColor: '#8ab4ff',
     customBase: '', customPanel: '', glowStrength: 1, radius: 14,
     lyricBlur: 1, fontScale: 1, fontFamily: '', fontFile: '', bgImage: '', bgBlur: 18, bgOpacity: 0.24,
-    rhythm: Object.freeze({ enabled: false, style: 'ambient', intensity: 0.85, smoothing: 0.72, barScale: 1 })
+    cover3d: false,
+    rhythm: Object.freeze({
+      enabled: false,
+      effects: Object.freeze({ ambient: true, bars: false, ring: false }),
+      barsMode: 'compact', barScale: 1, barOpacity: 0.45, intensity: 0.85, smoothing: 0.72
+    })
   });
 
   const FONT_FAMILIES = Object.freeze([
@@ -58,12 +63,17 @@
     if (/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/(?!\/))/i.test(value)) return value;
   };
 
+  const boolean = value => typeof value === 'boolean' ? value : undefined;
+  const effectFields = { ambient: boolean, bars: boolean, ring: boolean };
   const rhythmFields = {
-    enabled: value => typeof value === 'boolean' ? value : undefined,
+    enabled: boolean,
     style: choice(['off', 'ambient', 'bars', 'ring']),
+    effects: normalizeRhythmEffects,
+    barsMode: choice(['compact', 'backdrop']),
+    barScale: range(0.5, 2),
+    barOpacity: range(0.1, 1),
     intensity: range(0, 1.5),
-    smoothing: range(0, 1),
-    barScale: range(0.5, 2)
+    smoothing: range(0, 1)
   };
   const themeFields = {
     preset: choice([...Object.keys(THEME_PRESETS), 'custom']),
@@ -80,7 +90,8 @@
     bgImage: localFile,
     bgBlur: range(0, 40),
     bgOpacity: range(0.05, 0.65),
-    rhythm: (value, strict) => normalizeFields(value, rhythmFields, DEFAULT_CUSTOM_THEME.rhythm, strict)
+    cover3d: boolean,
+    rhythm: normalizeRhythm
   };
 
   function normalizeFields(input, fields, defaults, strict) {
@@ -99,6 +110,22 @@
       normalized[key] = value === undefined ? defaults[key] : value;
     }
     return normalized;
+  }
+
+  function normalizeRhythmEffects(value, strict) {
+    if (strict && (!isRecord(value) || Object.keys(effectFields).some(key => !Object.hasOwn(value, key)))) {
+      throw new Error('主题字段 effects 必须包含三个布尔开关');
+    }
+    return normalizeFields(value, effectFields, DEFAULT_CUSTOM_THEME.rhythm.effects, strict);
+  }
+
+  function normalizeRhythm(value, strict) {
+    const defaults = { ...DEFAULT_CUSTOM_THEME.rhythm, style: 'ambient' };
+    const { style, ...rhythm } = normalizeFields(value, rhythmFields, defaults, strict);
+    if (style !== defaults.style && !Object.hasOwn(value, 'effects')) {
+      rhythm.effects = { ambient: false, bars: style === 'bars', ring: style === 'ring' };
+    }
+    return rhythm;
   }
 
   function normalizeCustomTheme(raw, { stripLocal = false } = {}) {
