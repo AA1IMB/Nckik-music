@@ -9,6 +9,11 @@ const { readJSON } = require('./storage');
 const { extractAudioArgs, localPathKey, clearDirCoverCache } = require('./main/local-library');
 const { registerPrivilegedSchemes, createProtocols } = require('./main/protocols');
 const { createSourcesIpc } = require('./main/sources-ipc');
+const { createSourceRegistry } = require('./sources/registry');
+const { createNeteaseSource } = require('./sources/netease');
+const { createBilibiliSource } = require('./sources/bilibili');
+const { createQqSource } = require('./sources/qq');
+const { createKugouSource } = require('./sources/kugou');
 const { createSystemIpc } = require('./main/system-ipc');
 const { createWindowShell } = require('./main/window-shell');
 const { registerBackupThemeIpc } = require('./main/backup-theme');
@@ -201,6 +206,18 @@ const ctx = {
   closeAction: 'exit',
   accAccounts: null
 };
+const sourceDeps = {
+  getCredential: id => ctx.sources.credOf(id),
+  getUpstreamConfig: id => ctx.protocols.getUpstreamConfig(id)
+};
+ctx.sourceRegistry = createSourceRegistry({
+  providers: [
+    createNeteaseSource({ api: ne }),
+    createBilibiliSource({ api: bil }),
+    createQqSource(sourceDeps),
+    createKugouSource(sourceDeps)
+  ]
+});
 ctx.protocols = createProtocols(ctx);
 ctx.sources = createSourcesIpc(ctx);
 ctx.system = createSystemIpc(ctx);

@@ -7,8 +7,7 @@ const fsp = require('node:fs/promises');
 const { Readable } = require('node:stream');
 const ne = require('../netease');
 const bil = require('../bilibili');
-const streams = require('../stream-resolve');
-const { trialInfo } = require('../core/queue.js');
+const { legacyErrorCode } = require('../sources/contract');
 const { AUDIO_EXT } = require('./local-library');
 
 const MIME = {
@@ -36,6 +35,7 @@ function registerPrivilegedSchemes() {
 }
 
 function createProtocols(ctx) {
+  const { sourceRegistry } = ctx;
   /* ---------------- 本地媒体协议：带 Range 支持，保证拖动进度条可 seek ---------------- */
   function handleAudioProtocol(scheme, handler) {
     protocol.handle(scheme, async request => {
@@ -326,23 +326,8 @@ function createProtocols(ctx) {
     if (hit && now - hit.at < UP_CACHE_TTL) return hit.info;
 
     const revision = upRevision;
-    const cred = ctx.sources.credOf(provider);
-    if (!cred) throw Object.assign(new Error('还没有登录该音源'), { code: 'E_AUTH_REQUIRED' });
-    const extra = cred.extra || {};
-    const info = provider === 'kugou'
-      ? await streams.kgResolve(id, q === 'standard' ? 'standard' : 'high', cred, upstreamOf('kugou'), upstreamCookieOf('kugou'))
-      : await streams.qqResolve(id, { uin: extra.uin, musickey: extra.musickey }, q);
-    /* QQ 的 purl 只在部分 CDN 主机上有效：dl 常常 404，isure/ws 才是真正给播放器的。
-     * 这里一次解析出候选主机列表，代理层按顺序试。 */
-    if (provider === 'qqapp' && info.url) {
-      const path = info.url.replace(/^https?:\/\/[^/]+\//, '');
-      info.urls = [
-        'https://sjy6.stream.qqmusic.qq.com/' + path,
-        'https://isure.stream.qqmusic.qq.com/' + path,
-        'https://dl.stream.qqmusic.qq.com/' + path,
-        'https://ws.stream.qqmusic.qq.com/' + path
-      ];
-    }
+    const stream = await sourceRegistry.resolveStream(provider, id, { legacyQuality: q, requireCredential: true });
+    const info = stream.raw || stream;
     if (revision === upRevision) {
       const writtenAt = Date.now();
       for (const [oldKey, entry] of upCache) {
@@ -355,83 +340,7 @@ function createProtocols(ctx) {
     return info;
   }
 
-  /* ---------------- 统一多音源音质注册表（预留扩展接口） ----------------
-   * 后续新增任意在线音源，只需调用 registerQualityProvider(...) 注册匹配与解析逻辑，
-   * 渲染层左下角音质切换按键、降级提示、独占直通与共享回退全部自动复用。 */
-  const QUALITY_PROVIDERS = [];
-  function registerQualityProvider(def) {
-    if (!def || !def.id || typeof def.match !== 'function' || typeof def.resolve !== 'function') return;
-    const idx = QUALITY_PROVIDERS.findIndex(p => p.id === def.id);
-    if (idx >= 0) QUALITY_PROVIDERS[idx] = def;
-    else QUALITY_PROVIDERS.push(def);
-  }
-
-  registerQualityProvider({
-    id: 'netease',
-    name: '网易云',
-    match: (key) => isNeKey(key),
-    resolve: async (key, quality) => {
-      const r = await ne.songUrl(Number(String(key).slice(3)), quality);
-      return {
-        ok: true,
-        source: 'netease',
-        sourceName: '网易云',
-        codec: r.codec || 'MP3',
-        bitrate: r.br || r.bitrate || 0,
-        lossless: !!r.lossless,
-        level: r.level || quality,
-        requested: r.requested || quality,
-        downgraded: !!r.downgraded,
-        ...trialInfo(r)
-      };
-    }
-  });
-
-  registerQualityProvider({
-    id: 'qqapp',
-    name: 'QQ 音乐',
-    match: (key) => /^qq:[0-9A-Za-z]{8,24}$/.test(String(key || '')),
-    resolve: async (key, quality) => {
-      const mid = String(key).slice(3);
-      const info = await upResolve('qqapp', mid, quality);
-      return {
-        ok: true,
-        source: 'qqapp',
-        sourceName: 'QQ 音乐',
-        codec: info.codec || (info.lossless ? 'FLAC' : 'MP3'),
-        bitrate: info.bitrate || (info.lossless ? 900000 : (info.quality === '320k' ? 320000 : 128000)),
-        lossless: !!info.lossless,
-        level: info.level || (info.lossless ? 'lossless' : (info.quality === '320k' ? 'exhigh' : 'standard')),
-        requested: info.requested || quality,
-        downgraded: !!info.downgraded,
-        ...trialInfo(info)
-      };
-    }
-  });
-
-  registerQualityProvider({
-    id: 'kugou',
-    name: '酷狗',
-    match: (key) => /^kg:[0-9A-Fa-f]{32}$/.test(String(key || '')),
-    resolve: async (key, quality) => {
-      const hash = String(key).slice(3).toUpperCase();
-      const info = await upResolve('kugou', hash, quality);
-      const br = info.bitrate || (info.quality === '320k' ? 320000 : 128000);
-      const lvl = br >= 300000 ? 'exhigh' : 'standard';
-      return {
-        ok: true,
-        source: 'kugou',
-        sourceName: '酷狗',
-        codec: info.codec || 'MP3',
-        bitrate: br,
-        lossless: !!info.lossless,
-        level: lvl,
-        requested: quality,
-        downgraded: quality === 'lossless' || ((quality === 'exhigh' || quality === 'higher') && lvl === 'standard'),
-        ...trialInfo(info)
-      };
-    }
-  });
+  const registerQualityProvider = def => sourceRegistry.registerQualityProvider(def);
 
   function registerUpProtocol() {
     handleAudioProtocol('upaudio', async request => {
@@ -445,7 +354,7 @@ function createProtocols(ctx) {
       } catch (e) {
         return new Response(String((e && e.message) || e), {
           status: 404,
-          headers: { 'content-type': 'text/plain; charset=utf-8', 'x-up-reason': (e && e.code) || 'UP_ERROR' }
+          headers: { 'content-type': 'text/plain; charset=utf-8', 'x-up-reason': legacyErrorCode(e, 'UP_ERROR') }
         });
       }
 
@@ -571,20 +480,11 @@ function createProtocols(ctx) {
     ipcMain.handle('quality:resolve', async (_e, arg) => {
       const key = String((arg && arg.key) || '').trim();
       const q = setGlobalQuality((arg && arg.quality) || currentQuality);
-      const prov = QUALITY_PROVIDERS.find(p => p.match(key));
-      if (!prov) return { ok: true, supported: false, requested: q };
-      try {
-        const res = await prov.resolve(key, q);
-        return { ...res, ok: true, supported: true };
-      } catch (e) {
-        return {
-          ok: false,
-          supported: true,
-          source: prov.id,
-          sourceName: prov.name,
-          error: { code: String((e && e.code) || 'E_QUALITY'), message: String((e && e.message) || '音质解析失败') }
-        };
-      }
+      return sourceRegistry.resolveQuality(key, q, {
+        resolve: (source, id, opts) => source === 'netease'
+          ? sourceRegistry.resolveStream(source, id, opts)
+          : upResolve(source, id, opts.legacyQuality)
+      });
     });
 
     ipcMain.handle('up:check', async (_e, key) => {
@@ -596,7 +496,7 @@ function createProtocols(ctx) {
         await upResolve(provider, m[2]);
         return { ok: true };
       } catch (e) {
-        return { ok: false, code: String((e && e.code) || 'E_UPSTREAM'), message: String((e && e.message) || '上游取流失败') };
+        return { ok: false, code: String(legacyErrorCode(e, 'E_UPSTREAM')), message: String((e && e.message) || '上游取流失败') };
       }
     });
   }
@@ -630,6 +530,7 @@ function createProtocols(ctx) {
     registerQualityProvider,
     upResolve,
     upstreamCookieOf,
+    getUpstreamConfig: provider => ({ baseUrl: upstreamOf(provider), cookie: upstreamCookieOf(provider) }),
     upCache
   };
 }

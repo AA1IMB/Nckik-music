@@ -10,24 +10,35 @@ const KG_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 const QQ_UA = 'QQMusic 14090008(android 12)';
 const MUSICU = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 
-const cache = new Map();
+const { createDefaultDeps } = require('./sources/contract');
+const defaultDeps = createDefaultDeps();
+let caches = new WeakMap();
 const TTL = 10 * 60 * 1000;
 const MAX_ENTRIES = 120;
 let cacheRevision = 0;
 
 function clearCache() {
   cacheRevision++;
-  cache.clear();
+  caches = new WeakMap();
 }
 
-function get(key) {
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL) return hit.value;
+function cacheFor(deps) {
+  let state = caches.get(deps);
+  if (!state) {
+    state = { revision: cacheRevision, entries: new Map() };
+    caches.set(deps, state);
+  }
+  return state;
+}
+
+function get(key, { entries }, now) {
+  const hit = entries.get(key);
+  if (hit && now() - hit.at < TTL) return hit.value;
   return null;
 }
-function put(key, value, revision) {
+function put(key, value, { entries: cache, revision }, clock) {
   if (revision !== cacheRevision) return value;
-  const now = Date.now();
+  const now = clock();
   // 按写入时间排列，写新曲目时顺手释放过期的封面与歌词。
   for (const [oldKey, entry] of cache) {
     if (now - entry.at < TTL) break;
@@ -60,7 +71,8 @@ function parseLrc(text) {
  * 酷狗给的是 http:// 地址，渲染层 CSP 只放行 https/data，直接塞会被拦掉
  * （现象就是「有封面对象但画面空白」）。顺手也绕开防盗链。 */
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-async function coverDataUrl(url, referer) {
+async function coverDataUrl(url, referer, overrides = defaultDeps) {
+  const { fetch } = { ...defaultDeps, ...overrides };
   if (!url) return '';
   if (/^data:/i.test(url)) return url;
   const abs = String(url).replace(/^http:\/\//i, 'https://');
@@ -76,13 +88,14 @@ async function coverDataUrl(url, referer) {
   }
 }
 
-async function kgMeta(hash, durationSec) {
+async function kgMeta(hash, durationSec, overrides = defaultDeps) {
+  const { fetch, now } = { ...defaultDeps, ...overrides };
   const h = String(hash || '').toUpperCase();
   if (!/^[0-9A-F]{32}$/.test(h)) return { cover: '', lyric: [] };
   const key = 'kg:' + h;
-  const hit = get(key);
+  const state = cacheFor(overrides);
+  const hit = get(key, state, now);
   if (hit) return hit;
-  const revision = cacheRevision;
 
   let cover = '';
   let durSec = Number(durationSec || 0) || 0;
@@ -107,7 +120,7 @@ async function kgMeta(hash, durationSec) {
     lyric = parseLrc(text);
   } catch { /* 歌词同理 */ }
 
-  return put(key, { cover, lyric }, revision);
+  return put(key, { cover, lyric }, state, now);
 }
 
 /* ---------------- QQ 音乐 ---------------- */
@@ -115,7 +128,7 @@ async function kgMeta(hash, durationSec) {
  * 参数照 folia 的 playLyricTranslation：crypt:0（要可读文本）、trans:1、ct:19、cv:2111；
  * comm 用匿名精简版（tmeAppID=qqmusiclight），不需要登录。失败一律回空串。 */
 const LRC_TIME_TAG = /\[\d{1,3}:\d{2}/;
-async function qqTrans(songmid) {
+async function qqTrans(songmid, { fetch }) {
   try {
     const body = {
       comm: { ct: 11, cv: '1003006', v: '1003006', tmeAppID: 'qqmusiclight', nettype: 'NETWORK_WIFI', udid: '0', uid: '0' },
@@ -144,10 +157,10 @@ async function qqTrans(songmid) {
 }
 
 /* 旧播放列表条目可能没有专辑 mid，按歌曲 mid 反查。 */
-async function qqAlbumMid(mid) {
+async function qqAlbumMid(mid, { fetch, now }) {
   try {
     const u = 'https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=' + encodeURIComponent(mid)
-      + '&format=json&platform=yqq&outCharset=utf-8&pcachetime=' + Date.now();
+      + '&format=json&platform=yqq&outCharset=utf-8&pcachetime=' + now();
     const r = await fetch(u, {
       headers: { 'User-Agent': QQ_UA, Referer: 'https://y.qq.com/portal/player.html' }
     });
@@ -157,12 +170,13 @@ async function qqAlbumMid(mid) {
 }
 
 /* 旧版歌词接口返回 base64 编码的 UTF-8 歌词。 */
-async function qqLyrics(mid) {
+async function qqLyrics(mid, deps) {
+  const { fetch, now } = deps;
   let lyric = [];
   let trans = [];
   try {
     const u = 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=' + encodeURIComponent(mid)
-      + '&format=json&outCharset=utf-8&nobase64=0&g_tk=5381&pcachetime=' + Date.now();
+      + '&format=json&outCharset=utf-8&nobase64=0&g_tk=5381&pcachetime=' + now();
     const r = await fetch(u, {
       headers: {
         'User-Agent': QQ_UA,
@@ -181,24 +195,25 @@ async function qqLyrics(mid) {
      * GetPlayLyricInfo 带 crypt:0/trans:1 会回可读的 base64 LRC 翻译，
      * 用匿名精简版身份即可，不需要会话。 */
     let rawTr = String(j.trans || '');
-    if (!rawTr) rawTr = await qqTrans(mid);
+    if (!rawTr) rawTr = await qqTrans(mid, deps);
     if (rawTr) trans = parseLrc(Buffer.from(rawTr, 'base64').toString('utf8'));
   } catch { /* 歌词拿不到就留空，界面会明确写「没有提供歌词」 */ }
 
   return { lyric, trans };
 }
 
-async function qqMeta(mid, cred, albumMid) {
+async function qqMeta(mid, cred, albumMid, overrides = defaultDeps) {
+  const deps = { ...defaultDeps, ...overrides };
   const m = String(mid || '').trim();
   if (!/^[0-9A-Za-z]{8,24}$/.test(m)) return { cover: '', lyric: [], trans: [] };
   const key = 'qq:' + m + (albumMid ? '|' + albumMid : '');
-  const hit = get(key);
+  const state = cacheFor(overrides);
+  const hit = get(key, state, deps.now);
   if (hit) return hit;
-  const revision = cacheRevision;
 
-  const [am, { lyric, trans }] = await Promise.all([String(albumMid || '') || qqAlbumMid(m), qqLyrics(m)]);
+  const [am, { lyric, trans }] = await Promise.all([String(albumMid || '') || qqAlbumMid(m, deps), qqLyrics(m, deps)]);
   const cover = am ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + am + '.jpg' : '';
-  return put(key, { cover, lyric, trans }, revision);
+  return put(key, { cover, lyric, trans }, state, deps.now);
 }
 
 function decodeURIComponentSafe(s) {

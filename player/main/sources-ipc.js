@@ -7,17 +7,17 @@ const fsp = require('node:fs/promises');
 const ne = require('../netease');
 const bil = require('../bilibili');
 const { createQrLogin } = require('../bilibili-qr');
-const upstream = require('../upstream-library');
-const upmeta = require('../upstream-meta');
+const { legacyErrorCode } = require('../sources/contract');
 const { readJSON, writeJSON } = require('../storage');
-const { upstreamLyricLrc, yrcToLrc } = require('../core/lyrics.js');
-const { textField, durationSeconds, isRecord, normalizeFallbackCandidates, excludedFallbackSources } = require('../core/playlist-codec.js');
-const { rankFallbackCandidates, trialInfo } = require('../core/queue.js');
+const { textField } = require('../core/playlist-codec.js');
+const { trialInfo } = require('../core/queue.js');
 const { AUDIO_EXT, getMM, sidecarCover } = require('./local-library');
 const { isNeKey } = require('./protocols');
 const { ipcResultError, writeTextFiles } = require('./system-ipc');
 
 function createSourcesIpc(ctx) {
+  const { sourceRegistry } = ctx;
+  const lyricSources = ['netease', 'qqapp'];
   const { neAuthPath, bilAuthPath, bilFavLogPath, identityPath } = ctx.paths;
 
   /* ---------------- 网易云凭证 ----------------
@@ -82,15 +82,6 @@ function createSourcesIpc(ctx) {
     return true;
   }
 
-  async function searchFallbackSource(search) {
-    let timer;
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('跨源搜索超时')), 12_000);
-    });
-    try { return await Promise.race([search(), timeout]); }
-    finally { clearTimeout(timer); }
-  }
-
   /* ---------------- 列表缩略封面 ----------------
    * 曲库列表一屏十几行，每行都要封面：这里只返回「小图」，不把几 MB 的内嵌原图
    * 塞进 IPC。主进程按路径缓存缩略结果，来回滚动不会反复解析文件。
@@ -145,7 +136,7 @@ function createSourcesIpc(ctx) {
   const neCall = async fn => {
     try { return { ok: true, ...(await fn()) }; }
     catch (e) {
-      return { ok: false, error: { code: (e && e.code) || 'NE_ERROR', message: String((e && e.message) || e) } };
+      return { ok: false, error: { code: legacyErrorCode(e, 'NE_ERROR'), message: String((e && e.message) || e) } };
     }
   };
 
@@ -155,7 +146,7 @@ function createSourcesIpc(ctx) {
    *   - 会话串只在 803 那一刻在主进程内部取出，加密落盘后不再回传渲染层，页面里不出现第二份凭证；
    *   - 密钥库不可用不算登录失败：本次会话照常可用，只是没法长期保存，需要明确告诉用户。
    */
-  const neErr = e => ({ code: (e && e.code) || 'NE_ERROR', message: String((e && e.message) || e) });
+  const neErr = e => ({ code: legacyErrorCode(e, 'NE_ERROR'), message: String((e && e.message) || e) });
 
   /* ---------------- 哔哩哔哩 IPC ----------------
    * 与 neCall 同形：Error 过 IPC 会丢字段，可判断的原因必须显式带 code。
@@ -164,7 +155,7 @@ function createSourcesIpc(ctx) {
   const bilCall = async fn => {
     try { return { ok: true, ...(await fn()) }; }
     catch (e) {
-      return { ok: false, error: { code: (e && e.code) || 'BIL_ERROR', message: String((e && e.message) || e) } };
+      return { ok: false, error: { code: legacyErrorCode(e, 'BIL_ERROR'), message: String((e && e.message) || e) } };
     }
   };
 
@@ -301,63 +292,12 @@ function createSourcesIpc(ctx) {
   /* 上游曲目的封面/歌词统一入口；fail-safe：任何异常都回空，不影响播放。 */
   async function upstreamMetaOf(key, albumMid, { needCover = true } = {}) {
     const s = String(key || '');
-    let m, referer;
-    if (s.startsWith('kg:')) {
-      m = await upmeta.kgMeta(s.slice(3));
-      referer = 'https://www.kugou.com/';
-    } else if (s.startsWith('qq:')) {
-      const cred = credOf('qqapp') || {};
-      const extra = cred.extra || {};
-      /* albumMid 由渲染层带下来；没有也没关系 —— qqMeta 会按 songmid 自己反查专辑。 */
-      m = await upmeta.qqMeta(s.slice(3), { uin: extra.uin, musickey: extra.musickey }, albumMid || '');
-      referer = 'https://y.qq.com/';
-    }
-    if (!m) return { cover: '', lyric: [] };
-    // 酷狗原始封面可能是 HTTP，渲染层需要 HTTPS 或 data URL。
-    const cover = needCover && m.cover ? await upmeta.coverDataUrl(m.cover, referer) : m.cover;
-    return { ...m, cover };
+    const provider = /^(kg|qq):/.test(s) ? sourceRegistry.get(s.slice(0, 3)) : null;
+    if (!provider) return { cover: '', lyric: [] };
+    return provider.getMetadata(s.slice(3), { albumMid, needCover });
   }
 
   /* ---------------- 本地曲目的在线配词 ---------------- */
-  const QQ_LYRIC_KEY = /^qq:[0-9A-Za-z]{8,24}$/;
-  const NE_LYRIC_KEY = /^ne:[1-9]\d*$/;
-  const lyricMatchKey = value => textField(value).normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
-
-  function lyricCandidateScore(item, title, artist, duration) {
-    const candidateTitle = lyricMatchKey(item.title);
-    const candidateArtist = lyricMatchKey(item.artist);
-    const similarity = (a, b) => {
-      if (!a || !b) return 0;
-      if (a === b) return 3;
-      return a.includes(b) || b.includes(a) ? 2 : 0;
-    };
-    const titleScore = similarity(title, candidateTitle) * 4;
-    const queryScore = title && (candidateTitle + candidateArtist).includes(title) ? 6 : 0;
-    const gap = duration && item.duration ? Math.abs(duration - item.duration) : Infinity;
-    return Math.max(titleScore, queryScore) + similarity(artist, candidateArtist) * 2 + (gap <= 5 ? 6 - gap : 0);
-  }
-
-  function rankLyricCandidates(neTracks, qqTracks, { title, artist, duration }) {
-    const candidates = [];
-    const seen = new Set();
-    const normTitle = lyricMatchKey(title);
-    const normArtist = lyricMatchKey(artist);
-    const seconds = durationSeconds(duration);
-    for (const [tracks, source, sourceLabel] of [[neTracks, 'netease', '网易云'], [qqTracks, 'qqapp', 'QQ 音乐']]) {
-      for (const t of tracks) {
-        const key = source === 'netease' ? (t?.path || 'ne:' + (t?.netId || t?.id || '')) : t?.id;
-        if (!(source === 'netease' ? NE_LYRIC_KEY : QQ_LYRIC_KEY).test(key) || seen.has(key)) continue;
-        seen.add(key);
-        const item = {
-          source, sourceLabel, key, title: textField(t.title), artist: textField(t.artist),
-          album: textField(t.album), duration: durationSeconds(t.duration)
-        };
-        candidates.push({ item, score: lyricCandidateScore(item, normTitle, normArtist, seconds) });
-      }
-    }
-    return candidates.sort((a, b) => b.score - a.score).slice(0, 6).map(x => x.item);
-  }
-
   const sidecarWrites = new Map();
   async function saveLyricSidecar(arg) {
     const audioPath = textField(arg?.audioPath);
@@ -393,72 +333,25 @@ function createSourcesIpc(ctx) {
     return { ok: true, lrcPath, trPath };
   }
 
-  /* 酷狗的歌单/搜索接口只认 App 客户端体系的 token；我们自己的扫码登录发的是
-   * h5 体系的 token，cloudlist 会回 20017。若配置了本地上游网关（它自己登录过），
-   * 就用网关那套 cookie 里的 token/mid/dfid —— 那份是 App 体系的，实测可用。 */
-  function kugouCred() {
-    const base = credOf('kugou');
-    const jar = ctx.protocols.upstreamCookieOf('kugou');
-    if (!jar) return base;
-    const pick = name => {
-      const m = new RegExp('(?:^|;\\s*)' + name + '=([^;]*)').exec(jar);
-      return m ? m[1] : '';
-    };
-    const token = pick('token');
-    const userid = pick('userid');
-    if (!token || !userid) return base;
-    const extra = Object.assign({}, (base && base.extra) || {}, {
-      token, userid, mid: pick('KUGOU_API_MID') || pick('mid'), dfid: pick('KUGOU_API_DEV') || pick('dfid')
-    });
-    /* KUGOU_API_DEV 是设备号（10 位），网关 cookie 里没有就直接不带 */
-    return { cookie: jar, extra, updatedAt: Date.now(), verifiedAt: Date.now() };
-  }
-
   function registerFallbackIpc() {
-    ipcMain.handle('track:findFallback', async (_e, arg) => {
-      const orig = isRecord(arg) ? arg : {};
-      const query = typeof orig.query === 'string' ? orig.query.trim() : '';
-      const title = typeof orig.title === 'string' ? orig.title.trim() : '';
-      const artist = typeof orig.artist === 'string' ? orig.artist.trim() : '';
-      const q = (query || [title, artist === '未知艺人' ? '' : artist].filter(Boolean).join(' ')).slice(0, 240);
-      if (!q) return { ok: true, items: [] };
-
-      const excluded = excludedFallbackSources(orig);
-      const searches = [];
-      if (!excluded.has('netease') && !excluded.has('ne')) searches.push(() => ne.searchSongs(q, 6));
-      if (!excluded.has('bilibili') && !excluded.has('bil')) searches.push(async () => {
-        const { items } = await bil.searchVideos(q, { page: 1 });
-        return items.slice(0, 6).filter(row => row.duration > 15 && row.duration < 900);
-      });
-      for (const [source, prefix, search] of [['qqapp', 'qq', upstream.qqSearch], ['kugou', 'kg', upstream.kgSearch]]) {
-        if (excluded.has(source) || excluded.has(prefix)) continue;
-        const cred = credOf(source);
-        if (cred) searches.push(() => search(cred, q, 1));
-      }
-      const results = await Promise.allSettled(searches.map(searchFallbackSource));
-      const available = results.filter(result => result.status === 'fulfilled');
-      if (!available.length && searches.length) {
-        return { ok: false, items: [], error: { message: '可用音源搜索失败，请稍后重试' } };
-      }
-      const candidates = normalizeFallbackCandidates(available.flatMap(result => result.value));
-      return { ok: true, items: rankFallbackCandidates(candidates, orig) };
-    });
+    ipcMain.handle('track:findFallback', (_e, arg) => sourceRegistry.searchFallback(arg));
   }
 
   function registerNeteaseIpc() {
     ipcMain.handle('ne:search', (_e, { q, limit } = {}) =>
-      neCall(async () => ({ tracks: await ne.searchSongs(q, limit) })));
+      neCall(async () => ({ tracks: (await sourceRegistry.get('netease').search(q, { limit })).raw })));
 
     ipcMain.handle('ne:songs', (_e, ids) =>
       neCall(async () => ({ tracks: await ne.songDetail(Array.isArray(ids) ? ids : [ids]) })));
 
-    ipcMain.handle('ne:playlist', (_e, id) => neCall(() => ne.playlistDetail(id)));
+    ipcMain.handle('ne:playlist', (_e, id) =>
+      neCall(async () => (await sourceRegistry.get('netease').getPlaylistTracks(id)).raw));
     ipcMain.handle('ne:album', (_e, id) => neCall(() => ne.albumDetail(id)));
     ipcMain.handle('ne:link', (_e, v) => neCall(async () => ({ link: await ne.resolveLink(v) })));
 
     ipcMain.handle('ne:cover', (_e, url, size) =>
       neCall(async () => {
-        const c = await ne.coverData(url, Number(size) || 500);
+        const c = await sourceRegistry.get('netease').getCover('', { coverUrl: url, size: Number(size) || 500 });
         return { dataUrl: c.dataUrl, bytes: c.bytes };
       }));
 
@@ -468,7 +361,7 @@ function createSourcesIpc(ctx) {
     ipcMain.handle('ne:url', (_e, id, quality) =>
       neCall(async () => {
         if (quality) ctx.protocols.setGlobalQuality(quality);
-        const i = await ne.songUrl(Number(id), quality);
+        const { raw: i } = await sourceRegistry.resolveStream('netease', id, { legacyQuality: quality });
         const type = String(i.type || '');
         return {
           codec: type ? type.toUpperCase() : '',
@@ -555,9 +448,9 @@ function createSourcesIpc(ctx) {
 
     ipcMain.handle('bil:search', (_e, { q, limit } = {}) =>
       bilCall(async () => {
-        const r = await bil.searchVideos(q, { page: 1 });
         const max = Number(limit) > 0 ? Number(limit) : 40;
-        return { tracks: r.items.slice(0, max), total: r.total };
+        const r = await sourceRegistry.get('bilibili').search(q, { page: 1, limit: max });
+        return { tracks: r.items.map(track => track.raw), total: r.total };
       }));
 
     ipcMain.handle('bil:view', (_e, bvid) => bilCall(() => bil.viewInfo(bvid)));
@@ -566,13 +459,7 @@ function createSourcesIpc(ctx) {
      * 返回里带 cid，渲染层要把它写回曲目的 path，否则 media:url 拿不到正确地址。 */
     ipcMain.handle('bil:url', (_e, bvid, cid) =>
       bilCall(async () => {
-        let useCid = Number(cid) || 0;
-        if (!useCid) {
-          const v = await bil.viewInfo(bvid);
-          useCid = (v.pages[0] && v.pages[0].cid) || 0;
-          if (!useCid) throw new bil.BilError('这个视频没有可用分 P', 'BIL_NO_PAGE');
-        }
-        const info = await bil.playUrl(bvid, useCid);
+        const { cid: useCid, raw: info } = await sourceRegistry.resolveStream('bilibili', bvid, { cid });
         return {
           cid: useCid,
           codec: 'AAC',
@@ -587,7 +474,7 @@ function createSourcesIpc(ctx) {
     /* 收藏夹：两个都要登录态，未登录由 BilError(BIL_NOT_LOGIN) 转成界面引导。 */
     ipcMain.handle('bil:favs', () => bilCall(async () => {
       try {
-        const r = await bil.favFolders();
+        const { raw: r } = await sourceRegistry.get('bilibili').getPlaylists();
         bilFavLog('favFolders', { ok: true, folders: r.items.length, userId: r.userId });
         return r;
       } catch (e) {
@@ -596,7 +483,7 @@ function createSourcesIpc(ctx) {
         let check = null;
         try { check = await bil.verify(); } catch (err) { check = { err: String((err && err.message) || err) }; }
         bilFavLog('favFolders', {
-          ok: false, code: e && e.code, message: String((e && e.message) || e),
+          ok: false, code: legacyErrorCode(e), message: String((e && e.message) || e),
           navCode: check && check.navCode, isLogin: check && check.isLogin, hasBuvid3: check && check.hasBuvid3
         });
         throw e;
@@ -606,17 +493,17 @@ function createSourcesIpc(ctx) {
     ipcMain.handle('bil:favList', (_e, mediaId, page) =>
       bilCall(async () => {
         try {
-          const r = await bil.favList(mediaId, { page: Number(page) || 1 });
+          const { raw: r } = await sourceRegistry.get('bilibili').getPlaylistTracks(mediaId, { page: Number(page) || 1 });
           bilFavLog('favList', { ok: true, mediaId: String(mediaId), page: r.page, items: r.items.length, total: r.total });
           return r;
         } catch (e) {
-          bilFavLog('favList', { ok: false, mediaId: String(mediaId), code: e && e.code, message: String((e && e.message) || e) });
+          bilFavLog('favList', { ok: false, mediaId: String(mediaId), code: legacyErrorCode(e), message: String((e && e.message) || e) });
           throw e;
         }
       }));
 
     ipcMain.handle('bil:cover', (_e, url, size) =>
-      bilCall(async () => ({ dataUrl: await bil.coverData(url, Number(size) || 300) })));
+      bilCall(() => sourceRegistry.get('bilibili').getCover('', { coverUrl: url, size: Number(size) || 300 })));
 
     ipcMain.handle('bil:status', () =>
       bilCall(async () => {
@@ -681,34 +568,8 @@ function createSourcesIpc(ctx) {
       return { ok: true, status: bil.status() };
     });
 
-    ipcMain.handle('lyric:search', async (_e, arg) => {
-      const title = textField(arg?.title).trim();
-      const artist = textField(arg?.artist).trim().replace(/^未知艺人$/, '');
-      const q = [title, artist].filter(Boolean).join(' ');
-      if (!q) return { ok: true, items: [] };
-      const cred = credOf('qqapp');
-      const [nr, qr] = await Promise.allSettled([
-        ne.searchSongs(q, 6), cred ? upstream.qqSearch(cred, q, 1) : []
-      ]);
-      const items = rankLyricCandidates(nr.value || [], qr.value || [], { title, artist, duration: arg?.duration });
-      if (!items.length && nr.status === 'rejected') return ipcResultError(nr.reason, 'E_LYRIC_SEARCH');
-      return { ok: true, items };
-    });
-
-    ipcMain.handle('lyric:fetchCandidate', async (_e, arg) => {
-      const key = textField(arg?.key);
-      try {
-        if (NE_LYRIC_KEY.test(key)) {
-          const { text, yrc, tr, source } = await ne.lyric(Number(key.slice(3)));
-          return { ok: true, text: text || yrcToLrc(yrc), tr: tr || '', source: source || '网易云' };
-        }
-        if (QQ_LYRIC_KEY.test(key)) {
-          const meta = await upstreamMetaOf(key, '', { needCover: false });
-          return { ok: true, text: upstreamLyricLrc(meta.lyric), tr: upstreamLyricLrc(meta.trans), source: 'QQ 音乐' };
-        }
-        return { ok: false, error: { code: 'E_LYRIC_KEY', message: '无效的歌词候选' } };
-      } catch (e) { return ipcResultError(e, 'E_LYRIC_FETCH'); }
-    });
+    ipcMain.handle('lyric:search', (_e, arg) => sourceRegistry.searchLyrics(arg, { sources: lyricSources }));
+    ipcMain.handle('lyric:fetchCandidate', (_e, arg) => sourceRegistry.fetchLyricCandidate(arg?.key, { sources: lyricSources }));
 
     ipcMain.handle('lyric:saveSidecar', async (_e, arg) => {
       try { return await saveLyricSidecar(arg); }
@@ -720,54 +581,37 @@ function createSourcesIpc(ctx) {
       catch (e) { return { ok: false, error: { code: 'E_META', message: String((e && e.message) || e) } }; }
     });
 
+    const upstreamError = e => ({
+      ok: false, error: { code: legacyErrorCode(e, 'E_UPSTREAM'), message: String((e && e.message) || e) }
+    });
+    const sourceNotLoggedIn = () => ({
+      ok: false, error: { code: 'E_AUTH_REQUIRED', message: '还没有登录该音源' }
+    });
+
     ipcMain.handle('acc:playlists', async (_e, arg) => {
       const provider = (arg && arg.provider) || '';
-      /* 酷狗歌单接口只认 App 体系 token：配了上游网关就用网关那份（见 kugouCred） */
-      const cred = provider === 'kugou' ? kugouCred() : credOf(provider);
-      if (!cred) return { ok: false, error: { code: 'E_AUTH_REQUIRED', message: '还没有登录该音源' } };
+      if (provider !== 'qqapp' && provider !== 'kugou') {
+        if (!credOf(provider)) return sourceNotLoggedIn();
+        return { ok: false, error: { code: 'E_UPSTREAM_UNSUPPORTED', message: '这个音源没有歌单接口' } };
+      }
       try {
-        let items;
-        if (provider === 'qqapp') items = await upstream.qqPlaylists({ ...cred.extra, cookie: cred.cookie });
-        else if (provider === 'kugou') items = await upstream.kgPlaylists({ ...cred.extra, cookie: cred.cookie });
-        else return { ok: false, error: { code: 'E_UPSTREAM_UNSUPPORTED', message: '这个音源没有歌单接口' } };
+        const { raw: items } = await sourceRegistry.get(provider).getPlaylists();
         return { ok: true, items };
-      } catch (e) {
-        return { ok: false, error: { code: (e && e.code) || 'E_UPSTREAM', message: String((e && e.message) || e) } };
-      }
+      } catch (e) { return upstreamError(e); }
     });
 
-    /* 账号权限：酷狗 VIP 不看 cookie 里有没有 vip 字段，而是拿一首「需要权限」的歌
-     * 真去取一次链，能取到才算有会员（见 upstream-library.kgVip）。 */
     ipcMain.handle('acc:vip', async () => {
-      try {
-        const cred = kugouCred();
-        if (!cred) return { ok: false, error: { code: 'E_AUTH_REQUIRED', message: '还没有登录酷狗音乐' } };
-        /* 账号字段在 extra 里（userid/dfid），cookie 是单独一段 —— 和 acc:playlists 同一套拼法 */
-        const v = await upstream.kgVip({ ...cred.extra, cookie: cred.cookie });
-        return { ok: true, ...v };
-      } catch (e) {
-        return { ok: false, error: { code: (e && e.code) || 'E_UPSTREAM', message: String((e && e.message) || e) } };
-      }
+      try { return { ok: true, ...(await sourceRegistry.get('kugou').getVip()) }; }
+      catch (e) { return upstreamError(e); }
     });
 
-    /* 上游搜索：酷狗走 mobilecdn（免签），QQ 走 musicu Lite */
     ipcMain.handle('acc:recommend', async (_e, arg) => {
       const provider = String((arg && arg.provider) || '');
+      if (provider !== 'qqapp') return { ok: false, error: { code: 'E_UPSTREAM_UNSUPPORTED', message: '这个音源没有推荐接口' } };
       try {
-        if (provider === 'qqapp') {
-          const cred = credOf('qqapp');
-          if (!cred) throw Object.assign(new Error('QQ 音乐还没有登录'), { code: 'E_AUTH_REQUIRED' });
-          const c = { ...cred.extra, cookie: cred.cookie };
-          const [daily, playlists] = await Promise.all([
-            upstream.qqDaily(c).catch(() => []),
-            upstream.qqRecommend(c).catch(() => [])
-          ]);
-          return { ok: true, daily, playlists };
-        }
-        return { ok: false, error: { code: 'E_UPSTREAM_UNSUPPORTED', message: '这个音源没有推荐接口' } };
-      } catch (e) {
-        return { ok: false, error: { code: (e && e.code) || 'E_UPSTREAM', message: String((e && e.message) || e) } };
-      }
+        const { daily, playlists } = await sourceRegistry.get(provider).getRecommendations();
+        return { ok: true, daily: daily.map(track => track.raw), playlists: playlists.map(playlist => playlist.raw) };
+      } catch (e) { return upstreamError(e); }
     });
 
     ipcMain.handle('acc:search', async (_e, arg) => {
@@ -775,21 +619,14 @@ function createSourcesIpc(ctx) {
       const keyword = String((arg && arg.keyword) || '').trim();
       const page = Number((arg && arg.page) || 1) || 1;
       if (!keyword) return { ok: true, items: [] };
-      try {
-        if (provider === 'kugou') {
-          const cred = kugouCred();
-          if (!cred) throw Object.assign(new Error('酷狗音乐还没有登录'), { code: 'E_AUTH_REQUIRED' });
-          return { ok: true, items: await upstream.kgSearch(cred, keyword, page) };
-        }
-        if (provider === 'qqapp') {
-          const cred = credOf('qqapp');
-          if (!cred) throw Object.assign(new Error('QQ 音乐还没有登录'), { code: 'E_AUTH_REQUIRED' });
-          return { ok: true, items: await upstream.qqSearch(cred, keyword, page) };
-        }
+      if (provider !== 'kugou' && provider !== 'qqapp') {
         return { ok: false, error: { code: 'E_BAD_ARGS', message: '未知音源' } };
+      }
+      try {
+        const { raw: items } = await sourceRegistry.get(provider).search(keyword, { page });
+        return { ok: true, items };
       } catch (e) {
-        const code = (e && e.code) || 'E_UPSTREAM';
-        return { ok: false, error: { code, message: (e && e.message) || '搜索失败' } };
+        return { ok: false, error: { code: legacyErrorCode(e, 'E_UPSTREAM'), message: (e && e.message) || '搜索失败' } };
       }
     });
 
@@ -797,17 +634,17 @@ function createSourcesIpc(ctx) {
       const provider = (arg && arg.provider) || '';
       const id = (arg && arg.id) || '';
       const dirId = (arg && arg.dirId) || 0;
-      /* 酷狗的音源接口只认 App 体系 token：配了上游网关就用网关那份（见 kugouCred） */
-      const cred = provider === 'kugou' ? kugouCred() : credOf(provider);
-      if (!cred) return { ok: false, error: { code: 'E_AUTH_REQUIRED', message: '还没有登录该音源' } };
       try {
-        const items = provider === 'qqapp'
-          ? await upstream.qqPlaylistTracks({ ...cred.extra, cookie: cred.cookie }, id, dirId)
-          : await upstream.kgPlaylistTracks({ ...cred.extra, cookie: cred.cookie }, id);
+        if (provider === 'qqapp' || provider === 'kugou') {
+          const { raw: items } = await sourceRegistry.get(provider).getPlaylistTracks(id, { dirId });
+          return { ok: true, items };
+        }
+        // 旧账号仍可能以 qq 为标识，保留原通道对这类请求的处理。
+        const legacyCredential = credOf(provider);
+        if (!legacyCredential) return sourceNotLoggedIn();
+        const { raw: items } = await sourceRegistry.get('kugou').getPlaylistTracks(id, { legacyCredential });
         return { ok: true, items };
-      } catch (e) {
-        return { ok: false, error: { code: (e && e.code) || 'E_UPSTREAM', message: String((e && e.message) || e) } };
-      }
+      } catch (e) { return upstreamError(e); }
     });
 
     ipcMain.handle('idn:get', async () => {

@@ -1,5 +1,6 @@
 'use strict';
-const crypto = require('crypto');
+const { createDefaultDeps } = require('./sources/contract');
+const defaultDeps = createDefaultDeps();
 /* ---------------- 取流：QQ 音乐 / 酷狗 ----------------
  * 只做「拿到可播的直链」，音频本身交给自定义协议代理（带 Referer / 超时）。
  *   - 酷狗：m.kugou.com 的 playInfo 公开接口，按 128k→320k 依次试；
@@ -12,9 +13,10 @@ const KG_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 const QQ_UA = 'QQMusic 14090008(android 12)';
 const MUSICU = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 
-function fail(code, message) {
+function fail(code, message, status) {
   const e = new Error(message);
   e.code = code;
+  if (status !== undefined) e.status = status;
   return e;
 }
 
@@ -26,9 +28,9 @@ function fail(code, message) {
 const KG_WEB_SALT = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
 const KG_KEY_SALT = '57ae12eb6890223e355ccfcb74edf70d';
 
-function kgSign(params) {
+function kgSign(params, md5) {
   const raw = Object.keys(params).sort().map(k => `${k}=${params[k]}`).join('');
-  return crypto.createHash('md5').update(KG_WEB_SALT + raw + KG_WEB_SALT, 'utf8').digest('hex');
+  return md5(KG_WEB_SALT + raw + KG_WEB_SALT);
 }
 
 function kgCookieField(cookie, name) {
@@ -37,7 +39,7 @@ function kgCookieField(cookie, name) {
 }
 
 /** 用客户端 token 问 trackercdn 要直链；拿不到返回 null（不抛错，交给免费链路兜底） */
-async function kgPrivilegeUrl(cred, hash, qualityKey) {
+async function kgPrivilegeUrl(cred, hash, qualityKey, { fetch, md5, now }) {
   const extra = (cred && cred.extra) || {};
   const token = extra.token || kgCookieField(cred && cred.cookie, 'token');
   const userid = extra.userid || kgCookieField(cred && cred.cookie, 'userid');
@@ -52,7 +54,7 @@ async function kgPrivilegeUrl(cred, hash, qualityKey) {
     uuid: '-',
     appid,
     clientver: '11430',
-    clienttime: String(Math.floor(Date.now() / 1000)),
+    clienttime: String(Math.floor(now() / 1000)),
     token,
     userid,
     hash: lower,
@@ -63,9 +65,9 @@ async function kgPrivilegeUrl(cred, hash, qualityKey) {
     ppage_id: '463467626,350369493,788954147',
     pid: '2',
     cmd: '26',
-    key: crypto.createHash('md5').update(lower + KG_KEY_SALT + appid + (mid || '') + userid, 'utf8').digest('hex')
+    key: md5(lower + KG_KEY_SALT + appid + (mid || '') + userid)
   };
-  params.signature = kgSign(params);
+  params.signature = kgSign(params, md5);
   const url = 'https://trackercdn.kugou.com/v5/url?' + new URLSearchParams(params).toString();
   try {
     const r = await fetch(url, {
@@ -91,10 +93,10 @@ const KG_QUALITY = [
   { key: '128', label: '128k' }
 ];
 
-async function kgPlayInfo(hash, qualityKey) {
+async function kgPlayInfo(hash, qualityKey, { fetch }) {
   const url = `https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=${encodeURIComponent(hash)}&album_id=0&album_audio_id=0`;
   const r = await fetch(url, { headers: { 'User-Agent': KG_UA, Referer: 'https://www.kugou.com/' } });
-  if (!r.ok) throw fail('E_UPSTREAM_HTTP', `酷狗取流返回 ${r.status}`);
+  if (!r.ok) throw fail('E_UPSTREAM_HTTP', `酷狗取流返回 ${r.status}`, r.status);
   let j;
   try { j = await r.json(); } catch { throw fail('E_UPSTREAM_BAD_JSON', '酷狗取流没有返回 JSON'); }
   const pay = Number(j.pay_type || 0);
@@ -112,11 +114,11 @@ async function kgPlayInfo(hash, qualityKey) {
 
 /* 合规上游：把自己的网关（或自建的酷狗 API 服务，例如 KuGouMusicApi）挂进来。
  * 这一路只调上游的 HTTP 接口，不在本地做任何风控/指纹模拟。 */
-async function kgUpstreamResolve(upstreamBase, hash, qualityKey, cookie) {
+async function kgUpstreamResolve(upstreamBase, hash, qualityKey, cookie, { fetch }) {
   const base = String(upstreamBase).replace(/\/$/, '');
   const url = base + '/song/url?' + new URLSearchParams({ hash: String(hash).toLowerCase(), quality: qualityKey }).toString();
   const r = await fetch(url, { headers: cookie ? { Accept: 'application/json', Cookie: cookie } : { Accept: 'application/json' } });
-  if (!r.ok) throw fail('E_UPSTREAM_HTTP', `上游取流返回 ${r.status}`);
+  if (!r.ok) throw fail('E_UPSTREAM_HTTP', `上游取流返回 ${r.status}`, r.status);
   const j = await r.json();
   const body = (j && j.data) || j || {};
   const list = Array.isArray(body.url) ? body.url : body.url ? [body.url] : [];
@@ -126,7 +128,8 @@ async function kgUpstreamResolve(upstreamBase, hash, qualityKey, cookie) {
   return null;
 }
 
-async function kgResolve(hash, prefer, cred, upstreamBase, upstreamCookie) {
+async function kgResolve(hash, prefer, cred, upstreamBase, upstreamCookie, overrides = defaultDeps) {
+  const deps = { ...defaultDeps, ...overrides };
   const h = String(hash || '').toUpperCase();
   if (!/^[0-9A-F]{32}$/.test(h)) throw fail('E_BAD_TRACK', '酷狗曲目 id 不正确');
   const order = prefer === 'standard' ? [...KG_QUALITY].reverse() : KG_QUALITY;
@@ -134,18 +137,18 @@ async function kgResolve(hash, prefer, cred, upstreamBase, upstreamCookie) {
   for (const q of order) {
     /* 配了合规上游就用上游（VIP 曲由上游的合法身份决定） */
     if (upstreamBase) {
-      const upUrl = await kgUpstreamResolve(upstreamBase, h, q.key, upstreamCookie).catch(() => null);
+      const upUrl = await kgUpstreamResolve(upstreamBase, h, q.key, upstreamCookie, deps).catch(() => null);
       if (upUrl) return { url: upUrl, quality: q.label, headers: { 'User-Agent': KG_UA } };
     }
     /* 再问客户端签名通道：付费曲只有这条能给直链；免费曲也走它，失败再回落 playInfo */
     if (cred) {
-      const signedUrl = await kgPrivilegeUrl(cred, h, q.key);
+      const signedUrl = await kgPrivilegeUrl(cred, h, q.key, deps);
       if (signedUrl) {
         return { url: signedUrl, quality: q.label, headers: { Referer: 'https://www.kugou.com/', 'User-Agent': KG_UA } };
       }
     }
     try {
-      const r = await kgPlayInfo(h, q.key);
+      const r = await kgPlayInfo(h, q.key, deps);
       return { url: r.url, quality: q.label, headers: { Referer: 'https://www.kugou.com/', 'User-Agent': KG_UA } };
     } catch (e) {
       lastErr = e;
@@ -186,7 +189,7 @@ function qqGuid() {
   return s;
 }
 
-async function qqVkey(cred, mid, file, tune) {
+async function qqVkey(cred, mid, file, tune, { fetch }) {
   const comm = qqComm(cred);
   if (tune.qqZero) comm.qq = '0';
   if (tune.noAuthst) delete comm.authst;
@@ -207,7 +210,7 @@ async function qqVkey(cred, mid, file, tune) {
     headers: { 'Content-Type': 'application/json', 'User-Agent': QQ_UA, Referer: 'https://y.qq.com/' },
     body: JSON.stringify(body)
   });
-  if (!r.ok) throw fail('E_UPSTREAM_HTTP', `QQ 音乐取流返回 ${r.status}`);
+  if (!r.ok) throw fail('E_UPSTREAM_HTTP', `QQ 音乐取流返回 ${r.status}`, r.status);
   const j = await r.json();
   const code = (j.req_0 && j.req_0.code) || j.code || 0;
   if (code !== 0) {
@@ -218,10 +221,15 @@ async function qqVkey(cred, mid, file, tune) {
     throw fail('E_UPSTREAM_CODE', `QQ 音乐取流返回 ${code}${msg ? '：' + msg : ''}`);
   }
   const info = (j.req_0 && j.req_0.data && j.req_0.data.midurlinfo && j.req_0.data.midurlinfo[0]) || {};
-  return String(info.purl || '');
+  return info;
 }
 
-async function qqResolve(mid, cred, prefer = 'exhigh') {
+async function qqResolve(mid, cred, prefer = 'exhigh', overrides) {
+  return (await qqResolveDetails(mid, cred, prefer, overrides)).raw;
+}
+
+async function qqResolveDetails(mid, cred, prefer = 'exhigh', overrides) {
+  const deps = { ...defaultDeps, ...overrides };
   const m = String(mid || '').trim();
   if (!/^[0-9A-Za-z]{10,20}$/.test(m)) throw fail('E_BAD_TRACK', 'QQ 曲目 id 不正确');
   if (!cred || !cred.musickey) throw fail('E_AUTH_REQUIRED', 'QQ 音乐还没有登录');
@@ -241,14 +249,22 @@ async function qqResolve(mid, cred, prefer = 'exhigh') {
     { uinOverride: '0', platform: '20' }
   ];
   let lastErr = null;
+  let copyrightDenied = false;
+  const tried = [];
   for (const f of files) {
     const tryList = f.maxTunes ? tunes.slice(0, f.maxTunes) : tunes;
     for (const t of tryList) {
       try {
         /* filename 必须是「prefix + songmid + media_mid + ext」两段识别值：
          * 只送一段时 vkey server 照样给 purl，但 CDN 会 403/404（folia 的注释也这么写）。 */
-        const purl = await qqVkey(cred, m, f.prefix + m + m + f.ext, t);
-        if (!purl) { lastErr = fail('E_NO_STREAM', 'QQ 音乐没有给出可播地址'); continue; }
+        const info = await qqVkey(cred, m, f.prefix + m + m + f.ext, t, deps);
+        const purl = String(info.purl || '');
+        if (!purl) {
+          copyrightDenied ||= Number(info.pay_play) === 1
+            || /版权|会员|付费|copyright/i.test(info.message || info.msg || '');
+          lastErr = fail('E_NO_STREAM', 'QQ 音乐没有给出可播地址');
+          continue;
+        }
         const path = purl.startsWith('http') ? purl.replace(/^https?:\/\/[^/]+\//, '') : purl;
         const url = 'https://sjy6.stream.qqmusic.qq.com/' + path;
         console.log('[qqvkey] ok', JSON.stringify(t), f.prefix, purl.slice(0, 40));
@@ -257,16 +273,20 @@ async function qqResolve(mid, cred, prefer = 'exhigh') {
         const downgraded = (reqQ === 'lossless' && !f.lossless)
           || ((reqQ === 'exhigh' || reqQ === 'higher') && f.level === 'standard');
         return {
-          url,
-          quality: f.quality,
-          codec: f.codec,
-          bitrate: f.bitrate,
-          lossless: f.lossless,
-          level: f.level,
-          requested: reqQ,
-          downgraded,
-          ext: f.ext,
-          headers: { Referer: 'https://y.qq.com/', 'User-Agent': QQ_UA, Cookie: cookie }
+          info,
+          tried,
+          raw: {
+            url,
+            quality: f.quality,
+            codec: f.codec,
+            bitrate: f.bitrate,
+            lossless: f.lossless,
+            level: f.level,
+            requested: reqQ,
+            downgraded,
+            ext: f.ext,
+            headers: { Referer: 'https://y.qq.com/', 'User-Agent': QQ_UA, Cookie: cookie }
+          }
         };
       } catch (e) {
         lastErr = e;
@@ -274,8 +294,10 @@ async function qqResolve(mid, cred, prefer = 'exhigh') {
         if (e.code === 'E_NO_COPYRIGHT' || e.code === 'E_AUTH_REQUIRED') return Promise.reject(e);
       }
     }
+    tried.push(f.level);
   }
+  if (copyrightDenied && lastErr?.code === 'E_NO_STREAM') lastErr.copyrightDenied = true;
   throw lastErr || fail('E_NO_STREAM', 'QQ 音乐没有给出可播地址');
 }
 
-module.exports = { kgResolve, qqResolve };
+module.exports = { kgResolve, qqResolve, qqResolveDetails };

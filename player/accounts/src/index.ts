@@ -1,5 +1,6 @@
 import * as nodeFs from 'fs';
 import type { Account, Cipher, LibraryRefresh, LoginWindowHost, Logger, ProviderId, Transport } from './types';
+export type * from './sourceContract';
 import { PROVIDER_LABEL } from './types';
 import { CredentialStore, type FsLike } from './credentialStore';
 import { AccountManager } from './accountManager';
