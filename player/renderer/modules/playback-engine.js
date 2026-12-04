@@ -419,9 +419,19 @@ async function playAt(qi, opts = {}) {
       }
     }
   }
-  if (!fallback && isLocalFile(k) && needsRgDetail(k)) {
+  const isCue = isCueTrackPath(originalPath);
+  if (!fallback && isLocalFile(k) && (isCue || needsRgDetail(k))) {
     localDetail = await getTrackDetail(k);
     if (seq !== loadSeq) return;
+    if (isCue && !mergeCueDetail(k, localDetail)) {
+      toast(`无法播放：${k.title}（CUE 分轨或关联音频不可用）`);
+      if (S.q.length > 1 && errStreak < 3) {
+        errStreak++;
+        const ni = stepIndex(1, qi);
+        if (ni >= 0 && ni !== qi) void playAt(ni);
+      }
+      return;
+    }
     mergeTrackRg(k, localDetail);
   }
 
@@ -454,12 +464,21 @@ async function playAt(qi, opts = {}) {
   if (fallback) {
     info = fallback.info;
     localDetail = fallback.detail;
+    if (isCueTrackPath(playbackPath)) mergeCueDetail(playbackTrack, localDetail);
+    mergeTrackRg(playbackTrack, localDetail);
     if (auto || (savedFallback(origId) === remembered && remembered.targetId !== playbackPath)) {
       rememberFallback(origId, playbackTrack);
     }
   }
+  const cue = isCueTrackPath(playbackPath) ? cueBoundsOf(playbackTrack) : null;
 
   sampleCurrentPlaybackHistory();
+  if (sharedCue || cue) {
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+  }
+  sharedCue = null;
   if (S.excl.queuedKey) clearGaplessQueue();
   prepareHistoryPlayback(k);
   finishLyricMatch(false);
@@ -490,7 +509,7 @@ async function playAt(qi, opts = {}) {
   if (!opts.forceShared && shouldUseExclusive(playbackTrack)) {
     try { audio.pause(); audio.removeAttribute('src'); } catch {}
     const seekToVal = opts && Number.isFinite(Number(opts.seekTo)) && Number(opts.seekTo) > 0 ? Number(opts.seekTo) : 0;
-    let exclPath = playbackPath;
+    let exclPath = cue ? playbackTrack.audioFile : playbackPath;
     let er = null;
     let loadGain;
     if (!isLocalFile(playbackTrack)) {
@@ -519,6 +538,7 @@ async function playAt(qi, opts = {}) {
           path: exclPath,
           deviceId: S.settings.exclusiveDeviceId || '',
           ...loadGain,
+          ...(cue ? { startSec: cue.start, endSec: cue.end } : {}),
           autoplay,
           seekTo: seekToVal
         });
@@ -569,7 +589,17 @@ async function playAt(qi, opts = {}) {
   if (!usedExcl) {
     const url = await window.api.mediaUrl(playbackPath);
     if (seq !== loadSeq) return;
+    if (cue && !url) {
+      audio.removeAttribute('src');
+      audio.load();
+      S.playing = false;
+      syncPlayIcon();
+      toast(`无法播放：${k.title}（关联音频不可用）`);
+      return;
+    }
 
+    const seekTo = Number.isFinite(Number(opts.seekTo)) ? Math.max(0, Number(opts.seekTo)) : 0;
+    sharedCue = cue ? { ...cue, seq, seekTo } : null;
     armHistoryPlayback(false, 0);
     audio.src = url;
     audio.load();
@@ -580,14 +610,19 @@ async function playAt(qi, opts = {}) {
     audio.volume = sharedPlaybackVolume(k);
     audio.muted = !!S.settings.muted;
     // 共享与独占互换时也要恢复播放头，等到元数据可用再定位。
-    const seekTo = Number(opts.seekTo);
-    if (Number.isFinite(seekTo) && seekTo > 0) {
+    if (cue || seekTo > 0) {
       const apply = () => {
         if (seq !== loadSeq) return;
-        try { audio.currentTime = Math.min(seekTo, Math.max(0, (audio.duration || 0) - 0.5)); } catch {}
+        const target = cue ? cue.start + Math.min(sharedCue.seekTo, cue.dur)
+          : Math.min(seekTo, Math.max(0, (audio.duration || 0) - 0.5));
+        try { audio.currentTime = target; } catch {}
         syncClock();
         updateLyric();
       };
+      // 元数据就绪前写入默认起点，避免音频就绪时短暂从整轨开头出声。
+      if (cue && audio.readyState < 1) {
+        try { audio.currentTime = cue.start + Math.min(seekTo, cue.dur); } catch {}
+      }
       if (audio.readyState >= 1) apply();
       else audio.addEventListener('loadedmetadata', apply, { once: true });
     }
@@ -654,7 +689,7 @@ async function playAt(qi, opts = {}) {
       if (seq !== loadSeq) return;
       if (mergeTrackRg(playbackTrack, detail)) applyPlaybackGain();
       playbackTrack.error = detail.error;
-      if (!fallback && detail.duration && detail.duration !== k.duration) {
+      if (!cue && !fallback && detail.duration && detail.duration !== k.duration) {
         k.duration = detail.duration;
         S.libDirty = true;
         updateRowDuration(k);
@@ -710,10 +745,23 @@ function needsRgDetail(track) {
     && !Number.isFinite(track.mtimeMs) && !rgDetailsRead.has(track);
 }
 
+function mergeCueDetail(track, detail) {
+  if (!detail?.audioFile || !cueBoundsOf(detail)) return false;
+  const { cover, duration, ...fields } = detail;
+  const roundedDuration = Math.round(duration);
+  if (Object.entries(fields).some(([key, value]) => key !== 'rg' && track[key] !== value) || track.duration !== roundedDuration) {
+    Object.assign(track, fields, { duration: roundedDuration });
+    S.libDirty = true;
+    updateRowDuration(track);
+  }
+  return true;
+}
+
 function mergeTrackRg(track, detail) {
   if (!detail?.path || detail.error) return false;
   rgDetailsRead.add(track);
-  if (['tg', 'tp', 'ag', 'ap'].every(key => track.rg?.[key] === detail.rg?.[key])) return false;
+  if (['tg', 'tp', 'ag', 'ap', 'trackGainDb', 'trackPeak', 'albumGainDb', 'albumPeak']
+    .every(key => track.rg?.[key] === detail.rg?.[key])) return false;
   if (detail.rg) track.rg = detail.rg;
   else delete track.rg;
   S.libDirty = true;
@@ -723,9 +771,10 @@ function mergeTrackRg(track, detail) {
 function prefetchTrackDetail(track) {
   let request = detailPrefetch.get(track.path);
   if (!request) {
-    const { mtimeMs, size } = track;
+    const { mtimeMs, size, cueMtimeMs, cueSize, audioFile } = track;
     request = window.api.trackDetail(track.path).then(detail =>
-      mtimeMs === track.mtimeMs && size === track.size ? detail : {});
+      mtimeMs === track.mtimeMs && size === track.size && cueMtimeMs === track.cueMtimeMs
+        && cueSize === track.cueSize && audioFile === track.audioFile ? detail : {});
     putPrefetch(detailPrefetch, track.path, request);
   }
   return request;
@@ -855,9 +904,10 @@ async function maybeQueueGaplessNext(force = false) {
   prefetchLyrics(nxt);
   if (isLocalFile(nxt) && window.api?.trackDetail) {
     const request = prefetchTrackDetail(nxt);
-    if (needsRgDetail(nxt)) {
+    if (isCueTrackPath(nxt.path) || needsRgDetail(nxt)) {
       const detail = await request.catch(() => null);
       if (!isCurrent()) return false;
+      if (isCueTrackPath(nxt.path) && !mergeCueDetail(nxt, detail)) { clearGaplessQueue(); return false; }
       mergeTrackRg(nxt, detail);
     } else {
       request.then(detail => {
@@ -868,7 +918,8 @@ async function maybeQueueGaplessNext(force = false) {
     loadArt(nxt).catch(() => {});
   }
 
-  let targetPath = nxt.path;
+  const cue = isCueTrackPath(nxt.path) ? cueBoundsOf(nxt) : null;
+  let targetPath = cue ? nxt.audioFile : nxt.path;
   if (!isLocalFile(nxt)) {
     if (!window.api.exclStreamUrl) {
       if (isCurrent()) clearGaplessQueue();
@@ -880,7 +931,8 @@ async function maybeQueueGaplessNext(force = false) {
   }
 
   const qr = await window.api.exclQueueNext({
-    path: targetPath, trackId: qKey, rgGain: playbackRg(nxt, true).gain
+    path: targetPath, trackId: qKey, rgGain: playbackRg(nxt, true).gain,
+    ...(cue ? { startSec: cue.start, endSec: cue.end } : {})
   }).catch(() => null);
   if (!isCurrent()) return false;
   S.excl.queuedCompatible = !!(qr && qr.ok && qr.compatible);
@@ -1114,7 +1166,7 @@ function togglePlay() {
     return;
   }
   cancelAudioFade();
-  if (audio.ended) audio.currentTime = 0;
+  if (audio.ended || (sharedCue && cueEndedSeq === sharedCue.seq)) pbSeek(0);
   const useFade = !audio.muted && !isPlayerWindowBackground() && targetVol > 0.001;
   if (useFade) audio.volume = 0;
   const seq = loadSeq;
@@ -1293,6 +1345,7 @@ function stopPlayback() {
   prepareHistoryPlayback(null);
   deactivateExclusive(true);
   audio.pause();
+  sharedCue = null;
   try { audio.removeAttribute('src'); audio.load(); } catch {}
   S.playing = false;
   S.i = -1;

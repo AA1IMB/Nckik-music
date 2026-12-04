@@ -11,7 +11,8 @@ const { legacyErrorCode } = require('../sources/contract');
 const { readJSON, writeJSON } = require('../storage');
 const { textField } = require('../core/playlist-codec.js');
 const { trialInfo } = require('../core/queue.js');
-const { AUDIO_EXT, getMM, sidecarCover } = require('./local-library');
+const { isCueTrackPath } = require('../core/cue.js');
+const { isLocalAudioPath, getMM, sidecarCover, resolveCueTrackInfo, cueLyricNames, missingLocalFile } = require('./local-library');
 const { isNeKey } = require('./protocols');
 const { ipcResultError, writeTextFiles } = require('./system-ipc');
 
@@ -303,12 +304,15 @@ function createSourcesIpc(ctx) {
     const audioPath = textField(arg?.audioPath);
     const text = textField(arg?.text);
     const driveRelative = process.platform === 'win32' && !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(audioPath);
-    if (driveRelative || !path.isAbsolute(audioPath) || !AUDIO_EXT.has(path.extname(audioPath).toLowerCase())) {
+    if (driveRelative || !isLocalAudioPath(audioPath)) {
       throw new Error('请选择已存在的本地音频文件');
     }
     if (!text.trim()) throw new Error('歌词为空');
-    const file = path.resolve(audioPath);
-    const { dir, name, root } = path.parse(file);
+    const cue = isCueTrackPath(audioPath) ? await resolveCueTrackInfo(audioPath) : null;
+    if (!cue && isCueTrackPath(audioPath)) throw new Error('CUE 分轨或关联音频不可用');
+    const file = path.resolve(cue?.cueFile || audioPath);
+    const { dir, name: base, root } = path.parse(file);
+    const name = cue ? cueLyricNames(cue)[0] : base;
     if (process.platform === 'win32' && file.slice(root.length).includes(':')) {
       throw new Error('无效的音频文件路径');
     }
@@ -320,6 +324,7 @@ function createSourcesIpc(ctx) {
     const previous = sidecarWrites.get(key) || Promise.resolve();
     const writing = previous.catch(() => {}).then(async () => {
       if (!(await fsp.lstat(file)).isFile()) throw new Error('请选择已存在的本地音频文件');
+      if (cue && await missingLocalFile(audioPath)) throw new Error('CUE 分轨或关联音频不可用');
       const files = trPath ? [[trPath, tr], [lrcPath, text]] : [[lrcPath, text]];
       for (const [target] of files) {
         const stat = await fsp.lstat(target).catch(e => { if (e.code !== 'ENOENT') throw e; });
@@ -380,7 +385,9 @@ function createSourcesIpc(ctx) {
       if (typeof file === 'string' && file.startsWith('bil:')) {
         return { ok: false, error: { code: 'BIL_NO_COVER', message: '哔哩哔哩曲目请用 bil:cover' } };
       }
-      const url = await readThumb(String(file || ''));
+      const cue = isCueTrackPath(file) ? await resolveCueTrackInfo(file).catch(() => null) : null;
+      const audioFile = cue?.audioFile || (isCueTrackPath(file) ? '' : String(file || ''));
+      const url = audioFile && await readThumb(audioFile);
       return url ? { ok: true, dataUrl: url } : { ok: false, error: { code: 'NO_COVER', message: '没有内嵌封面' } };
     });
   }

@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "整轨时间超过 100 分钟",
+      "operation": "parseCueTime",
+      "args": ["105:23:50"],
+      "expected": 6323.666666666667,
+      "tolerance": 1e-10
+    },
+    { "name": "帧号可以取 74", "operation": "parseCueTime", "args": ["00:00:74"], "expected": 0.9866666666666667, "tolerance": 1e-12 },
+    { "name": "拒绝第 75 帧", "operation": "parseCueTime", "args": ["00:00:75"], "expected": null },
+    { "name": "拒绝第 60 秒", "operation": "parseCueTime", "args": ["00:60:00"], "expected": null },
+    { "name": "拒绝负分钟", "operation": "parseCueTime", "args": ["-01:00:00"], "expected": null },
+    { "name": "拒绝非字符串时间", "operation": "parseCueTime", "args": [123], "expected": null },
+    { "name": "拒绝超出安全范围的时间", "operation": "parseCueTime", "args": ["999999999999999:00:00"], "expected": null },
+    { "name": "两位轨号补零", "operation": "cueTrackPath", "args": ["D:\\Music\\Album.cue", 1], "expected": "D:\\Music\\Album.cue#t01" },
+    { "name": "保留三位轨号", "operation": "cueTrackPath", "args": ["/音乐/现场.CUE", 100], "expected": "/音乐/现场.CUE#t100" },
+    { "name": "拒绝零轨号", "operation": "cueTrackPath", "args": ["/音乐/现场.cue", 0], "expected": null },
+    { "name": "拒绝小数轨号", "operation": "cueTrackPath", "args": ["/音乐/现场.cue", 1.5], "expected": null },
+    { "name": "识别虚拟路径", "operation": "isCueTrackPath", "args": ["/音乐/现场.CUE#t100"], "expected": true },
+    { "name": "裸音频不是虚拟路径", "operation": "isCueTrackPath", "args": ["/音乐/现场.flac"], "expected": false },
+    { "name": "解析带井号的路径", "operation": "parseCueTrackPath", "args": ["D:\\Music\\Album #2.cue#t100"], "expected": { "cuePath": "D:\\Music\\Album #2.cue", "trackNo": 100 } },
+    { "name": "拒绝非规范补零", "operation": "parseCueTrackPath", "args": ["/音乐/现场.cue#t001"], "expected": null },
+    { "name": "拒绝尾随换行", "operation": "parseCueTrackPath", "args": ["/音乐/现场.cue#t01\n"], "expected": null },
+    {
+      "name": "单文件整轨、精确帧、轨级艺人和 ReplayGain",
+      "operation": "parseCueSheet",
+      "args": ["\r\nPERFORMER \"合奏团\"\r\nTITLE \"音乐会\"\r\nREM DATE 2026\r\nREM GENRE \"Live Jazz\"\r\nREM REPLAYGAIN_ALBUM_GAIN -5.4 dB\r\nREM REPLAYGAIN_ALBUM_PEAK 0.9312\r\nFILE \"现场录音.flac\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"序曲\"\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n    REM REPLAYGAIN_TRACK_GAIN +1.25 dB\r\n    REM REPLAYGAIN_TRACK_PEAK 0.8\r\n  TRACK 02 AUDIO\r\n    TITLE \"终曲\"\r\n    PERFORMER \"客席独奏\"\r\n    INDEX 00 105:20:00\r\n    INDEX 01 105:23:50\r\n", { "fileDurationSec": 6400.25 }],
+      "expected": {
+        "album": "音乐会", "artist": "合奏团", "date": "2026", "genre": "Live Jazz", "files": ["现场录音.flac"],
+        "tracks": [
+          { "file": "现场录音.flac", "trackNo": 1, "title": "序曲", "artist": "合奏团", "album": "音乐会", "date": "2026", "genre": "Live Jazz", "startSec": 2, "pregapSec": 0, "endSec": 6323.666666666667, "duration": 6321.666666666667, "rg": { "trackGainDb": 1.25, "trackPeak": 0.8, "albumGainDb": -5.4, "albumPeak": 0.9312 } },
+          { "file": "现场录音.flac", "trackNo": 2, "title": "终曲", "artist": "客席独奏", "album": "音乐会", "date": "2026", "genre": "Live Jazz", "startSec": 6323.666666666667, "pregapSec": 6320, "endSec": 6400.25, "duration": 76.583333333333, "rg": { "albumGainDb": -5.4, "albumPeak": 0.9312 } }
+        ]
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "多文件、文件名无引号、数据轨跳过且下一文件重新计时",
+      "operation": "parseCueSheet",
+      "args": ["title 双碟\nFILE disc one.wav WAVE\nTRACK 01 MODE1/2352\nTITLE 数据\nPERFORMER 无关\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 第一首\nINDEX 00 00:04:00\nINDEX 01 00:60:00\nFILE disc-two.aiff AIFF\nTRACK 100 AUDIO\nTITLE 第二首\nREM REPLAYGAIN_TRACK_PEAK 0.8 dB\n", { "fileDurations": { "disc one.wav": 25.125 } }],
+      "expected": {
+        "album": "双碟", "artist": "", "date": "", "genre": "", "files": ["disc one.wav", "disc-two.aiff"],
+        "tracks": [
+          { "file": "disc one.wav", "trackNo": 2, "title": "第一首", "artist": "", "album": "双碟", "date": "", "genre": "", "startSec": 4, "pregapSec": null, "endSec": 25.125, "duration": 21.125, "rg": null },
+          { "file": "disc-two.aiff", "trackNo": 100, "title": "第二首", "artist": "", "album": "双碟", "date": "", "genre": "", "startSec": 0, "pregapSec": null, "endSec": null, "duration": 0, "rg": null }
+        ]
+      }
+    },
+    {
+      "name": "倒序区间时长归零且每文件时长优先",
+      "operation": "parseCueSheet",
+      "args": ["FILE A.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:09:00\nTRACK 02 AUDIO\nINDEX 01 00:06:00", { "fileDurationSec": 30, "fileDurations": { "A.wav": 12 } }],
+      "expected": {
+        "album": "", "artist": "", "date": "", "genre": "", "files": ["A.wav"],
+        "tracks": [
+          { "file": "A.wav", "trackNo": 1, "title": "", "artist": "", "album": "", "date": "", "genre": "", "startSec": 9, "pregapSec": null, "endSec": 6, "duration": 0, "rg": null },
+          { "file": "A.wav", "trackNo": 2, "title": "", "artist": "", "album": "", "date": "", "genre": "", "startSec": 6, "pregapSec": null, "endSec": 12, "duration": 6, "rg": null }
+        ]
+      }
+    },
+    {
+      "name": "跳过孤立轨和损坏的 FILE",
+      "operation": "parseCueSheet",
+      "args": ["TRACK 01 AUDIO\nINDEX 01 01:00:00\nFILE \"缺少右引号.flac WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00"],
+      "expected": { "album": "", "artist": "", "date": "", "genre": "", "files": [], "tracks": [] }
+    }
+  ]
+}

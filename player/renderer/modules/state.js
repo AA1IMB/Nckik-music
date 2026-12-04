@@ -4,6 +4,7 @@ const {
   parseYRC, buildLyrics, findActiveLyricIndex, findActiveLyricChar, findLyricGap, computeGapProgress
 } = window.NckikCore.lyrics;
 const { computeRgGain } = window.NckikCore.replaygain;
+const { isCueTrackPath } = window.NckikCore.cue;
 const {
   isTrialPlayback, buildShufflePool, pickShuffleId, findShuffleHistoryPosition,
   computeStepIndex, computeNextIndex, MODES, migratePlayMode
@@ -27,10 +28,21 @@ const isLocalFile = k => typeof k?.path === 'string' && !!k.path
 const localPathKey = path => window.api?.isWindows ? path.replace(/\//g, '\\').toLowerCase() : path;
 const isExclEligible = k => !!k && (isLocalFile(k) || isNet(k) || isBil(k) || /^(kg|qq):/.test(String(k.path || '')));
 const shouldUseExclusive = k => !!(S.settings && S.settings.usbExclusive && isExclEligible(k) && window.api && window.api.exclLoad);
-const pbTime = () => (S.excl && S.excl.active ? (Number(S.excl.pos) || 0) : (audio.currentTime || 0));
+function cueBoundsOf(track) {
+  const start = track?.startSec;
+  const end = track?.endSec;
+  return Number.isFinite(start) && Number.isFinite(end) && end > start ? { start, end, dur: end - start } : null;
+}
+let sharedCue = null, cueEndedSeq = -1;
+function pbTime() {
+  if (S.excl?.active) return Number(S.excl.pos) || 0;
+  const time = audio.currentTime || 0;
+  if (!sharedCue) return time;
+  return cueEndedSeq === sharedCue.seq ? sharedCue.dur : clamp(time - sharedCue.start, 0, sharedCue.dur);
+}
 const pbDuration = () => (S.excl && S.excl.active
   ? (Number(S.excl.dur) || 0)
-  : (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0));
+  : (sharedCue?.dur ?? (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0)));
 const pbPaused = () => (S.excl && S.excl.active ? !S.excl.playing : audio.paused || audio.ended);
 let exclusiveLoads = 0;
 
@@ -97,7 +109,9 @@ function pbSeek(sec) {
     return;
   }
   setHistoryPosition(false, null);
-  try { audio.currentTime = target; } catch {}
+  if (sharedCue && target < sharedCue.dur) cueEndedSeq = -1;
+  if (sharedCue && audio.readyState < 1) sharedCue.seekTo = target;
+  try { audio.currentTime = (sharedCue?.start || 0) + target; } catch {}
 }
 
 function deactivateExclusive(stopNative = true) {

@@ -30,7 +30,7 @@ jobs:
       - name: 检查 JavaScript 语法
         run: |
           shopt -s nullglob
-          for file in *.js main/*.js sources/*.js core/*.js renderer/*.js renderer/modules/*.js; do
+          for file in *.js main/*.js sources/*.js core/*.js renderer/*.js renderer/modules/*.js tools/*.mjs; do
             node --check "$file"
           done
 
@@ -53,3 +53,6 @@ jobs:
 
       - name: 检查局域网一次性传输
         run: node tools/test-lan-transfer.mjs
+
+      - name: 检查本地 CUE 分轨与目录同步
+        run: node tools/test-cue.mjs

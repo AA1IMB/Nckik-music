@@ -210,7 +210,9 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
       muted: !!opts.muted,
       rgGain: Number.isFinite(opts.rgGain) ? opts.rgGain : 1.0,
       autoplay: opts.autoplay !== false,
-      seekTo: Number.isFinite(Number(opts.seekTo)) ? Number(opts.seekTo) : 0
+      seekTo: Number.isFinite(Number(opts.seekTo)) ? Number(opts.seekTo) : 0,
+      startSec: Number.isFinite(opts.startSec) ? opts.startSec : undefined,
+      endSec: Number.isFinite(opts.endSec) ? opts.endSec : undefined
     }, isHttp ? 18000 : 8000);
   }
 
@@ -251,7 +253,9 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     return request('queue_next', {
       path: targetPath,
       trackId: String(opts.trackId || ''),
-      rgGain: Number.isFinite(opts.rgGain) ? opts.rgGain : 1.0
+      rgGain: Number.isFinite(opts.rgGain) ? opts.rgGain : 1.0,
+      startSec: Number.isFinite(opts.startSec) ? opts.startSec : undefined,
+      endSec: Number.isFinite(opts.endSec) ? opts.endSec : undefined
     }, isHttp ? 18000 : 8000);
   }
 

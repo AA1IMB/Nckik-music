@@ -8,7 +8,8 @@ const { Readable } = require('node:stream');
 const ne = require('../netease');
 const bil = require('../bilibili');
 const { legacyErrorCode } = require('../sources/contract');
-const { AUDIO_EXT } = require('./local-library');
+const { isCueTrackPath } = require('../core/cue.js');
+const { AUDIO_EXT, resolveCueTrackInfo } = require('./local-library');
 
 const MIME = {
   '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
@@ -514,6 +515,9 @@ function createProtocols(ctx) {
        * 播放时映射到 upaudio 协议，由主进程解析直链并带 Referer 代理。 */
       if (/^kg:[0-9A-Fa-f]{32}$/.test(s)) return 'upaudio://s/kugou/' + s.slice(3).toUpperCase() + qSuffix;
       if (/^qq:[0-9A-Za-z]{8,24}$/.test(s)) return 'upaudio://s/qqapp/' + s.slice(3) + qSuffix;
+      if (isCueTrackPath(s)) {
+        return resolveCueTrackInfo(s).then(track => track ? `media://local?p=${encodeURIComponent(track.audioFile)}` : '', () => '');
+      }
       return `media://f/?p=${encodeURIComponent(s)}`;
     });
   }

@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const { parseReplayGain } = require('../core/replaygain.js');
+const { cueTrackPath, parseCueTrackPath, parseCueSheet } = require('../core/cue.js');
 
 const ASSOCIATED_AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.wav', '.ogg', '.opus']);
 const AUDIO_EXT = new Set([...ASSOCIATED_AUDIO_EXT, '.wma', '.aiff', '.aif']);
@@ -12,14 +13,16 @@ const IMG_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/p
 const SIDECAR_NAMES = ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'front.jpg', 'albumart.jpg'];
 
 const localPathKey = p => process.platform === 'win32' ? p.toLowerCase() : p;
-const isLocalAudioPath = p => typeof p === 'string' && path.isAbsolute(p)
-  && AUDIO_EXT.has(path.extname(p).toLowerCase());
+const isCueFile = p => typeof p === 'string' && path.extname(p).toLowerCase() === '.cue';
+const isLocalAudioPath = p => typeof p === 'string' && !p.includes('\0') && path.isAbsolute(p)
+  && (AUDIO_EXT.has(path.extname(p).toLowerCase()) || parseCueTrackPath(p) !== null);
 
 function extractAudioArgs(argv, cwd = process.cwd(), entryFile = path.join(__dirname, '..', 'main.js')) {
   const files = new Map();
   const appPaths = new Set([process.execPath, entryFile].map(file => localPathKey(path.resolve(file))));
   for (const arg of argv) {
-    if (typeof arg !== 'string' || arg.startsWith('--') || !ASSOCIATED_AUDIO_EXT.has(path.extname(arg).toLowerCase())) continue;
+    if (typeof arg !== 'string' || arg.startsWith('--')
+      || (!isCueFile(arg) && !ASSOCIATED_AUDIO_EXT.has(path.extname(arg).toLowerCase()))) continue;
     const file = path.resolve(cwd, arg);
     const key = localPathKey(file);
     if (appPaths.has(key) || files.has(key)) continue;
@@ -122,7 +125,7 @@ function pickLyrics(common, withTranslation = false) {
   return { text, tr };
 }
 
-async function readTrack(file, withCover = false, stat = null) {
+async function readTrack(file, withCover = false, stat = null, { preciseDuration = false } = {}) {
   const g = guessFromName(file);
   const out = {
     path: file, title: g.title, artist: g.artist, album: g.album,
@@ -138,7 +141,8 @@ async function readTrack(file, withCover = false, stat = null) {
     if (c.title) out.title = c.title;
     if (c.artist) out.artist = c.artist;
     if (c.album) out.album = c.album;
-    out.duration = Math.round(meta.format?.duration || 0);
+    const duration = meta.format?.duration || 0;
+    out.duration = preciseDuration ? duration : Math.round(duration);
     out.codec = (meta.format?.codec || path.extname(file).slice(1)).toUpperCase();
     out.sampleRate = meta.format?.sampleRate || 0;
     out.bitDepth = meta.format?.bitsPerSample || 0;
@@ -162,46 +166,173 @@ async function readTrack(file, withCover = false, stat = null) {
   return out;
 }
 
+function decodeCueBuffer(buf) {
+  if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return new TextDecoder('utf-8').decode(buf);
+  if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
+  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+  catch { return new TextDecoder('gb18030').decode(buf); }
+}
+
+async function statIfPresent(file) {
+  try { return await fsp.stat(file); }
+  catch (e) {
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+    return null;
+  }
+}
+
+async function resolveCueAudioFile(cueFile, refName, dirNames = null) {
+  const dir = path.dirname(cueFile);
+  const ref = typeof refName === 'string' ? path.win32.basename(refName) : '';
+  const base = path.basename(cueFile, path.extname(cueFile));
+  const names = dirNames || await fsp.readdir(dir);
+  const candidates = [...(AUDIO_EXT.has(path.extname(ref).toLowerCase()) ? [ref] : []),
+    ...['.flac', '.wav', '.m4a', '.mp3', '.aac', '.ogg', '.opus', '.aiff', '.aif', '.wma'].map(ext => base + ext)];
+  for (const candidate of new Set(candidates)) {
+    const matches = names.filter(name => name.toLowerCase() === candidate.toLowerCase());
+    if (matches[0] !== candidate && matches.includes(candidate)) matches.unshift(candidate);
+    for (const name of new Set(matches)) {
+      const file = path.join(dir, name);
+      if ((await statIfPresent(file))?.isFile()) return file;
+    }
+  }
+  return null;
+}
+
+const cueCache = new Map();
+const pendingCueReads = new Map();
+const CUE_CACHE_MAX = 128;
+const statStamp = st => st ? `${st.mtimeMs}:${st.ctimeMs}:${st.size}` : '';
+const cueRg = (cue, embedded) => {
+  const rg = {
+    trackGainDb: cue?.trackGainDb ?? embedded?.tg ?? null,
+    trackPeak: cue?.trackPeak ?? embedded?.tp ?? null,
+    albumGainDb: cue?.albumGainDb ?? embedded?.ag ?? null,
+    albumPeak: cue?.albumPeak ?? embedded?.ap ?? null
+  };
+  return Object.values(rg).some(value => value !== null) ? rg : undefined;
+};
+
+function readCueTracks(cueFile, withCover = false) {
+  cueFile = path.resolve(cueFile);
+  if (withCover) return readCueTracksFromDisk(cueFile, true);
+  const key = localPathKey(cueFile);
+  if (pendingCueReads.has(key)) return pendingCueReads.get(key);
+  const reading = readCueTracksFromDisk(cueFile, false).finally(() => pendingCueReads.delete(key));
+  pendingCueReads.set(key, reading);
+  return reading;
+}
+
+async function readCueTracksFromDisk(cueFile, withCover) {
+  const cueStat = await statIfPresent(cueFile);
+  if (!cueStat?.isFile()) return [];
+  const dir = path.dirname(cueFile);
+  const key = localPathKey(cueFile);
+  const stamp = statStamp(cueStat);
+  // 目录指纹同时发现新增文件和重命名，音频指纹发现原地修改。
+  const dirStamp = statStamp(await statIfPresent(dir));
+  const cached = !withCover && cueCache.get(key);
+  if (cached?.stamp === stamp && cached.dirStamp === dirStamp) {
+    const current = await Promise.all([...cached.audio].map(async ([file, audioStamp]) =>
+      statStamp(await statIfPresent(file)) === audioStamp));
+    if (current.every(Boolean)) return cached.tracks;
+  }
+
+  const sheet = parseCueSheet(decodeCueBuffer(await fsp.readFile(cueFile)));
+  const dirNames = await fsp.readdir(dir);
+  const audioFiles = new Map();
+  const refs = new Map();
+  const audio = new Map();
+  const tracks = [];
+  for (const t of sheet.tracks) {
+    if (!refs.has(t.file)) refs.set(t.file, await resolveCueAudioFile(cueFile, t.file, dirNames));
+    const audioFile = refs.get(t.file);
+    if (!audioFile) continue;
+    const audioKey = localPathKey(audioFile);
+    if (!audioFiles.has(audioKey)) {
+      const st = await statIfPresent(audioFile);
+      audio.set(audioFile, statStamp(st));
+      const meta = st?.isFile() ? await readTrack(audioFile, withCover, st, { preciseDuration: true }) : null;
+      audioFiles.set(audioKey, meta && { ...meta, mtimeMs: st.mtimeMs });
+    }
+    const meta = audioFiles.get(audioKey);
+    if (!meta || meta.error || !Number.isFinite(meta.duration) || meta.duration <= 0) continue;
+    const endSec = t.endSec ?? meta.duration;
+    if (endSec <= t.startSec || endSec > meta.duration) continue;
+    const {
+      codec, sampleRate, bitDepth, bitrate, lossless, cover, mtimeMs, size
+    } = meta;
+    tracks.push({
+      path: cueTrackPath(cueFile, t.trackNo), cueFile, audioFile, trackNo: t.trackNo,
+      startSec: t.startSec, endSec, duration: Math.round(endSec - t.startSec),
+      title: t.title || `第 ${t.trackNo} 轨`, artist: t.artist || meta.artist, album: t.album || meta.album,
+      date: t.date, genre: t.genre, codec, sampleRate, bitDepth, bitrate, lossless, cover,
+      rg: cueRg(t.rg, meta.rg), mtimeMs, size, cueMtimeMs: cueStat.mtimeMs, cueSize: cueStat.size
+    });
+  }
+  if (!withCover) {
+    cueCache.delete(key);
+    cueCache.set(key, { stamp, dirStamp, audio, tracks });
+    if (cueCache.size > CUE_CACHE_MAX) cueCache.delete(cueCache.keys().next().value);
+  }
+  return tracks;
+}
+
+async function resolveCueTrackInfo(file) {
+  const ref = parseCueTrackPath(file);
+  if (!ref || !isLocalAudioPath(file)) return null;
+  return (await readCueTracks(ref.cuePath)).find(t => t.trackNo === ref.trackNo) || null;
+}
+
+function cueLyricNames(track) {
+  const title = Array.from(track.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/g, '')).slice(0, 64).join('');
+  const prefix = String(track.trackNo).padStart(2, '0');
+  const names = [title ? `${prefix} - ${title}` : prefix];
+  if (title) names.push(title);
+  return names;
+}
+
 const TR_SIDECAR = ['.zh.lrc', '.zh-CN.lrc', '.trans.lrc', '.tlyric.lrc'];
-async function findLyricSidecars(file) {
+async function findLyricSidecars(file, cueTrack = null) {
   const dir = path.dirname(file);
   const base = path.basename(file, path.extname(file));
+  const bases = cueTrack ? [...cueLyricNames(cueTrack), base] : [base];
   let names = [];
   try { names = await fsp.readdir(dir); } catch {}
   const lower = new Map();
-  const mainKey = base.toLowerCase() + '.lrc';
-  let mainName;
   for (const name of names) {
     const key = name.toLowerCase();
-    if (!mainName && key === mainKey) mainName = name;
-    lower.set(key, name);
+    if (!lower.has(key)) lower.set(key, name);
   }
-  // 原词优先目录中首个同名文件，目录枚举失败时仍尝试精确文件名。
-  let side = null, trSide = null;
-  const candidates = [base + '.lrc'];
-  if (mainName) candidates.unshift(path.join(dir, mainName));
-  for (const candidate of candidates) {
-    const p = path.isAbsolute(candidate) ? candidate : path.join(dir, candidate);
-    try { if ((await fsp.stat(p)).isFile()) { side = p; break; } } catch {}
+  for (const stem of bases) {
+    const filename = stem + '.lrc';
+    let side = null;
+    for (const name of new Set([lower.get(filename.toLowerCase()) || filename, filename])) {
+      const candidate = path.join(dir, name);
+      if (await fsp.stat(candidate).then(st => st.isFile(), () => false)) { side = candidate; break; }
+    }
+    if (!side && cueTrack) continue;
+    for (const suffix of TR_SIDECAR) {
+      const hit = lower.get((stem + suffix).toLowerCase());
+      if (!hit) continue;
+      const trSide = path.join(dir, hit);
+      if (await fsp.stat(trSide).then(st => st.isFile(), () => false)) return { side, trSide };
+    }
+    return { side, trSide: null };
   }
-  for (const suf of TR_SIDECAR) {
-    const hit = lower.get((base + suf).toLowerCase());
-    if (!hit) continue;
-    const p = path.join(dir, hit);
-    try { if ((await fsp.stat(p)).isFile()) { trSide = p; break; } } catch {}
-  }
-  return { side, trSide };
+  return { side: null, trSide: null };
 }
 
-async function scanFolder(dir, acc = [], onError = null) {
+async function scanFolder(dir, acc = [], onError = null, includeCue = false) {
   let list = [];
   try { list = await fsp.readdir(dir, { withFileTypes: true }); }
   catch { onError?.(dir); return acc; }
   for (const d of list) {
     if (d.name.startsWith('.')) continue;
     const full = path.join(dir, d.name);
-    if (d.isDirectory()) await scanFolder(full, acc, onError);
-    else if (AUDIO_EXT.has(path.extname(d.name).toLowerCase())) acc.push(full);
+    if (d.isDirectory()) await scanFolder(full, acc, onError, includeCue);
+    else if (AUDIO_EXT.has(path.extname(d.name).toLowerCase()) || (includeCue && isCueFile(d.name))) acc.push(full);
   }
   return acc;
 }
@@ -235,9 +366,56 @@ function isInsideDir(file, dir) {
 }
 
 async function missingLocalFile(file) {
-  try { return !(await fsp.stat(file)).isFile(); }
+  try {
+    if (parseCueTrackPath(file)) return !(await resolveCueTrackInfo(file));
+    return !(await fsp.stat(file)).isFile();
+  }
   catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR'; }
 }
+
+async function expandCueFiles(files, onDone, isAborted = () => false) {
+  const cues = new Map();
+  const coveredAudioKeys = new Set();
+  await mapLimit(files.filter(isCueFile), 6, async file => {
+    if (isAborted()) return;
+    const tracks = await readCueTracks(file).catch(() => []);
+    cues.set(file, tracks);
+    for (const track of tracks) coveredAudioKeys.add(localPathKey(track.audioFile));
+    onDone?.();
+  });
+  return { cues, coveredAudioKeys };
+}
+
+async function scanLocalTracks(entries, onDone, isAborted = () => false) {
+  const { cues, coveredAudioKeys } = await expandCueFiles(entries.map(([file]) => file), onDone, isAborted);
+  const tracks = new Map(cues);
+  const remaining = entries.filter(([file]) => !isCueFile(file));
+  await mapLimit(remaining.filter(([file]) => parseCueTrackPath(file)), 6, async ([file]) => {
+    if (isAborted()) return;
+    const track = await resolveCueTrackInfo(file).catch(() => null);
+    if (track) {
+      tracks.set(file, [{ ...track, path: file }]);
+      coveredAudioKeys.add(localPathKey(track.audioFile));
+    }
+    onDone?.();
+  });
+  await mapLimit(remaining.filter(([file]) => !parseCueTrackPath(file)), 6, async ([file, knownStat]) => {
+    if (isAborted()) return;
+    if (!coveredAudioKeys.has(localPathKey(file))) {
+      const st = knownStat || await statIfPresent(file).catch(() => null);
+      if (st?.isFile()) tracks.set(file, [await readTrack(file, false, st)]);
+    }
+    onDone?.();
+  });
+  const unique = new Map();
+  for (const [file] of entries) {
+    for (const track of tracks.get(file) || []) unique.set(localPathKey(track.path), track);
+  }
+  return [...unique.values()];
+}
+
+const sameFileSnapshot = (a, b) => !!a && !!b && a.mtimeMs === b.mtimeMs && a.size === b.size
+  && a.cueMtimeMs === b.cueMtimeMs && a.cueSize === b.cueSize && a.audioFile === b.audioFile;
 
 async function syncWatchDirs(dirs, known) {
   const roots = normalizeWatchDirs(dirs);
@@ -245,26 +423,36 @@ async function syncWatchDirs(dirs, known) {
   for (const [file, info] of Object.entries(known || {})) {
     if (isLocalAudioPath(file)) previous.set(localPathKey(path.resolve(file)), { file, info });
   }
-  const found = new Map();
+  const files = new Map();
   const unreadable = new Set();
   for (const root of roots) {
-    const files = await scanFolder(root, [], dir => unreadable.add(dir));
-    for (const file of files) found.set(localPathKey(file), file);
+    const entries = await scanFolder(root, [], dir => unreadable.add(dir), true);
+    for (const file of entries) files.set(localPathKey(file), file);
   }
 
+  const { cues, coveredAudioKeys } = await expandCueFiles([...files.values()]);
+  const found = new Set();
   const added = [], updated = [], removedPaths = [];
   let skipped = 0;
-  await mapLimit([...found], 6, async ([key, file]) => {
+  function store(track) {
+    const key = localPathKey(track.path);
+    found.add(key);
+    const old = previous.get(key);
+    if (sameFileSnapshot(old?.info, track)) { skipped++; return; }
+    (old ? updated : added).push(old ? { ...track, path: old.file } : track);
+  }
+  for (const tracks of cues.values()) for (const track of tracks) store(track);
+  await mapLimit([...files], 6, async ([key, file]) => {
+    if (isCueFile(file) || coveredAudioKeys.has(key)) return;
+    found.add(key);
     const st = await fsp.stat(file).catch(() => null);
     if (!st?.isFile()) return;
     const old = previous.get(key);
-    if (old?.info?.mtimeMs === Math.round(st.mtimeMs) && old.info.size === st.size) {
+    if (sameFileSnapshot(old?.info, { mtimeMs: Math.round(st.mtimeMs), size: st.size })) {
       skipped++;
       return;
     }
-    const track = await readTrack(file, false, st);
-    if (old) track.path = old.file;
-    (old ? updated : added).push(track);
+    store(await readTrack(file, false, st));
   });
 
   const available = roots.filter(dir => !unreadable.has(dir));
@@ -272,7 +460,7 @@ async function syncWatchDirs(dirs, known) {
   await mapLimit([...previous], 6, async ([key, { file }]) => {
     if (found.has(key) || !available.some(dir => isInsideDir(key, localPathKey(dir)))) return;
     for (const dir of unreadable) if (isInsideDir(key, localPathKey(dir))) return;
-    if (await missingLocalFile(file)) candidates.push({ key, file });
+    if (coveredAudioKeys.has(key) || await missingLocalFile(file)) candidates.push({ key, file });
   });
   if (candidates.length) {
     // 删除前重新确认根目录仍可读，防止磁盘在扫描期间卸载。
@@ -292,14 +480,21 @@ module.exports = {
   IMG_MIME,
   extractAudioArgs,
   localPathKey,
+  isCueFile,
   isLocalAudioPath,
   getMM,
   clearDirCoverCache,
   sidecarCover,
   pickLyrics,
   readTrack,
+  decodeCueBuffer,
+  resolveCueAudioFile,
+  readCueTracks,
+  resolveCueTrackInfo,
+  cueLyricNames,
   findLyricSidecars,
   scanFolder,
+  scanLocalTracks,
   mapLimit,
   normalizeWatchDirs,
   missingLocalFile,

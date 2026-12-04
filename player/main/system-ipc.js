@@ -15,11 +15,12 @@ const { DEFAULT_KEY_MAP, DEFAULT_DLYR_STYLE, normalizeKeyMap, normalizeDlyrStyle
 const { createAudioExclusive } = require('../audio-exclusive');
 const { createExclusiveStreamProxy } = require('../exclusive-proxy');
 const { upstreamLyricLrc } = require('../core/lyrics.js');
+const { isCueTrackPath } = require('../core/cue.js');
 const themeCore = require('../core/theme.js');
 const { PLAYLIST_JSON_EXT, normalizePlaylistFileItems, encodePlaylist, decodePlaylist, normalizeUserLists } = require('../core/playlist-codec.js');
 const {
-  AUDIO_EXT, isLocalAudioPath, getMM, clearDirCoverCache, pickLyrics, readTrack, findLyricSidecars,
-  scanFolder, mapLimit, normalizeWatchDirs, missingLocalFile, syncWatchDirs
+  AUDIO_EXT, localPathKey, isCueFile, isLocalAudioPath, getMM, clearDirCoverCache, pickLyrics, readTrack,
+  resolveCueTrackInfo, findLyricSidecars, scanFolder, scanLocalTracks, mapLimit, normalizeWatchDirs, missingLocalFile, syncWatchDirs
 } = require('./local-library');
 const { isNeKey, isBilKey } = require('./protocols');
 
@@ -183,7 +184,7 @@ function createSystemIpc(ctx) {
       if (!ctx.win || ctx.win.isDestroyed()) return [];
       const r = await dialog.showOpenDialog(ctx.win, {
         title: '选择音乐文件', properties: ['openFile', 'multiSelections'],
-        filters: [{ name: '音频', extensions: [...AUDIO_EXT].map(e => e.slice(1)) }]
+        filters: [{ name: '音频', extensions: [...AUDIO_EXT].map(e => e.slice(1)).concat('cue') }]
       });
       return r.canceled ? [] : r.filePaths;
     });
@@ -233,38 +234,38 @@ function createSystemIpc(ctx) {
       if (scanState.busy) return [];
       scanState.busy = true;
       scanState.abort = false;
-      const out = [];
       try {
         const all = new Map();
+        const add = (file, stat = null) => {
+          const key = localPathKey(file);
+          if (stat || !all.has(key)) all.set(key, [file, stat]);
+        };
         // 拖进来的路径可能是文件也可能是目录，两种都收。
         for (const f of files) {
-          if (scanState.abort) return out;
+          if (scanState.abort) return [];
           try {
-            const st = await fsp.stat(f);
+            const full = path.resolve(f);
+            if (isCueTrackPath(full)) { add(full); continue; }
+            const st = await fsp.stat(full);
             if (st.isDirectory()) {
-              for (const file of await scanFolder(f)) if (!all.has(file)) all.set(file, null);
-            } else if (st.isFile() && AUDIO_EXT.has(path.extname(f).toLowerCase())) all.set(f, st);
+              for (const file of await scanFolder(full, [], null, true)) add(file);
+            } else if (st.isFile() && (isCueFile(full) || isLocalAudioPath(full))) add(full, st);
           } catch {}
         }
         for (const d of dirs) {
-          if (scanState.abort) return out;
-          for (const file of await scanFolder(d)) if (!all.has(file)) all.set(file, null);
+          if (scanState.abort) return [];
+          for (const file of await scanFolder(path.resolve(d), [], null, true)) add(file);
         }
-        const list = [...all];
+        const list = [...all.values()];
         let done = 0;
         send('scan:progress', { done: 0, total: list.length });
-        await mapLimit(list, 6, async ([f, st]) => {
-          if (scanState.abort) return;
-          const t = await readTrack(f, false, st);
-          if (scanState.abort) return;
-          out.push(t);
+        return await scanLocalTracks(list, () => {
           done++;
           if (done % 8 === 0 || done === list.length) send('scan:progress', { done, total: list.length });
-        });
+        }, () => scanState.abort);
       } finally {
         scanState.busy = false;
       }
-      return out;
     });
 
     ipcMain.handle('lib:syncDirs', (_e, { dirs, known } = {}) => {
@@ -272,7 +273,9 @@ function createSystemIpc(ctx) {
         const library = readJSON(libraryPath, []);
         known = Object.fromEntries((Array.isArray(library) ? library : [])
           .filter(t => isLocalAudioPath(t?.path))
-          .map(t => [t.path, { mtimeMs: t.mtimeMs, size: t.size }]));
+          .map(t => [t.path, {
+            mtimeMs: t.mtimeMs, size: t.size, cueMtimeMs: t.cueMtimeMs, cueSize: t.cueSize, audioFile: t.audioFile
+          }]));
       }
       return syncWatchDirs(dirs, known);
     });
@@ -290,6 +293,12 @@ function createSystemIpc(ctx) {
       // 远程音源的封面/时长在搜索与详情阶段已经拿到，没有本地文件可解析
       if (isNeKey(file)) return { source: 'netease' };
       if (isBilKey(file) || (typeof file === 'string' && file.startsWith('bil:'))) return { source: 'bilibili' };
+      if (isCueTrackPath(file)) {
+        const track = await resolveCueTrackInfo(file).catch(() => null);
+        if (!track) return { error: 'CUE 分轨或关联音频不可用' };
+        const { cover } = await readTrack(track.audioFile, true);
+        return { ...track, path: file, duration: track.endSec - track.startSec, cover };
+      }
       return readTrack(file, true);
     });
   }
@@ -317,7 +326,9 @@ function createSystemIpc(ctx) {
         // 视频没有歌词接口：明确说「没有」，别让界面一直转圈等一个不会来的结果
         return { text: '', source: '', note: '哔哩哔哩视频没有歌词' };
       }
-      const { side, trSide } = await findLyricSidecars(file);
+      const cue = isCueTrackPath(file) ? await resolveCueTrackInfo(file).catch(() => null) : null;
+      if (!cue && isCueTrackPath(file)) return { text: '', source: '', note: 'CUE 分轨或关联音频不可用' };
+      const { side, trSide } = await findLyricSidecars(cue?.cueFile || file, cue);
       const readTr = async () => {
         if (!trSide) return '';
         try { return await fsp.readFile(trSide, 'utf8'); } catch { return ''; }
@@ -330,7 +341,7 @@ function createSystemIpc(ctx) {
       // 只取歌词：不解析封面、不读时长，比整条 readTrack 轻得多
       try {
         const mm = await getMM();
-        const meta = await mm.parseFile(file, { duration: false, skipCovers: true });
+        const meta = await mm.parseFile(cue?.audioFile || file, { duration: false, skipCovers: true });
         const { text, tr } = pickLyrics(meta.common, true);
         return { text, tr, source: text ? '内嵌' : '' };
       } catch { return { text: '', source: '' }; }

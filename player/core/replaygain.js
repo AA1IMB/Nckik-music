@@ -44,16 +44,20 @@
   function computeRgGain(track, settings, { isExclusive, vol, muted }) {
     const mode = settings?.replayGain;
     const rg = track?.rg;
-    const firstGain = mode === 'album' ? rg?.ag : rg?.tg;
-    const fallbackGain = mode === 'album' ? rg?.tg : rg?.ag;
+    const trackGain = rg?.trackGainDb ?? rg?.tg;
+    const albumGain = rg?.albumGainDb ?? rg?.ag;
+    const firstGain = mode === 'album' ? albumGain : trackGain;
+    const fallbackGain = mode === 'album' ? trackGain : albumGain;
     const gainDb = Number.isFinite(firstGain) ? firstGain : fallbackGain;
     const enabled = (mode === 'track' || mode === 'album') && Number.isFinite(gainDb);
     const bypassed = !!(enabled && isExclusive && settings.rgBypassBitPerfect && vol >= 0.999 && !muted);
     if (!enabled || bypassed) return { active: false, gain: 1, db: 0, mode: 'off', bypassed };
 
     const validPeak = value => Number.isFinite(value) && value > 0;
-    const firstPeak = mode === 'album' ? rg.ap : rg.tp;
-    const peak = validPeak(firstPeak) ? firstPeak : (mode === 'album' ? rg.tp : rg.ap);
+    const trackPeak = rg.trackPeak ?? rg.tp;
+    const albumPeak = rg.albumPeak ?? rg.ap;
+    const firstPeak = mode === 'album' ? albumPeak : trackPeak;
+    const peak = validPeak(firstPeak) ? firstPeak : (mode === 'album' ? trackPeak : albumPeak);
     const preamp = clamp(Number(settings.rgPreamp) || 0, -6, 6);
     const raw = Math.pow(10, (gainDb + preamp) / 20);
     const ceiling = validPeak(peak) ? 1 / peak : Infinity;

@@ -321,6 +321,7 @@ struct SourceFormat {
   uint16_t bitsPerSample = 16;
   bool isFloat = false;
   bool isLossy = false;
+  bool isClipped = false;
   double duration = 0.0;
 };
 
@@ -330,6 +331,85 @@ public:
   virtual const SourceFormat& format() const = 0;
   virtual bool readFrames(uint32_t maxFrames, std::vector<uint8_t>& outBytes, uint32_t& outFrames, bool& eof) = 0;
   virtual bool seek(double sec, double& actualSec) = 0;
+};
+
+class ClippedDecoder final : public AudioDecoder {
+  std::unique_ptr<AudioDecoder> inner_;
+  SourceFormat fmt_;
+  double startSec_ = 0.0;
+  uint64_t startFrame_ = 0;
+  uint64_t endFrame_ = 0;
+  uint64_t frame_ = 0;
+
+  uint64_t frameAt(double sec) const {
+    return (uint64_t)std::llround(sec * fmt_.sampleRate);
+  }
+
+public:
+  explicit ClippedDecoder(std::unique_ptr<AudioDecoder> inner)
+      : inner_(std::move(inner)), fmt_(inner_->format()) {}
+
+  bool initialize(double startSec, double endSec) {
+    startSec = std::max(0.0, startSec);
+    const double sourceDuration = fmt_.duration;
+    if (endSec <= 0.0) endSec = sourceDuration;
+    if (sourceDuration > 0.0) endSec = std::min(endSec, sourceDuration);
+    if (!std::isfinite(startSec) || !std::isfinite(endSec) || endSec <= startSec || !fmt_.sampleRate
+        || endSec * fmt_.sampleRate >= (double)INT64_MAX) return false;
+    startSec_ = startSec;
+    startFrame_ = frameAt(startSec);
+    endFrame_ = frameAt(endSec);
+    if (endFrame_ <= startFrame_) return false;
+    fmt_.duration = endSec - startSec;
+    fmt_.isClipped = true;
+    double actualSec = 0.0;
+    return seek(0.0, actualSec);
+  }
+
+  const SourceFormat& format() const override { return fmt_; }
+
+  bool readFrames(uint32_t maxFrames, std::vector<uint8_t>& outBytes, uint32_t& outFrames, bool& eof) override {
+    const uint64_t remaining = endFrame_ - frame_;
+    if (!remaining || !maxFrames) {
+      outBytes.clear();
+      outFrames = 0;
+      eof = !remaining;
+      return true;
+    }
+    if (!inner_->readFrames((uint32_t)std::min<uint64_t>(remaining, maxFrames), outBytes, outFrames, eof)) return false;
+    frame_ += outFrames;
+    eof = eof || frame_ == endFrame_;
+    return true;
+  }
+
+  bool seek(double relSec, double& actualSec) override {
+    if (!std::isfinite(relSec)) return false;
+    const double target = startSec_ + std::clamp(relSec, 0.0, fmt_.duration);
+    const uint64_t targetFrame = std::clamp(frameAt(target), startFrame_, endFrame_);
+    if (targetFrame == endFrame_) {
+      frame_ = endFrame_;
+      actualSec = fmt_.duration;
+      return true;
+    }
+    double innerActual = 0.0;
+    if (!inner_->seek(target, innerActual)) return false;
+    if (frameAt(innerActual) > targetFrame) {
+      // 系统解码器若落在目标之后，先定位到前一段再丢弃预滚帧。
+      if (!inner_->seek(std::max(0.0, target - 1.0), innerActual) || frameAt(innerActual) > targetFrame) return false;
+    }
+    uint64_t frame = frameAt(innerActual);
+    std::vector<uint8_t> discarded;
+    while (frame < targetFrame) {
+      uint32_t frames = 0;
+      bool eof = false;
+      const auto chunk = (uint32_t)std::min<uint64_t>(targetFrame - frame, 4096);
+      if (!inner_->readFrames(chunk, discarded, frames, eof) || !frames) return false;
+      frame += frames;
+    }
+    frame_ = frame;
+    actualSec = std::max(0.0, (double)frame_ / fmt_.sampleRate - startSec_);
+    return true;
+  }
 };
 
 /* --- 1) 内置无损 WAV 直解器（16/24/32-bit PCM & 32/64-bit IEEE Float） --- */
@@ -1196,7 +1276,7 @@ class AudioEngine {
     std::string lowerPath = toLowerAscii(filePath);
     bool isHttpUrl = (lowerPath.rfind("http://", 0) == 0 || lowerPath.rfind("https://", 0) == 0);
     std::string cleanPath = filePath;
-    size_t qPos = cleanPath.find_first_of("?#");
+    size_t qPos = isHttpUrl ? cleanPath.find_first_of("?#") : std::string::npos;
     if (qPos != std::string::npos) cleanPath = cleanPath.substr(0, qPos);
     std::string ext;
     size_t dot = cleanPath.find_last_of('.');
@@ -1212,6 +1292,21 @@ class AudioEngine {
     auto md = std::make_unique<MfDecoder>();
     if (!md->open(wpath, ext, errMsg)) return false;
     outDec = std::move(md);
+    return true;
+  }
+
+  static bool openTrackDecoder(const std::string& path, const JVal& req,
+                               std::unique_ptr<AudioDecoder>& decoder, std::string& errMsg) {
+    if (!openDecoderForPath(path, decoder, errMsg)) return false;
+    const double startSec = req.getNum("startSec", 0.0);
+    const double endSec = req.getNum("endSec", 0.0);
+    if (startSec <= 0.0 && endSec <= 0.0) return true;
+    auto clipped = std::make_unique<ClippedDecoder>(std::move(decoder));
+    if (!clipped->initialize(startSec, endSec)) {
+      errMsg = "无法定位到指定的音频分轨区间";
+      return false;
+    }
+    decoder = std::move(clipped);
     return true;
   }
 
@@ -1925,7 +2020,7 @@ public:
     }
 
     std::string decErr;
-    if (!openDecoderForPath(filePath, decoder_, decErr)) {
+    if (!openTrackDecoder(filePath, req, decoder_, decErr)) {
       return "{\"id\":" + std::to_string(id) + ",\"ok\":false,\"code\":\"E_UNSUPPORTED_FORMAT\",\"message\":\"" + jsonEscape(decErr) + "\"}";
     }
 
@@ -1948,7 +2043,7 @@ public:
     preRollDone_ = false;
     posAnchorSec_ = 0.0;
     if (seekTo > 0.0) {
-      if (sf.duration > 0.0) seekTo = std::min(seekTo, std::max(0.0, sf.duration - 0.05));
+      if (sf.duration > 0.0) seekTo = std::min(seekTo, std::max(0.0, sf.duration - (sf.isClipped ? 0.0 : 0.05)));
       double actualSec = seekTo;
       decoder_->seek(seekTo, actualSec);
       posAnchorSec_ = actualSec;
@@ -2055,8 +2150,8 @@ public:
       ctrlMtx_.lock();
     }
 
-    const double dur = decoder_->format().duration;
-    if (dur > 0.0) target = std::min(target, std::max(0.0, dur - 0.05));
+    const auto& fmt = decoder_->format();
+    if (fmt.duration > 0.0) target = std::min(target, std::max(0.0, fmt.duration - (fmt.isClipped ? 0.0 : 0.05)));
     client_->Stop();
     client_->Reset();
     curWarmPcm_.clear();
@@ -2122,7 +2217,7 @@ public:
     // 在锁外完成下一首解码器打开与首段 PCM 预热（4096 帧），绝不阻塞实时音频渲染线程
     std::unique_ptr<AudioDecoder> nd;
     std::string decErr;
-    if (!openDecoderForPath(filePath, nd, decErr) || !nd) {
+    if (!openTrackDecoder(filePath, req, nd, decErr)) {
       return "{\"id\":" + std::to_string(id) + ",\"ok\":false,\"code\":\"E_UNSUPPORTED_FORMAT\",\"message\":\"" + jsonEscape(decErr) + "\"}";
     }
     const SourceFormat nsf = nd->format();

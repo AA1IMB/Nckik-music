@@ -512,7 +512,7 @@ async function plApplyImport(items, name, append) {
     if (files.length) {
       const tracks = await scanPaths(files, []);
       if (!tracks) return;
-      if (tracks.length) mergeTracks(tracks, { silent: true, autoplay: false });
+      if (tracks.length) mergeLocalScan(tracks);
     }
     if (!append) { plReplace(items, name); return; }
     const list = plItems();

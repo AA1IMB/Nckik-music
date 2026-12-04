@@ -12,6 +12,7 @@ const queue = require('../core/queue.js');
 const solar = require('../core/solar.js');
 const palette = require('../core/palette.js');
 const theme = require('../core/theme.js');
+const cue = require('../core/cue.js');
 const { normalizeKeyMap, normalizeDlyrStyle } = require('../renderer/settings-m7.js');
 
 let passed = 0;
@@ -392,7 +393,7 @@ group('播放队列', () => {
 const modules = [
   ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain],
   ['queue', 'queue', queue], ['solar', 'solar', solar], ['palette', 'palette', palette],
-  ['theme', 'theme', theme], ['playlist-codec', 'playlistCodec', playlist]
+  ['theme', 'theme', theme], ['cue', 'cue', cue], ['playlist-codec', 'playlistCodec', playlist]
 ];
 const browser = createContext({ URL });
 group('核心模块边界', () => {
@@ -407,15 +408,16 @@ group('核心模块边界', () => {
       assert.deepEqual(Object.keys(browser.NckikCore[key]), Object.keys(api));
     });
     check(key + ' 的 CommonJS 边界只允许声明的同目录核心模块', () => {
-      const dependency = { theme: ['./palette.js', 'palette'], playlistCodec: ['./theme.js', 'theme'] }[key];
+      const declared = { theme: [['./palette.js', 'palette']], playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue']] }[key] || [];
       const dependencies = [];
       const commonJS = createContext({ URL, module: { exports: {} }, require(specifier) {
         dependencies.push(specifier);
-        assert.equal(specifier, dependency?.[0]);
+        const dependency = declared.find(([file]) => file === specifier);
+        assert.ok(dependency);
         return browser.NckikCore[dependency[1]];
       } });
       runInContext(script, commonJS, { filename: file + '.js' });
-      assert.deepEqual(dependencies, dependency ? [dependency[0]] : []);
+      assert.deepEqual(dependencies, declared.map(([file]) => file));
       assert.equal(commonJS.module.exports, commonJS.NckikCore[key]);
       assert.deepEqual(Object.keys(commonJS.module.exports), Object.keys(api));
     });

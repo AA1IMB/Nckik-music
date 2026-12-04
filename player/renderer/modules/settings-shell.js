@@ -457,7 +457,7 @@ function bindKeySettings() {
 
 /* ------------------------------------------------------------------ 导入 */
 const stripHeavy = t => {
-  // 封面和当前流的状态都属于本次会话，不写进曲库。
+  // 写入曲库时保留 CUE 路径、分轨边界和两份文件的修改时间。
   const { cover, coverError, unavailable, _searchKey, trial, trialDuration, ...rest } = t;
   return rest;
 };
@@ -535,7 +535,23 @@ async function addPaths(paths) {
   if (!paths.length) { toast('没有可导入的音频文件'); return; }
   const list = await scanPaths(paths, []);
   if (!list) return;                    // 正在扫描 / 扫描失败：提示已经给过，不要再叠一句「没有新文件」
-  mergeTracks(list);
+  importLocalTracks(list);
+}
+
+const localFileSnapshot = ({ mtimeMs, size, cueMtimeMs, cueSize, audioFile }) =>
+  ({ mtimeMs, size, cueMtimeMs, cueSize, audioFile });
+const sameLocalSnapshot = (a, b) => ['mtimeMs', 'size', 'cueMtimeMs', 'cueSize', 'audioFile']
+  .every(key => a?.[key] === b?.[key]);
+
+function mergeLocalScan(tracks) {
+  const covered = new Set(tracks.filter(track => track.audioFile).map(track => localPathKey(track.audioFile)));
+  return applyLocalLibraryChanges(tracks.filter(track => !covered.has(localPathKey(track.path))), [...covered]);
+}
+
+function importLocalTracks(tracks) {
+  const { added, updated } = mergeLocalScan(tracks);
+  toast(added || updated ? `已导入 ${added} 首 · 更新 ${updated} 首` : '没有新的音频文件');
+  if (S.i < 0 && S.tracks.length) playIndex(0);
 }
 
 function applyLocalLibraryChanges(tracks, removedPaths = [], baseline = null) {
@@ -545,7 +561,7 @@ function applyLocalLibraryChanges(tracks, removedPaths = [], baseline = null) {
     if (!baseline) return true;
     const previous = baseline.get(key);
     const current = local.get(key);
-    return !!previous === !!current && previous?.mtimeMs === current?.mtimeMs && previous?.size === current?.size;
+    return !!previous === !!current && sameLocalSnapshot(previous, current);
   };
   const removed = new Set(removedPaths.map(localPathKey).filter(key => local.has(key) && matchesBaseline(key)));
   const cur = curTrack();
@@ -563,7 +579,7 @@ function applyLocalLibraryChanges(tracks, removedPaths = [], baseline = null) {
       local.set(key, track);
       changed.set(key, track);
       added++;
-    } else if (incoming.mtimeMs !== existing.mtimeMs || incoming.size !== existing.size) {
+    } else if (!sameLocalSnapshot(incoming, existing)) {
       const { path, ...fields } = stripHeavy(incoming);
       delete existing._searchKey;
       delete existing.error;
@@ -630,9 +646,11 @@ async function openExternalFiles(files) {
   while (activeScan) await activeScan.catch(() => {});
   const scanned = await scanPaths(files, []);
   if (!scanned?.length) return false;
-  const { local } = applyLocalLibraryChanges(scanned);
+  const { local } = mergeLocalScan(scanned);
   const imported = new Set(scanned.map(track => localPathKey(track.path)));
-  const batch = [...new Set(files.map(localPathKey))].filter(key => imported.has(key)).map(key => local.get(key));
+  const requested = new Set(files.map(localPathKey));
+  const batch = scanned.filter(track => requested.has(localPathKey(track.cueFile || track.path)))
+    .map(track => local.get(localPathKey(track.path))).filter(Boolean);
   if (!batch.length) return false;
 
   const list = plItems();
@@ -685,7 +703,7 @@ function renderWatchDirs() {
 async function syncLocalLibrary({ prune = false, silent = false } = {}) {
   if (watchState.busy || (!prune && !S.settings.watchDirs.length)) return;
   const known = Object.fromEntries(S.tracks.filter(isLocalFile)
-    .map(track => [track.path, { mtimeMs: track.mtimeMs, size: track.size }]));
+    .map(track => [track.path, localFileSnapshot(track)]));
   const baseline = new Map(Object.entries(known).map(([file, info]) => [localPathKey(file), info]));
   watchState.busy = true;
   watchState.status = prune ? '正在检查本地曲目…' : '正在同步监控目录…';
@@ -742,7 +760,7 @@ function clockNow(now) {
   }
   const real = pbTime();
   if (Math.abs(guess - real) > 0.3) { clock.base = real; clock.wall = now; clock.rate = 1; return real; }
-  return guess;
+  return sharedCue ? clamp(guess, 0, sharedCue.dur) : guess;
 }
 
 /* 进度条与旋钮都只写 transform：width/left 每帧都会触发布局，
@@ -838,11 +856,53 @@ function stopFrame() {
   rafId = 0;
 }
 
-function frame(now) {
-  if (isPlayerWindowBackground() || (pbPaused() && !S.seekDrag)) {
-    rafId = 0;
+let cueEndTimer = 0;
+const sharedCueThreshold = cue => cue.end - Math.min(0.04, cue.dur / 2);
+
+function onSharedTrackEnded() {
+  if (sharedCue) {
+    const { seq } = sharedCue;
+    if (cueEndedSeq === seq) return;
+    cueEndedSeq = seq;
+    audio.pause();
+    if (seq !== loadSeq) return;
+  }
+  stopRhythm();
+  finishHistoryPlayback(false, pbTime(), pbDuration());
+  if (window.P2 && window.P2.onTrackEnded()) return;
+  if (S.settings.playMode === 'one') {
+    pbSeek(0);
+    audio.play().catch(() => {});
     return;
   }
+  const ni = stepIndex(1);
+  if (ni >= 0) { void playAt(ni); return; }
+  S.playing = false;
+  syncPlayIcon();
+  stopFrame();
+  renderFrameOnce();
+  persistPos(true);
+}
+
+function checkSharedCueEnd() {
+  if (!sharedCue || S.excl.active || audio.paused || audio.seeking || audio.ended || cueEndedSeq === sharedCue.seq
+    || audio.currentTime < sharedCueThreshold(sharedCue)) return false;
+  onSharedTrackEnded();
+  return true;
+}
+
+function scheduleSharedCueEnd() {
+  clearTimeout(cueEndTimer);
+  if (!sharedCue || S.excl.active || audio.paused || audio.seeking || audio.ended || clock.stalled) return;
+  if (checkSharedCueEnd()) return;
+  // 窗口隐藏后仍按播放头检查分轨末尾，避免只等低频的 timeupdate。
+  const remaining = (sharedCueThreshold(sharedCue) - audio.currentTime) / audio.playbackRate;
+  cueEndTimer = setTimeout(scheduleSharedCueEnd, Math.max(15, remaining * 1000));
+}
+
+function frame(now) {
+  rafId = 0;
+  if (isPlayerWindowBackground() || checkSharedCueEnd() || (pbPaused() && !S.seekDrag)) return;
   rafId = requestAnimationFrame(frame);
   renderFrameAt(clockNow(now));
 }
@@ -919,7 +979,7 @@ function bind() {
     closeDrawers();
     if (!d.length) return;
     const list = await scanPaths([], d);
-    if (list) mergeTracks(list);
+    if (list) importLocalTracks(list);
   };
   /* 每敲一个字符就重绘整个列表，在几千首时输入法会掉字；这里加一层防抖。
    * 网易云走网络，防抖拉长到 380ms，避免每个字符都打一次接口。 */
@@ -1109,16 +1169,16 @@ function bind() {
   ['loadedmetadata', 'play', 'pause', 'seeking', 'seeked', 'ratechange', 'ended']
     .forEach(ev => audio.addEventListener(ev, () => { syncClock(); renderFrameOnce(); }));
   audio.addEventListener('play', () => {
-    if (historyPlayback?.position === null && !audio.seeking) setHistoryPosition(false, audio.currentTime);
+    if (historyPlayback?.position === null && !audio.seeking) setHistoryPosition(false, pbTime());
     S.playing = true; syncPlayIcon(); startFrame();
   });
   audio.addEventListener('pause', () => {
-    if (!audio.seeking) samplePlaybackHistory(false, audio.currentTime, pbDuration());
+    if (!audio.seeking && !S.excl.active) samplePlaybackHistory(false, pbTime(), pbDuration());
     setHistoryPosition(false, null);
     S.playing = false; syncPlayIcon(); stopFrame(); renderFrameOnce();
   });
   audio.addEventListener('seeking', () => setHistoryPosition(false, null));
-  audio.addEventListener('seeked', () => setHistoryPosition(false, audio.currentTime));
+  audio.addEventListener('seeked', () => setHistoryPosition(false, pbTime()));
   audio.addEventListener('waiting', () => { clock.stalled = true; });
   audio.addEventListener('playing', () => {
     clock.stalled = false;
@@ -1130,6 +1190,8 @@ function bind() {
     syncClock();
     startFrame();
   });
+  ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'ratechange']
+    .forEach(event => audio.addEventListener(event, scheduleSharedCueEnd));
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) resetCoverTilt();
     if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
@@ -1250,20 +1312,12 @@ function bind() {
     });
   }
   /* 播完自动续：睡眠定时「播完当前曲」优先停止；单曲循环重播当前；其余交给 stepIndex */
+  // 媒体自然结束和分轨到点共用续播与睡眠定时逻辑。
   audio.addEventListener('ended', () => {
-    stopRhythm();
-    finishHistoryPlayback(false, audio.currentTime, pbDuration());
-    if (window.P2 && window.P2.onTrackEnded()) return;
-    if (S.settings.playMode === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
-    const ni = stepIndex(1);
-    if (ni >= 0) { playAt(ni); return; }
-    S.playing = false;
-    syncPlayIcon();
-    stopFrame();
-    renderFrameOnce();
-    persistPos(true);
+    if (!S.excl.active && audio.ended) onSharedTrackEnded();
   });
   audio.addEventListener('timeupdate', () => {
+    if (checkSharedCueEnd()) return;
     if (!S.excl.active) sampleCurrentPlaybackHistory();
     persistPos(false);
     prefetchNext();

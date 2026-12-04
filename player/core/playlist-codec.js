@@ -1,12 +1,13 @@
 (function (root, factory) {
   const commonJS = typeof module === 'object' && module.exports;
-  const api = factory(commonJS ? require('./theme.js') : root.NckikCore.theme);
+  const api = factory(commonJS ? require('./theme.js') : root.NckikCore.theme,
+    commonJS ? require('./cue.js') : root.NckikCore.cue);
   if (commonJS) module.exports = api;
   if (root) {
     root.NckikCore = root.NckikCore || {};
     root.NckikCore.playlistCodec = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme, cue) {
   'use strict';
 
   const PLAYLIST_JSON_EXT = '.nckik-pl.json';
@@ -129,7 +130,11 @@
       let id = line;
       if (!PLAYLIST_ONLINE_ID.test(id)) {
         try {
-          if (/^file:\/\//i.test(id)) id = fileURLToPath(id, filePath);
+          if (/^file:\/\//i.test(id)) {
+            const { hash } = new URL(id);
+            id = fileURLToPath(id, filePath);
+            if (hash && cue.isCueTrackPath(id + hash)) id += hash;
+          }
           else if (/^[a-z][a-z\d+.-]*:\/\//i.test(id) && !/^[a-z]:/i.test(id)) continue;
           else if (!/^(?:[a-z]:[\\/]|\\\\)/i.test(id)) id = resolveRelative(filePath, id);
         } catch { continue; }
@@ -311,7 +316,10 @@
   function localBackupId(track, hashFn) {
     const { title, artist, album, duration } = cleanTrackRef(track, 'local:');
     const fields = [title, artist, album || ''].map(text => text.trim().normalize('NFC').toLowerCase());
-    return 'local:' + hashFn(JSON.stringify([...fields, Math.round(duration)]));
+    fields.push(Math.round(duration));
+    const cueRef = cue.parseCueTrackPath(track.path || track.id);
+    if (cueRef) fields.push(cueRef.trackNo);
+    return 'local:' + hashFn(JSON.stringify(fields));
   }
 
   function portableUserLists(raw, library, hashFn) {
