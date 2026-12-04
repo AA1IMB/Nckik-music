@@ -1,4 +1,4 @@
-# Nckik′s music（v1.7.0）
+# Nckik′s music（v1.7.1）
 
 这是一个基于 **Electron 33 + 原生 C++20 WASAPI 引擎** 的 Windows 单界面桌面音乐播放器：左侧封面 + 右侧逐字歌词 + 单个统一播放列表，同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 四个在线来源。
 
@@ -8,7 +8,7 @@
 
 ---
 
-## 核心特性（截至 v1.7.0）
+## 核心特性（截至 v1.7.1）
 
 - **二级分栏设置、跨端自定义主题、本机导入字体与 3D 封面动效**：点击设置打开居中宽幅二级界面（左端竖排 5 分类、右端独立滚动，QQ 音乐与酷狗音乐独立白色圆角卡片）；「外观」内置 5 档预设、主色策略（封面/固定/灰阶）、圆角/光晕/模糊/字号缩放、系统字体栈与本机 `.ttf/.otf/.woff2/.woff` 字体导入、本机背景图、悬停触发的 **3D 封面倾斜与动态高光**及 `.nckik-theme.json` 导入导出（自动双边对比度护栏、禁止 raw CSS 注入）。
 - **全链路自由组合音乐律动（混音 + WASAPI 独占双通路）**：支持「氛围呼吸（整屏双光晕 + 封面后方呼吸光团 + 鼓点快起慢落包络）」「极简频谱（居中紧凑 / 与窗口等宽的控件下层背景通栏双模式，支持 `50%–200%` 大小/高度与 `10%–100%` 频谱不透明度调节）」「封面微光环」三特效自由多选叠加；混音按需走原生 Web Audio `AnalyserNode`，WASAPI 独占走 `nckik-audio.exe` 只读零分配 16 段遥测（严守 100% 位完美直通），暂停、窗口隐藏与低动效模式自动休眠。
@@ -16,7 +16,7 @@
 - **灰歌与短时试听跨源匹配（S2）**：支持设置开启自动跨源匹配（当网易云曲目不可播或仅 30 秒试听时自动验证并切换至其他可用音源完整流），也支持在音质浮窗内手动搜索换源与一键还原原源，并保留原曲收藏、历史、歌词偏移与 WASAPI 独占衔接。
 - **脱敏备份与局域网二维码互传**。在「设置 → 存储 → 数据备份与迁移」可通过文件或一次性二维码传输 `.nckik-backup.json` 与 `.nckik-theme.json`。导出自动剥离账号凭据和本机素材路径，接收端先预览，再确认合并、覆盖或应用主题。本地曲目可通过内容元数据指纹跨机重绑。
 - **本地无损整轨 CUE 分轨**。将 `.cue` 和关联音频放在同一目录后导入，曲库会展开分轨并隐藏重复的裸整轨。支持 UTF-8、GB18030、专辑与分轨 ReplayGain、逐轨收藏和备份。混音与 WASAPI 独占按分轨区间播放和定位。
-- **WASAPI USB 独占直通 + 原生双缓冲 Gapless**。内置 C++20 原生引擎 `nckik-audio.exe`（`1.7.0`，`397.5 KB`），支持本地无损和认证回环代理在线流。100% 音量下自动实现 Bit-Perfect 位完美直通，同规格曲目支持零间隙无缝衔接。
+- **WASAPI USB 独占直通 + 原生双缓冲 Gapless**。内置 C++20 原生引擎 `nckik-audio.exe`（`1.7.1`，`397.5 KB`），支持本地无损和认证回环代理在线流。100% 音量下自动实现 Bit-Perfect 位完美直通，同规格曲目支持零间隙无缝衔接。
 - **ReplayGain 响度均衡与音质管理**：支持 Vorbis / ID3v2 ReplayGain 标签解析、单曲 / 专辑模式、预增益与峰值防削波（独占 100% 音量时自动旁路以保位完美）；支持跨源统一音质切换（含网易云与 QQ 音乐 `F000` FLAC 无损）。
 - **歌词与多形态交互**：支持 LRC / YRC 逐字高亮与外文双语翻译、本地曲目一键在线配词写旁挂 `.lrc`、置顶桌面悬浮歌词（穿透锁、配色/字号/双行预览、最小化或托盘后台时钟续播）、迷你模式（`M`）、自定义全局快捷键、Windows 文件关联、监控目录增量同步及 GitHub 应用内自动检查更新。
 - **桌面模块化与四音源契约**。主进程与渲染进程按职责拆分。四个在线音源统一使用 `SourceProvider` 契约与依赖注入，复用搜索、歌单、取流和歌词接口。
@@ -139,7 +139,7 @@ Nckik-music/
 │  ├─ netease.js / bilibili.js / bilibili-qr.js
 │  ├─ upstream-library.js / upstream-meta.js / stream-resolve.js
 │  ├─ native-audio/                C++20 WASAPI Exclusive + Gapless 引擎源码（build.ps1）
-│  ├─ bin/nckik-audio.exe          预编译原生音频引擎 v1.7.0
+│  ├─ bin/nckik-audio.exe          预编译原生音频引擎 v1.7.1
 │  ├─ renderer/                    原生 JS 无框架渲染层（index.html / app.css / app.js / p2.js）
 │  │  └─ modules/                  9 个渲染模块，涵盖状态、主题、歌词、曲库、歌单、音源、播放与设置
 │  ├─ accounts/                    TypeScript 账号模块与 src/sourceContract.ts（src/ -> dist/）
@@ -206,9 +206,9 @@ npm run dist
 
 ---
 
-## 附录：用户使用说明（v1.7.0）
+## 附录：用户使用说明（v1.7.1）
 
-> 版本 **1.7.0** | Windows 10 / 11（64 位） | 本地无损整轨分轨 + 四大在线音源 + WASAPI USB 独占直通 + 局域网互传
+> 版本 **1.7.1** | Windows 10 / 11（64 位） | 本地无损整轨分轨 + 四大在线音源 + WASAPI USB 独占直通 + 局域网互传
 
 ### 1. 软件简介
 
@@ -227,12 +227,12 @@ Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器：
 ### 2. 安装与卸载
 
 #### 安装版（推荐）
-1. 下载 `NckiksMusic-Setup-1.7.0.exe`。 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
+1. 下载 `NckiksMusic-Setup-1.7.1.exe`。 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
 2. 双击安装（**无需管理员权限**，建议普通权限运行以正常使用任务栏缩略图控制按钮）；若系统提示「SmartScreen 已保护你的电脑」，点击「更多信息 → 仍要运行」即可（安装包未做商业代码签名）。
 3. 可通过 Windows「设置 → 应用 → 已安装的应用」卸载，卸载不删除 `%APPDATA%\NckiksMusic` 中的歌单与曲库数据。
 
 #### 免安装版
-1. 下载 `NckiksMusic-Portable-1.7.0.exe`，放到任意独立目录后双击运行。删除文件即可卸载。
+1. 下载 `NckiksMusic-Portable-1.7.1.exe`，放到任意独立目录后双击运行。删除文件即可卸载。
 
 ![图 2 安装向导与桌面快捷方式](docs/manual/fig2.jpg)
 
