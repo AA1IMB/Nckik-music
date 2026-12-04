@@ -23,8 +23,9 @@ desktop.ini
 *.zip
 *.exe
 
-# release/ 发布产物统一走 GitHub Releases，不再随源码库推送
-release/
+# release/ 仅保留发布说明，安装包和校验文件由发布流程生成
+/release/*
+!/release/README.md
 
 # 内置轻量原生音频引擎要入库（覆盖上面的 *.exe 忽略）
 !player/bin/nckik-audio.exe

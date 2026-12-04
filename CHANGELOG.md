@@ -2,6 +2,24 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [1.7.0] - 2026-12-04
+
+### Added（新增）
+
+- **局域网一次性二维码互传**。在「设置 → 存储 → 数据备份与迁移」扫码发送或接收 `.nckik-backup.json` 与 `.nckik-theme.json`。网卡限定为本机私有 IPv4，采用 192-bit 一次性 Token、3 分钟有效期和 4 MiB 上传上限。导出自动脱敏，收到数据先预览摘要，确认后再应用。协议、安全边界与落盘流程由 `test-lan-transfer.mjs` 覆盖。
+- **本地无损整轨 CUE 分轨**。新增 `player/core/cue.js` 与 `player/core/fixtures/cue.json`，支持 UTF-8 和 GB18030 解码、专辑与分轨标签、ReplayGain，以及裸整轨自动去重。混音与 WASAPI 独占均从指定分轨区间播放，原生 `ClippedDecoder` 按帧裁剪并保留位完美直通。分轨可单独收藏和迁移，由 `test-cue.mjs` 覆盖。
+- **Electron v17 专项探针**。`probe-v17.js` 在隔离配置和真实窗口下校验模块加载、界面契约、二维码双向传输、CUE 播放与原生独占区间。
+
+### Changed（变更）
+
+- **桌面工程按职责拆分，保持既有行为**。拆分时 `main.js` 从 3,083 行缩至 335 行，职责分入 `player/main/` 的 7 个模块。`renderer/app.js` 从 8,750 行缩至 112 行，实现分入 `renderer/modules/` 的 9 个模块。
+- **四音源统一 `SourceProvider` 契约**。网易云音乐、QQ 音乐、哔哩哔哩和酷狗音乐由 `player/sources/` 接入统一注册表。`player/accounts/src/sourceContract.ts` 定义类型契约，网络、凭据、摘要计算与时钟等宿主依赖通过注入提供，由 `test-sources.mjs` 覆盖。
+- **原生引擎版本同步**。重新编译 `player/bin/nckik-audio.exe`，引擎 `ping` 版本升级至 `1.7.0`。
+
+### Fixed（修复）
+
+- `probe-v16.js` 在退出迷你模式后等待渲染视口完成恢复，再验证封面悬停，消除 Windows 窗口恢复时的一帧竞态。
+
 ## [1.6.1] - 2026-12-04
 
 ### Added（新增）

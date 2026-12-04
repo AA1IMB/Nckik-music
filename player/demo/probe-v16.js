@@ -8,6 +8,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { isDeepStrictEqual, promisify } = require('node:util');
 const { DEFAULT_CUSTOM_THEME } = require('../core/theme');
+const expectedVersion = '1.7.0';
 
 const prefix = 'nckik-v16-';
 const restartArg = process.argv.indexOf('--probe-font-restart');
@@ -576,7 +577,7 @@ async function probeCoverTilt() {
     await click('#btnMini');
     await expect('进入迷你模式时复位封面并停止 rAF', `window.P2.state.mini && (${resting})`);
     await click('#miniExpand');
-    await expect('退出迷你模式后封面保持静止', `!window.P2.state.mini && (${resting})`);
+    await expect('退出迷你模式后封面保持静止', `!window.P2.state.mini && (${resting}) && innerHeight > 400`);
     await hover(.76, .76);
     await expect('退出迷你模式后可以重新悬停', tilted);
     await click('#swCover3d');
@@ -835,7 +836,7 @@ async function run() {
   mockNativePlayback();
   const ready = await until(() =>
     win && !win.webContents.isLoading() && win.webContents.getURL()
-    && js("typeof S !== 'undefined' && S.q.length === 1 && $('#verNum').textContent === 'v1.6.1'"), 12_000);
+    && js(`typeof S !== 'undefined' && S.q.length === 1 && $('#verNum').textContent === ${json('v' + expectedVersion)}`), 12_000);
   if (!ready) throw new Error('播放器未能启动：' + json({
     url: win?.webContents.getURL(), loading: win?.webContents.isLoading(), errors
   }));
@@ -846,8 +847,8 @@ async function run() {
     finish(0);
     return;
   }
-  check('播放器以隔离配置启动且版本与产品名正确', app.getPath('userData') === profile && require('../package.json').version === '1.6.1'
-    && require('../package.json').build.productName === "Nckik's music");
+  check('播放器以隔离配置启动且版本与产品名正确', app.getPath('userData') === profile
+    && require('../package.json').version === expectedVersion && require('../package.json').build.productName === "Nckik's music");
   win.showInactive();
   await js(`(() => { const style = document.createElement('style'); style.textContent =
     '*{transition:none!important;animation:none!important}'; document.head.append(style); })()`);

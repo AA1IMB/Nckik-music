@@ -1314,7 +1314,7 @@ function bind() {
   /* 播完自动续：睡眠定时「播完当前曲」优先停止；单曲循环重播当前；其余交给 stepIndex */
   // 媒体自然结束和分轨到点共用续播与睡眠定时逻辑。
   audio.addEventListener('ended', () => {
-    if (!S.excl.active && audio.ended) onSharedTrackEnded();
+    if (!S.excl.active) onSharedTrackEnded();
   });
   audio.addEventListener('timeupdate', () => {
     if (checkSharedCueEnd()) return;
