@@ -347,15 +347,8 @@ async function plSelectSource(src) {
       else if (src.kind === 'up') r = await window.api.accTracks(src.provider, src.id, src.dirId);
       else r = await window.api.nePlaylist(src.id);
       if (!r || !r.ok) throw new Error((r && r.error && r.error.message) || '读取失败');
-      /* 上游歌单给的是 { id, title, artist, duration }，没有 path：
-       * 用 id 当 path，这样列表能落盘；取流是否支持由播放层决定（见下方提示）。 */
       tracks = src.kind === 'up'
-        ? (r.items || []).map(t => ({
-            title: t.title, artist: t.artist, duration: t.duration,
-            /* 上游曲目在列表里用前缀 id 存，media:url 据此选协议：
-             * 酷狗 kg:<32位hash>，QQ 音乐 qq:<songmid>。 */
-            path: src.provider === 'kugou' ? 'kg:' + t.id : (String(t.id).startsWith('qq:') ? t.id : 'qq:' + t.id)
-          }))
+        ? (r.items || []).map(t => normalizeUpTrack(src.provider, t))
         : (r.tracks || []);
     } catch (e) {
       PL.busy = false;

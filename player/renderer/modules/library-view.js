@@ -299,6 +299,13 @@ function fillThumbs(root) {
  * 2000 首时单次渲染 120ms 以上，切歌/搜索都会卡一下。 */
 /* QQ 音乐 / 酷狗 的曲库分段：两级视图（歌单 → 曲目），
  * 数据来自主进程 acc:playlists / acc:tracks（凭证在账号层，渲染层看不到 cookie）。 */
+function normalizeUpTrack(provider, t) {
+  const prefix = provider === 'kugou' ? 'kg:' : 'qq:';
+  const key = String(t?.path || t?.id || '').trim().replace(/^(?:kg:|qq:)/i, '');
+  const path = key ? prefix + key : '';
+  return { ...t, id: path, path };
+}
+
 async function upEnsure(provider, force) {
   const st = S.up[provider] || (S.up[provider] = { status: 'idle', err: '', items: [], view: 'list', tracks: [], name: '', id: 0 });
   /* 卡在 loading 超过 20 秒就允许重来：上游偶尔会长时间不回应，
@@ -325,7 +332,10 @@ async function upEnsure(provider, force) {
     if (provider === 'qqapp' && (!st.rec || force)) {
       try {
         const rr = await window.api.accRecommend(provider);
-        if (rr && rr.ok) st.rec = { daily: rr.daily || [], playlists: rr.playlists || [] };
+        if (rr && rr.ok) st.rec = {
+          daily: (rr.daily || []).map(t => normalizeUpTrack(provider, t)),
+          playlists: rr.playlists || []
+        };
       } catch { /* 推荐失败不影响「我创建的歌单」 */ }
     }
   }
@@ -345,12 +355,7 @@ async function upOpen(provider, id, name) {
     st.trackErr = (r && r.error && r.error.message) || '曲目读取失败';
     st.tracks = [];
   } else {
-    /* 上游曲目只有裸 id（酷狗 hash / QQ songmid），列表里必须存成带前缀的 path，
-     * 播放层才知道该走 kg: 还是 qq: —— 和「选择歌单」那条路保持一致。 */
-    st.tracks = (r.items || []).map(t => ({
-      ...t,
-      path: provider === 'kugou' ? 'kg:' + t.id : (String(t.id).startsWith('qq:') ? t.id : 'qq:' + t.id)
-    }));
+    st.tracks = (r.items || []).map(t => normalizeUpTrack(provider, t));
   }
   if (S.srcMode === provider) renderUp(provider);
   if (r && r.ok) toast('「' + (name || '歌单') + '」共 ' + st.tracks.length + ' 首');
@@ -359,14 +364,16 @@ async function upOpen(provider, id, name) {
 
 function upPlay(provider, idx) {
   const st = S.up[provider];
-  if (!st || !st.tracks.length) return;
-  const list = st.tracks.map(t => plToItem({ ...t, album: t.album || st.name }));
+  if (!st?.tracks?.[idx]) return;
+  const list = st.tracks.map(t => plToItem({ ...normalizeUpTrack(provider, t), album: t.album || st.name }));
+  const item = list[idx];
+  const want = item?.id || st.tracks[idx]?.path || st.tracks[idx]?.id;
+  if (!want) return;
   S.settings.playlist = list;
   plSave();
   rebuildQueue('id');
-  const want = st.tracks[idx] && st.tracks[idx].path;
   const qi = queueIndexOf(want);
-  playAt(qi >= 0 ? qi : 0);
+  if (qi >= 0) void playAt(qi);
   plSyncBadge();
 }
 
@@ -393,21 +400,24 @@ async function upSearch(provider, keyword) {
     st.search.items = [];
   } else {
     st.search.status = 'ready';
-    st.search.items = (r.items || []).map(t => ({ ...t, path: String(t.id) }));
+    st.search.items = (r.items || []).map(t => normalizeUpTrack(provider, t));
   }
   if (S.srcMode === provider) renderUp(provider);
 }
 
 function upPlaySearch(provider, idx) {
-  const st = S.up[provider];
-  const it = st && st.search && st.search.items[idx];
-  if (!it) return;
-  const list = st.search.items.map(t => plToItem({ ...t, album: '搜索：' + st.search.q }));
+  const search = S.up[provider]?.search;
+  const tracks = search?.items;
+  if (!tracks?.[idx]) return;
+  const list = tracks.map(t => plToItem({ ...normalizeUpTrack(provider, t), album: '搜索：' + search.q }));
+  const item = list[idx];
+  const want = item?.id || tracks[idx]?.path || tracks[idx]?.id;
+  if (!want) return;
   S.settings.playlist = list;
   plSave();
   rebuildQueue('id');
-  const qi = queueIndexOf(it.path);
-  playAt(qi >= 0 ? qi : 0);
+  const qi = queueIndexOf(want);
+  if (qi >= 0) void playAt(qi);
   plSyncBadge();
 }
 
@@ -416,7 +426,7 @@ function upOpenDaily(provider) {
   const st = S.up[provider];
   if (!st || !st.rec || !st.rec.daily || !st.rec.daily.length) { toast('每日推荐还没有加载好'); return; }
   st.view = 'tracks';
-  st.tracks = st.rec.daily.slice();
+  st.tracks = st.rec.daily.map(t => normalizeUpTrack(provider, t));
   st.name = '每日推荐';
   st.id = 0;
   st.trackErr = '';
@@ -455,7 +465,7 @@ function renderUp(provider) {
     const items = sr.items || [];
     $('#libCount').textContent = items.length ? '搜索「' + sr.q + '」· ' + items.length + ' 首' : '搜索「' + sr.q + '」· 没有结果';
     list.innerHTML = items.length
-      ? items.map((t, i) => `<div class="item" data-ups="${i}">
+      ? items.map((t, i) => `<div class="item" data-ups="${i}" data-up-id="${esc(t.path)}">
           <div class="th"><span>${esc((t.title || '?').slice(0, 1))}</span></div>
           <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${t.vip ? '<span class="tag">VIP</span>' : ''}</div>
           <div class="d">${esc(t.artist || '未知歌手')}</div></div>
@@ -467,6 +477,7 @@ function renderUp(provider) {
       const i = Number(row.dataset.ups);
       if (!clickItemAction(e, items[i])) upPlaySearch(provider, i);
     };
+    markCurrent();
     return;
   }
   if (st.status === 'loading') {
@@ -541,7 +552,7 @@ function renderUp(provider) {
     /* QQ 的曲目行也带封面：专辑 mid 由歌单/日推接口一起返回，直接拼官方图床，
      * 不再只显示首字磁贴（网易云那一栏本来就有封面，两栏观感要一致）。 */
     const cover = t.albumMid ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + t.albumMid + '.jpg' : '';
-    rows.push(`<div class="item" data-up="${i}">
+    rows.push(`<div class="item" data-up="${i}" data-up-id="${esc(t.path)}">
       <div class="th${cover ? ' art' : ''}" data-ch="${esc((t.title || '?').slice(0, 1))}">${cover ? `<img src="${esc(cover)}" alt="">` : `<span>${esc((t.title || '?').slice(0, 1))}</span>`}</div>
       <div class="ii"><div class="n">${esc(t.title || '未知曲目')}</div>
       <div class="d">${esc(sub || '未知歌手')}</div></div>
@@ -570,6 +581,7 @@ function renderUp(provider) {
     const i = Number(row.dataset.up);
     if (!clickItemAction(e, st.tracks[i])) upPlay(provider, i);
   };
+  markCurrent();
 }
 
 /* 本地曲库超 500 首时启用虚拟滚动，避免数千条 DOM 拖慢打开/过滤；500 首以内全量渲染保持兼容性。 */
@@ -661,6 +673,8 @@ function markCurrent() {
    * 网易云的搜索/歌单列表没有下标，只能按曲目 id 找。 */
   if (t && isUserListMode(S.srcMode)) {
     markedEl = $(`#libList .item[data-user-id="${CSS.escape(favoriteId(t.path))}"]`);
+  } else if (t && (S.srcMode === 'qqapp' || S.srcMode === 'kugou')) {
+    markedEl = $(`#libList .item[data-up-id="${CSS.escape(t.path)}"]`);
   } else if (t) {
     const libIdx = libTrackPosition(t);
     const bvid = esc(bilBvidOf(t));

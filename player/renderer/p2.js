@@ -208,17 +208,17 @@
     const title = k ? (k.title || '未知曲目') : 'Nckik′s music';
     const artist = k ? (k.artist || '') : '';
     if (!S.lyrics.length) {
-      return { text: title, tr: artist, nextText: '', progress: 0 };
+      return { text: title, tr: artist, nextText: '', progress: 0, lineIndex: -1 };
     }
     const curT = t != null ? Number(t) : (typeof pbTime === 'function' ? pbTime() : (audio.currentTime || 0));
     const lt = curT + curLyricOffset();
     const idx = Math.max(0, typeof currentLineIndex === 'function' ? currentLineIndex(lt) : S.lastLy);
     const line = S.lyrics[idx];
-    if (!line) return { text: title, tr: artist, nextText: '', progress: 0 };
+    if (!line) return { text: title, tr: artist, nextText: '', progress: 0, lineIndex: -1 };
     const tr = (S.settings && S.settings.lyricTrans === false) ? '' : String(line.tr || '').trim();
     const nextText = String(S.lyrics[idx + 1]?.text || '').trim();
     const pct = window.NckikCore.lyrics.computeLineProgress(line.chars, lt);
-    return { text: line.text || title, tr, nextText, progress: pct };
+    return { text: line.text || title, tr, nextText, progress: pct, lineIndex: idx };
   }
 
   function pushDlyr(t, force = false) {
@@ -229,18 +229,20 @@
     const k = curTrack();
     const accent = S.accentInk || S.accent || '#8ab4ff';
     const style = getDlyrStyle();
-    const key = JSON.stringify([snap.text, snap.tr, snap.nextText, Math.round(snap.progress), S.playing, accent, style]);
+    const trackPath = k?.path || '';
+    const lowMotion = S.settings?.lowMotion === true;
+    const key = JSON.stringify([trackPath, snap.lineIndex, snap.text, snap.tr, snap.nextText,
+      Math.round(snap.progress), S.playing, accent, style, lowMotion]);
     if (!force && key === P2.lastDlyrKey) return;
     P2.lastDlyrAt = now;
     P2.lastDlyrKey = key;
     window.api.dlyrPush({
-      text: snap.text,
-      tr: snap.tr,
-      nextText: snap.nextText,
-      progress: snap.progress,
+      ...snap,
+      trackPath,
       title: k ? (k.title || '') : '',
       artist: k ? (k.artist || '') : '',
       playing: !!S.playing,
+      lowMotion,
       accent,
       style,
       locked: P2.dlyrLocked
@@ -453,6 +455,7 @@
         S.settings.lowMotion = !S.settings.lowMotion;
         applyLowMotion();
         saveSettings();
+        syncDlyr();
       };
     }
 

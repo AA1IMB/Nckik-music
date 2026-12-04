@@ -1,7 +1,7 @@
 'use strict';
 
 /* 在 player 目录运行 node node_modules/electron/cli.js --no-sandbox demo/probe-v17.js。 */
-const { app, BrowserWindow, dialog, net, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, session } = require('electron');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -10,7 +10,7 @@ const path = require('node:path');
 const jsQR = require('jsqr');
 const pkg = require('../package.json');
 
-const version = '1.7.0';
+const version = pkg.version;
 const loopback = '127.0.0.1';
 const prefix = 'nckik-v17-';
 const stageButtons = [
@@ -177,8 +177,8 @@ function prepare() {
 async function probeModules() {
   check('应用以隔离配置启动，包版本、界面版本和产品名准确',
     app.getPath('userData') === profile && app.getPath('sessionData') === path.join(tmp, 'chromium')
-    && pkg.version === version && pkg.build.productName === "Nckik's music"
-    && await js('$("#verNum").textContent === "v1.7.0"'));
+    && pkg.build.productName === "Nckik's music"
+    && await js('$("#verNum").textContent === ' + json('v' + version)));
   const buttons = await js('$$(".bar button, .stage button, .ctrl button").map(button => button.id)');
   check('主舞台按钮清单未漂移', json(buttons) === json(stageButtons), buttons);
   check('播放列表第一个音源为本地曲库', await js('plSources()[0]?.name === "本地曲库"'));
@@ -288,7 +288,7 @@ function nativeCommands(...commands) {
 
 async function probeNative(detail) {
   const [ping, enumeration] = await nativeCommands({ cmd: 'ping' }, { cmd: 'devices' });
-  check('原生引擎 ping 返回 1.7.0', ping?.id === 1 && ping.ok === true && ping.version === version, ping);
+  check('原生引擎 ping 返回 ' + version, ping?.id === 1 && ping.ok === true && ping.version === version, ping);
   check('原生引擎返回设备枚举结果',
     (enumeration?.ok === true && Array.isArray(enumeration.devices))
     || (enumeration?.ok === false && enumeration.code === 'NO_ENUM'), enumeration);
@@ -586,6 +586,102 @@ async function probeLan() {
   await verifyLists([replacement.id], [replacementPlaylist]);
 }
 
+async function probeQqDaily() {
+  const daily = [1, 2, 3].map(i => ({ id: 'qq:ProbeDaily0' + i, title: '每日推荐探针 ' + i, duration: 12 }));
+  const thirdId = daily[2].id;
+  const mediaRequests = [];
+  // 用本地音频替代 QQ 取流，保留队列、点播和媒体加载的真实流程。
+  const handlers = {
+    'quality:resolve': (_event, { key }) => ({ ok: daily.some(track => track.id === key), codec: 'PCM' }),
+    'media:url': (_event, key) => {
+      mediaRequests.push(key);
+      return 'media://local?p=' + encodeURIComponent(fixture.wav) + '&track=' + encodeURIComponent(key);
+    },
+    'acc:meta': () => ({ ok: true }),
+    'track:lyric': () => ({ text: '', tr: '' })
+  };
+  for (const [channel, handler] of Object.entries(handlers)) {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, handler);
+  }
+
+  await click('#btnLib');
+  await js(`S.up.qqapp = { status: 'ready', items: [], rec: { daily: ${json(daily)} } };
+    setSource('qqapp'); upOpenDaily('qqapp'); void 0`);
+  const row = '#libList [data-up="2"]';
+  check('QQ 每日推荐从只有 id 的数据补齐 path 和行操作标识', await js(`
+    S.up.qqapp.tracks[2].path === ${json(thirdId)} &&
+    ['fav', 'next', 'addpl'].every(action => $(${json(row)} + ' [data-' + action + ']')?.dataset[action] === ${json(thirdId)})`));
+  await click(row);
+  await expect('点击 QQ 每日推荐第 3 首，实际加载该曲音频并高亮该行', `
+    curTrack()?.path === ${json(thirdId)} && !pbPaused() && audio.readyState >= 2 &&
+    new URL(audio.currentSrc).searchParams.get('track') === ${json(thirdId)} && $(${json(row)}).classList.contains('on')`);
+  check('点播只加载第 3 首的媒体地址', json(mediaRequests) === json([thirdId]), mediaRequests);
+  await js('stopPlayback(); void 0');
+  await click('#dLib [data-close]');
+}
+
+async function probeDesktopLyric() {
+  await js('window.api.dlyrOpen({ bounds: { width: 440, height: 160 }, locked: false })');
+  let desktop;
+  const ready = await until(() => {
+    desktop = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/desktop-lyric.html'));
+    return desktop?.isVisible() && !desktop.webContents.isLoading();
+  });
+  check('桌面歌词窗口已打开', ready);
+
+  const text = '横向滚动测试 · This is a long karaoke line · 長い歌詞が続きます · '.repeat(8) + '句尾';
+  const tr = '这是一句用于测试同步横向滚动的长译文。'.repeat(12);
+  const nextText = '下一句从开头显示。'.repeat(12);
+  const push = (progress, overrides = {}) => js('window.api.dlyrPush(' + json({
+    text, tr, nextText, progress, playing: progress > 0, style: { fontSize: 32, dualLine: true }, ...overrides
+  }) + '); void 0');
+  const read = () => desktop.webContents.executeJavaScript(`(() => {
+    const line = document.getElementById('line');
+    const viewport = line.parentElement;
+    const tr = document.getElementById('tr');
+    const next = document.getElementById('nextLine');
+    const rect = line.getBoundingClientRect();
+    const view = viewport.getBoundingClientRect();
+    const offset = el => {
+      const transform = getComputedStyle(el).transform;
+      return transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41;
+    };
+    return {
+      text: line.textContent, p: parseFloat(line.style.getPropertyValue('--p')),
+      clipped: viewport.scrollWidth > viewport.clientWidth, textOverflow: getComputedStyle(line).textOverflow,
+      viewWidth: view.width, width: rect.width, transform: line.style.transform, x: offset(line), trX: offset(tr),
+      centerDelta: rect.left + rect.width / 2 - view.left - view.width / 2, rightDelta: rect.right - view.right,
+      trRightDelta: tr.getBoundingClientRect().right - tr.parentElement.getBoundingClientRect().right,
+      nextVisible: next.offsetHeight > 0 && next.getBoundingClientRect().bottom <= innerHeight,
+      nextHeight: next.parentElement.offsetHeight
+    };
+  })()`);
+  async function sample(name, matches) {
+    let state;
+    const ok = await until(async () => matches(state = await read()));
+    check(name, ok, state);
+    return state;
+  }
+
+  await push(0);
+  await sample('超长主句在 0% 完整保留文本、从句首展示，且下一句在窗口内',
+    s => s.text === text && s.p === 0 && s.clipped && s.textOverflow !== 'ellipsis' && s.x === 0 && s.nextVisible);
+  await push(55);
+  const middle = await sample('55% 时主句负向平移并跟随高亮前沿，长译文同步滚动', s => s.p === 55
+    && s.transform.startsWith('translate3d(-') && s.x < 0 && s.trX < 0
+    && Math.abs(s.x + s.width * 0.55 - s.viewWidth * 0.52) < 1);
+  await push(100);
+  await sample('100% 时主句和译文的句尾完整滚入窗口', s => s.p === 100
+    && s.transform.startsWith('translate3d(-') && s.x < middle.x
+    && Math.abs(s.rightDelta) < 1 && Math.abs(s.trRightDelta) < 1);
+  const short = '短句自动居中';
+  await push(0, { text: short, tr: '', nextText: '' });
+  await sample('切到短句立即归零并居中，空下一句不占高度', s => s.text === short && s.p === 0
+    && s.x === 0 && !s.transform && Math.abs(s.centerDelta) < 1 && s.nextHeight === 0);
+  await js('window.api.dlyrClose()');
+}
+
 function finish(code) {
   if (finishing) return;
   finishing = true;
@@ -646,6 +742,8 @@ async function run() {
   const detail = await probeCue();
   await probeNative(detail);
   await probeLan();
+  await probeDesktopLyric();
+  await probeQqDaily();
   const resourceErrors = await js('window.__resourceErrors');
   check('全程无渲染 JavaScript 错误或资源加载失败', !errors.length && !resourceErrors.length, [...errors, ...resourceErrors]);
   finish(0);
