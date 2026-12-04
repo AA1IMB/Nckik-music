@@ -50,3 +50,6 @@ jobs:
 
       - name: 检查在线音源契约
         run: node tools/test-sources.mjs
+
+      - name: 检查局域网一次性传输
+        run: node tools/test-lan-transfer.mjs

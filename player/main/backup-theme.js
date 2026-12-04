@@ -45,6 +45,40 @@ function registerBackupThemeIpc(ctx) {
   const backupProfilePaths = [settingsPath, userListsPath];
   const explicitBackupPath = opts => typeof opts?.filePath === 'string' && path.isAbsolute(opts.filePath) ? opts.filePath : '';
 
+  async function exportBackup() {
+    await waitForJSONWrites(backupProfilePaths);
+    return createBackup({
+      appVersion: APP_VERSION, exportedAt: Date.now(), settings: normalizeSettings(readBackupProfile(settingsPath, {})),
+      userLists: readBackupProfile(userListsPath, null), library: readBackupLibrary()
+    }, backupOptions);
+  }
+
+  async function applyBackupPayload({ payload, mode = 'merge' }) {
+    if (!['merge', 'overwrite'].includes(mode)) throw new Error('备份导入模式无效');
+    await waitForJSONWrites(backupProfilePaths);
+    const current = normalizeSettings(readBackupProfile(settingsPath, {}));
+    const lists = normalizeUserLists(readBackupProfile(userListsPath, null));
+    const settings = mergeBackupSettings(current, payload.settings, mode, DEFAULT_SETTINGS);
+    const playPos = readPlayPosFile();
+    if (playPos && (playPos.at || 0) >= (settings.playPos?.at || 0)) settings.playPos = playPos;
+    const nextSettings = normalizeSettings(settings);
+    const imported = bindBackupLocalTracks(payload.userLists, readBackupLibrary(), backupOptions.hashFn);
+    const nextLists = mode === 'merge' ? mergeUserLists(lists, imported) : imported;
+    writeJSONBatch([
+      { path: settingsPath, value: nextSettings, pretty: true },
+      { path: userListsPath, value: nextLists }
+    ]);
+    applySavedSettings(nextSettings);
+    if (current.dlyrLocked !== nextSettings.dlyrLocked) desktopLyric.applyLock(nextSettings.dlyrLocked);
+    const keysChanged = current.globalKeys !== nextSettings.globalKeys
+      || Object.keys(DEFAULT_KEY_MAP).some(id => current.keyMap[id] !== nextSettings.keyMap[id]);
+    const keyRegistration = keysChanged ? registerKeys(nextSettings.globalKeys
+      ? Object.entries(nextSettings.keyMap).filter(([, accel]) => accel).map(([id, accel]) => ({ id, accel })) : [], true) : null;
+    const result = { ok: true, mode, settings: nextSettings, userLists: nextLists, summary: backupSummary(payload) };
+    send('backup:imported', { ...result, keyRegistration });
+    return result;
+  }
+
   /* ---------------- 自定义主题与本机素材 ---------------- */
   const THEME_EXT = '.nckik-theme.json';
   const themeFilters = [{ name: 'Nckik 主题', extensions: [THEME_EXT.slice(1)] }];
@@ -61,6 +95,20 @@ function registerBackupThemeIpc(ctx) {
   const localThemeImage = filePath => localThemePath(filePath) && IMG_EXT.has(path.extname(filePath).toLowerCase());
   const localThemeFont = filePath => localThemePath(filePath) && fontSignatures.has(path.extname(filePath).toLowerCase());
 
+  async function exportThemeJson(customTheme, version = APP_VERSION) {
+    await waitForJSONWrites([settingsPath]);
+    return themeCore.encodeThemeFile(customTheme ?? readBackupProfile(settingsPath, {}).customTheme, version) + '\n';
+  }
+
+  async function applyThemePayload({ payload }) {
+    await waitForJSONWrites([settingsPath]);
+    const settings = normalizeSettings(readBackupProfile(settingsPath, {}));
+    const { bgImage, fontFile } = settings.customTheme;
+    settings.customTheme = { ...payload, bgImage, fontFile };
+    writeJSONBatch([{ path: settingsPath, value: settings, pretty: true }]);
+    return { ok: true, theme: settings.customTheme };
+  }
+
   ipcMain.handle('theme:export', async (_e, opts) => {
     try {
       let filePath = explicitBackupPath(opts);
@@ -73,9 +121,8 @@ function registerBackupThemeIpc(ctx) {
         if (!filePath.toLowerCase().endsWith(THEME_EXT)) filePath += THEME_EXT;
       }
       if (!filePath.toLowerCase().endsWith(THEME_EXT)) throw new Error('主题文件扩展名无效');
-      await waitForJSONWrites([settingsPath]);
-      const customTheme = opts?.customTheme ?? readBackupProfile(settingsPath, {}).customTheme;
-      await writeTextFiles([[filePath, themeCore.encodeThemeFile(customTheme, app.getVersion()) + '\n']]);
+      const themeVersion = typeof app?.getVersion === 'function' ? app.getVersion() : APP_VERSION;
+      await writeTextFiles([[filePath, await exportThemeJson(opts?.customTheme, themeVersion)]]);
       return { ok: true, filePath };
     } catch (error) { return backupError(error); }
   });
@@ -228,12 +275,7 @@ function registerBackupThemeIpc(ctx) {
         .some(file => localPathKey(file) === localPathKey(path.resolve(filePath)))) {
         throw new Error('请选择其他备份文件位置');
       }
-      await waitForJSONWrites(backupProfilePaths);
-      const current = normalizeSettings(readBackupProfile(settingsPath, {}));
-      const data = createBackup({
-        appVersion: APP_VERSION, exportedAt: Date.now(), settings: current,
-        userLists: readBackupProfile(userListsPath, null), library: readBackupLibrary()
-      }, backupOptions);
+      const data = await exportBackup();
       writeJSONBatch([{ path: filePath, value: data, pretty: true }]);
       return { ok: true, filePath, summary: backupSummary(data) };
     } catch (error) { return backupError(error); }
@@ -257,31 +299,11 @@ function registerBackupThemeIpc(ctx) {
       const filePath = explicitBackupPath(opts);
       const mode = opts?.mode ?? 'merge';
       if (!filePath || !['merge', 'overwrite'].includes(mode)) throw new Error('备份文件路径或导入模式无效');
-      const data = await readBackup(filePath);
-      await waitForJSONWrites(backupProfilePaths);
-      const current = normalizeSettings(readBackupProfile(settingsPath, {}));
-      const lists = normalizeUserLists(readBackupProfile(userListsPath, null));
-      const settings = mergeBackupSettings(current, data.settings, mode, DEFAULT_SETTINGS);
-      const playPos = readPlayPosFile();
-      if (playPos && (playPos.at || 0) >= (settings.playPos?.at || 0)) settings.playPos = playPos;
-      const nextSettings = normalizeSettings(settings);
-      const imported = bindBackupLocalTracks(data.userLists, readBackupLibrary(), backupOptions.hashFn);
-      const nextLists = mode === 'merge' ? mergeUserLists(lists, imported) : imported;
-      writeJSONBatch([
-        { path: settingsPath, value: nextSettings, pretty: true },
-        { path: userListsPath, value: nextLists }
-      ]);
-      applySavedSettings(nextSettings);
-      if (current.dlyrLocked !== nextSettings.dlyrLocked) desktopLyric.applyLock(nextSettings.dlyrLocked);
-      const keysChanged = current.globalKeys !== nextSettings.globalKeys
-        || Object.keys(DEFAULT_KEY_MAP).some(id => current.keyMap[id] !== nextSettings.keyMap[id]);
-      const keyRegistration = keysChanged ? registerKeys(nextSettings.globalKeys
-        ? Object.entries(nextSettings.keyMap).filter(([, accel]) => accel).map(([id, accel]) => ({ id, accel })) : [], true) : null;
-      const result = { ok: true, mode, settings: nextSettings, userLists: nextLists, summary: backupSummary(data) };
-      send('backup:imported', { ...result, keyRegistration });
-      return result;
+      return await applyBackupPayload({ payload: await readBackup(filePath), mode });
     } catch (error) { return backupError(error); }
   });
+
+  return { backupOptions, exportBackup, exportThemeJson, applyBackupPayload, applyThemePayload };
 }
 
 module.exports = { registerBackupThemeIpc };

@@ -21,6 +21,28 @@ async function flushBackupChanges() {
   await Promise.all(pending);
 }
 
+async function applyAfterBackupFlush(action) {
+  backupState.settingsDeferred = false;
+  backupState.importing = true;
+  let result;
+  try {
+    await flushBackupChanges();
+    result = await action();
+    return result;
+  } finally {
+    backupState.importing = false;
+    if (!result?.ok) {
+      if (backupState.settingsDeferred) saveSettings();
+      if (S.listsDirty) saveUserLists();
+    }
+  }
+}
+
+function formatBackupSummary(info) {
+  return '版本 ' + info.appVersion + ' · ' + new Date(info.exportedAt).toLocaleString()
+    + ' · 红心 ' + info.favorites + ' 首 · 自建歌单 ' + info.playlists + ' 个 · 设置 ' + info.settingsKeys + ' 项';
+}
+
 function applyImportedBackup(result) {
   backupState.importing = false;
   clearTimeout(saveTimer);
@@ -106,28 +128,14 @@ function bindBackup() {
     const result = await window.api.inspectBackup();
     if (result.canceled) return;
     if (!result.ok) throw new Error('无法读取备份：' + result.error);
-    const info = result.summary;
-    $('#backupSummary').textContent = '版本 ' + info.appVersion + ' · ' + new Date(info.exportedAt).toLocaleString()
-      + ' · 红心 ' + info.favorites + ' 首 · 自建歌单 ' + info.playlists + ' 个 · 设置 ' + info.settingsKeys + ' 项';
+    $('#backupSummary').textContent = formatBackupSummary(result.summary);
     backupState.selected = result;
     box.hidden = false;
   });
   const importSelected = mode => run(async () => {
     if (!backupState.selected) return;
     const filePath = backupState.selected.filePath;
-    backupState.settingsDeferred = false;
-    backupState.importing = true;
-    let result;
-    try {
-      await flushBackupChanges();
-      result = await window.api.importBackup({ filePath, mode });
-    } finally {
-      backupState.importing = false;
-      if (!result?.ok) {
-        if (backupState.settingsDeferred) saveSettings();
-        if (S.listsDirty) saveUserLists();
-      }
-    }
+    const result = await applyAfterBackupFlush(() => window.api.importBackup({ filePath, mode }));
     if (!result.ok) throw new Error('导入失败：' + result.error);
     clearSelection();
     const message = mode === 'merge' ? '备份已合并' : '备份已覆盖导入';
@@ -138,6 +146,153 @@ function bindBackup() {
   $('#btnBackupMerge').onclick = () => importSelected('merge');
   $('#btnBackupOverwrite').onclick = () => importSelected('overwrite');
   $('#btnBackupCancel').onclick = () => { clearSelection(); status.textContent = ''; };
+}
+
+function bindLanTransfer() {
+  const api = window.api;
+  const kinds = $$('#segLanKind button');
+  const send = $('#btnLanSend'), receive = $('#btnLanReceive'), stop = $('#btnLanStop');
+  const merge = $('#btnLanMerge'), overwrite = $('#btnLanOverwrite');
+  const apply = $('#btnLanApplyTheme'), discard = $('#btnLanDiscard');
+  const hosts = $('#selLanHost'), countdown = $('#lanCountdown');
+  const qrBox = $('#lanQrBox'), qr = $('#lanQrShot'), url = $('#lanUrl');
+  const recvBox = $('#lanRecvBox'), summary = $('#lanRecvSummary'), status = $('#lanStatus');
+  const presets = { default: '默认', oled: 'OLED 纯黑', 'warm-paper': '暖纸', mist: '灰雾', custom: '自定义' };
+  let kind = 'backup', session = null, pending = null, busy = false, timer = null, revision = 0;
+
+  function tick() {
+    const seconds = Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000));
+    const left = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    const action = session.mode === 'send' ? '下载' : '上传';
+    const label = session.kind === 'backup' ? '数据备份' : '主题';
+    countdown.textContent = `同一局域网内扫码${action}${label} · ${left}`;
+  }
+
+  function setSession(next) {
+    session = next;
+    clearInterval(timer);
+    timer = null;
+    if (session) {
+      kind = session.kind;
+      url.textContent = session.url;
+      qr.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(session.qrSvg);
+      hosts.replaceChildren(...session.interfaces.map(({ name, address }) => new Option(`${name} · ${address}`, address)));
+      hosts.value = session.host;
+      hosts.hidden = session.interfaces.length < 2;
+      tick();
+      timer = setInterval(tick, 500);
+    } else {
+      qr.removeAttribute('src');
+      url.textContent = '';
+      countdown.textContent = '';
+    }
+  }
+
+  function render() {
+    for (const button of kinds) {
+      const selected = button.dataset.kind === kind;
+      button.classList.toggle('on', selected);
+      button.setAttribute('aria-pressed', selected);
+      button.disabled = busy || !!pending;
+    }
+    send.disabled = receive.disabled = busy || !!pending;
+    stop.disabled = hosts.disabled = busy;
+    qrBox.hidden = stop.hidden = !session;
+    recvBox.hidden = !pending;
+    merge.hidden = overwrite.hidden = pending?.kind !== 'backup';
+    apply.hidden = pending?.kind !== 'theme';
+    merge.disabled = overwrite.disabled = apply.disabled = discard.disabled = busy;
+    if (!pending) summary.textContent = '';
+    else if (pending.kind === 'backup') summary.textContent = formatBackupSummary(pending.summary);
+    else summary.textContent = `主题预设 ${presets[pending.summary.preset]} · 律动${pending.summary.rhythmEnabled ? '已开启' : '已关闭'}`;
+  }
+
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    status.textContent = '';
+    render();
+    try { await action(); }
+    catch (error) { status.textContent = error.message || '局域网传输失败'; }
+    finally { busy = false; render(); }
+  }
+
+  function start(mode, type = kind, host) {
+    return run(async () => {
+      if (mode === 'send') await flushBackupChanges();
+      const result = await api.lanStart({ mode, kind: type, host });
+      if (!result.ok) throw new Error(result.error);
+    });
+  }
+
+  function confirm(mode) {
+    return run(async () => {
+      if (!pending) return;
+      if (backupState.busy) throw new Error('请等待文件备份操作完成');
+      const receivedKind = pending.kind;
+      backupState.busy = true;
+      try {
+        const result = await applyAfterBackupFlush(() => api.lanApplyReceived({ mode }));
+        if (!result.ok) throw new Error(result.error);
+        pending = null;
+        if (receivedKind === 'theme') {
+          S.settings.customTheme = result.theme;
+          applyTheme();
+          saveSettings();
+          if (S.listsDirty) saveUserLists();
+        }
+        const message = receivedKind === 'theme' ? '主题已应用' : mode === 'merge' ? '备份已合并' : '备份已覆盖导入';
+        status.textContent = message;
+        toast(message);
+      } finally {
+        backupState.busy = false;
+      }
+    });
+  }
+
+  for (const button of kinds) button.onclick = () => { kind = button.dataset.kind; render(); };
+  send.onclick = () => start('send');
+  receive.onclick = () => start('receive');
+  hosts.onchange = () => { if (session) start(session.mode, session.kind, hosts.value); };
+  stop.onclick = () => run(async () => {
+    const result = await api.lanStop();
+    if (!result.ok) throw new Error(result.error);
+  });
+  merge.onclick = () => confirm('merge');
+  overwrite.onclick = () => confirm('overwrite');
+  apply.onclick = () => confirm();
+  discard.onclick = () => run(async () => {
+    const result = await api.lanDiscardReceived();
+    if (!result.ok) throw new Error(result.error);
+    pending = null;
+    status.textContent = '已丢弃收到的数据';
+  });
+
+  api.onLanEvent(event => {
+    revision++;
+    if (event.ev === 'started') {
+      setSession(event.session);
+      status.textContent = '';
+    } else if (!session || session.sessionId === event.sessionId) {
+      setSession(null);
+      if (event.ev === 'received') {
+        pending = { sessionId: event.sessionId, kind: event.kind, summary: event.summary };
+        status.textContent = '已收到数据，请确认。';
+      } else if (event.ev === 'completed') status.textContent = '已发送，链接已关闭';
+      else if (event.ev === 'expired') status.textContent = '二维码已过期，可重新开启传输';
+      else if (event.reason === 'locked') status.textContent = '请求连续失败，传输已关闭';
+      else if (event.reason === 'error') status.textContent = '局域网连接出错，传输已关闭';
+      else if (event.reason !== 'replaced') status.textContent = '已停止传输';
+    }
+    render();
+  });
+  render();
+  api.lanStatus().then(result => {
+    if (!result.ok || revision) return;
+    setSession(result.session);
+    pending = result.pending;
+    render();
+  }).catch(() => {});
 }
 
 /* ---------------- 存储与缓存目录（设置页） ---------------- */

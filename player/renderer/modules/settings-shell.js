@@ -1453,6 +1453,7 @@ function bind() {
   }
   cacheBind();
   bindBackup();
+  bindLanTransfer();
   bindThemeSettings();
   bindCoverTilt();
   updBind();

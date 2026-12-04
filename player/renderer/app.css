@@ -1451,6 +1451,24 @@ button.keychip.recording {
 .backup-confirm { margin: 0; font-size: .75rem; line-height: 1.6; }
 .backup-confirm .authrow { margin-top: 6px; }
 #backupStatus:empty { display: none; }
+#lanTransferWrap { display: grid; gap: 8px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.lan-actions { flex-wrap: wrap; }
+.lan-actions .ghost { padding-inline: 9px; }
+.lan-actions :disabled { opacity: .5; cursor: default; }
+.lan-box {
+  padding: 9px; border: 1px solid var(--line); border-radius: var(--r);
+  background: var(--panel); color: var(--fg); font-size: .75rem; line-height: 1.6;
+}
+#lanTransferWrap [hidden], #lanStatus:empty { display: none; }
+#lanQrBox { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#lanQrShot { display: block; flex: none; max-width: 100%; height: auto; }
+.lan-session { flex: 1 1 200px; min-width: 0; }
+#lanUrl { margin-block: 4px; font-family: ui-monospace, Consolas, monospace; user-select: text; }
+#lanUrl, #lanRecvSummary, #lanStatus { overflow-wrap: anywhere; }
+#selLanHost { width: min(100%, 260px); }
+#selLanHost option { color: var(--fg); background: var(--panel); }
+#lanRecvBox .lan-actions { margin-top: 6px; }
+#lanStatus { color: var(--fg); font-size: .75rem; }
 
 /* ---------------- P2: 焦点可访问性、省电低动效、睡眠定时、迷你模式 ---------------- */
 button:focus-visible,

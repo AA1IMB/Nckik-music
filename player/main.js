@@ -17,6 +17,7 @@ const { createKugouSource } = require('./sources/kugou');
 const { createSystemIpc } = require('./main/system-ipc');
 const { createWindowShell } = require('./main/window-shell');
 const { registerBackupThemeIpc } = require('./main/backup-theme');
+const { registerLanTransferIpc } = require('./main/lan-transfer');
 
 const openFiles = {
   pending: extractAudioArgs(process.argv.slice(1), undefined, __filename),
@@ -232,7 +233,8 @@ protocols.registerQualityIpc();
 system.registerSettingsIpc();
 sources.registerFallbackIpc();
 system.registerListsIpc();
-registerBackupThemeIpc(ctx);
+const backupTheme = registerBackupThemeIpc(ctx);
+const lanTransfer = registerLanTransferIpc(ctx, ipcMain, backupTheme);
 protocols.registerMediaUrlIpc();
 sources.registerNeteaseIpc();
 system.registerAppVersionIpc();
@@ -348,5 +350,8 @@ app.on('before-quit', () => {
   desktopLyric.close();
   appTray.destroy();
 });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => {
+  lanTransfer.dispose();
+  globalShortcut.unregisterAll();
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

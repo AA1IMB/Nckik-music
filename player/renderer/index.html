@@ -633,6 +633,35 @@
                 </div>
               </div>
               <div class="v dim" id="backupStatus" role="status"></div>
+              <div id="lanTransferWrap">
+                <div class="authrow lan-actions">
+                  <div class="seg theme-seg" id="segLanKind" role="group" aria-label="局域网传输的数据类型">
+                    <button type="button" class="on" data-kind="backup" aria-pressed="true">数据备份</button>
+                    <button type="button" data-kind="theme" aria-pressed="false">当前主题</button>
+                  </div>
+                  <button type="button" class="ghost" id="btnLanSend">局域网发送</button>
+                  <button type="button" class="ghost" id="btnLanReceive">局域网接收</button>
+                  <button type="button" class="ghost" id="btnLanStop" hidden>停止</button>
+                </div>
+                <div class="lan-box" id="lanQrBox" hidden>
+                  <img id="lanQrShot" alt="局域网传输二维码" width="148" height="148">
+                  <div class="lan-session">
+                    <div id="lanCountdown"></div>
+                    <div id="lanUrl"></div>
+                    <select class="vin" id="selLanHost" aria-label="局域网网卡" hidden></select>
+                  </div>
+                </div>
+                <div class="lan-box" id="lanRecvBox" hidden>
+                  <div id="lanRecvSummary"></div>
+                  <div class="authrow lan-actions">
+                    <button type="button" class="ghost" id="btnLanMerge">合并导入（保留本机素材）</button>
+                    <button type="button" class="ghost" id="btnLanOverwrite">覆盖导入（清空本机素材）</button>
+                    <button type="button" class="ghost" id="btnLanApplyTheme">应用主题（保留本机素材）</button>
+                    <button type="button" class="ghost" id="btnLanDiscard">丢弃</button>
+                  </div>
+                </div>
+                <div id="lanStatus" role="status"></div>
+              </div>
             </div>
           </div>
         </section>
