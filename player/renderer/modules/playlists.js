@@ -140,6 +140,12 @@ function renderPl() {
   $('#plNote').textContent = '点条目播放 · 拖拽/↑↓ 排序 · × 只从本列表移除，不改动源歌单';
 }
 
+const PL_IC_UP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 9.8L8 6l3.8 3.8"/></svg>';
+const PL_IC_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2L8 10l3.8-3.8"/></svg>';
+const PL_IC_CLOSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>';
+const PL_IC_CHEVRON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.6L10.6 8l-4.4 4.4"/></svg>';
+const PL_IC_PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4v9.2M3.4 8h9.2"/></svg>';
+
 /* 虚拟滚动：列表不设上限，几千上万首也只画可视窗口那几十行。
  * 行高固定 PL_ROW_H，上下用两个 spacer 撑出总高度，滚动条比例才正确。 */
 function renderPlRows() {
@@ -172,9 +178,9 @@ function renderPlRows() {
       + '<span class="pl-dur">' + (x.duration ? fmt(x.duration) : '—') + '</span>'
       + favoriteButton(x.id)
       + addPlaylistButton(x.id)
-      + '<button class="pl-mv" data-mv="-1" title="上移">↑</button>'
-      + '<button class="pl-mv" data-mv="1" title="下移">↓</button>'
-      + '<button class="pl-x" data-del="' + esc(x.id) + '" title="从播放列表移除">✕</button></div>');
+      + '<button class="pl-mv" data-mv="-1" title="上移" aria-label="上移">' + PL_IC_UP + '</button>'
+      + '<button class="pl-mv" data-mv="1" title="下移" aria-label="下移">' + PL_IC_DOWN + '</button>'
+      + '<button class="pl-x" data-del="' + esc(x.id) + '" title="从播放列表移除" aria-label="从播放列表移除">' + PL_IC_CLOSE + '</button></div>');
   }
   parts.push('<div class="pl-pad" style="height:' + Math.max(0, (items.length - last) * PL_ROW_H) + 'px"></div>');
   body.innerHTML = parts.join('');
@@ -277,7 +283,7 @@ function renderPlPick(body) {
   body.innerHTML = head + src.map((s, i) =>
     '<div class="pl-row" data-src="' + i + '"><div class="pl-main">'
     + '<div class="pl-t">' + esc(s.name) + '</div>'
-    + '<div class="pl-a">' + esc(s.sub) + '</div></div><span class="pl-plus">›</span></div>'
+    + '<div class="pl-a">' + esc(s.sub) + '</div></div><span class="pl-plus">' + PL_IC_CHEVRON + '</span></div>'
   ).join('');
 }
 
@@ -326,7 +332,7 @@ function renderPlAdd(body) {
         + '<div class="pl-a">' + esc(item.artist || '未知艺人') + (dup ? ' · 已在列表' : '') + '</div></div>'
         + favoriteButton(item.id)
         + addPlaylistButton(item.id)
-        + '<span class="pl-plus">+</span></div>');
+        + '<span class="pl-plus">' + PL_IC_PLUS + '</span></div>');
     }
   }
   body.innerHTML = parts.join('');

@@ -189,8 +189,9 @@ async function neSearch() {
  * 上面再放「每日推荐 / 私人FM」两个入口。所有分支都先画骨架或提示，
  * 不让抽屉出现「空白一片但也没在加载」的状态。
  */
-const ICON_SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.7v2.2M12 19.1v2.2M2.7 12h2.2M19.1 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4L17 7M7 17l-1.6 1.6"/></svg>';
-const ICON_FM = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.3"/><path d="M8.3 8.3a5.2 5.2 0 000 7.4M15.7 15.7a5.2 5.2 0 000-7.4M5.5 5.5a9.2 9.2 0 000 13M18.5 18.5a9.2 9.2 0 000-13"/></svg>';
+const ICON_SUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.64 5.64l1.42 1.42M16.94 16.94l1.42 1.42M18.36 5.64l-1.42 1.42M7.06 16.94l-1.42 1.42"/></svg>';
+const ICON_FM = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 15.5a5 5 0 0 0 0-7M5.7 5.7a9 9 0 0 0 0 12.6M18.3 18.3a9 9 0 0 0 0-12.6"/></svg>';
+const ICON_CHEVRON_R = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.6L10.6 8l-4.4 4.4"/></svg>';
 
 const neBigNum = n => {
   n = Number(n) || 0;
@@ -211,7 +212,7 @@ function neRow(p, origin) {
   return `<div class="plrow" data-act="pl" data-id="${p.id}" data-origin="${origin}" data-name="${esc(p.name)}">
     <div class="pth" data-cover="${esc(p.coverUrl)}"><span>${esc((p.name || '歌').slice(0, 1))}</span></div>
     <div class="pi"><div class="pn">${esc(p.name)}</div><div class="pd">${esc(sub)}</div></div>
-    <div class="pr">›</div>
+    <div class="pr">${ICON_CHEVRON_R}</div>
   </div>`;
 }
 
@@ -390,7 +391,7 @@ function bilFavRowHTML(f) {
       <div class="pth${f.coverUrl ? ' img' : ''}"${f.coverUrl ? ` data-cover="${esc(f.coverUrl)}"` : ''}><span>${esc((f.name || '?').slice(0, 1))}</span></div>
       <div class="pi"><div class="pn">${esc(f.name)}</div>
         <div class="pd">${esc(f.sub || '')}</div></div>
-      <span class="pr">›</span>
+      <span class="pr">${ICON_CHEVRON_R}</span>
     </div>`;
 }
 

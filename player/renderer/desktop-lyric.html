@@ -27,19 +27,28 @@ body:not(.locked) .wrap:hover {
 }
 .bar {
   position: fixed; top: 6px; left: 50%; transform: translateX(-50%);
-  display: flex; align-items: center; gap: 4px;
-  padding: 2px 6px; border-radius: 999px;
-  background: rgba(18, 18, 24, .82); border: .5px solid rgba(255, 255, 255, .14);
+  display: flex; align-items: center; gap: 2px;
+  padding: 3px 6px; border-radius: 999px;
+  background: rgba(18, 18, 22, .88); border: 1px solid rgba(245, 245, 247, .12);
   opacity: 0; pointer-events: none; transition: opacity .18s ease;
   -webkit-app-region: no-drag;
 }
 body:not(.locked) .wrap:hover .bar { opacity: 1; pointer-events: auto; }
 .bar button {
   border: 0; background: none; color: rgba(245, 245, 247, .82);
-  font: inherit; font-size: 11px; padding: 3px 7px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; height: 22px; padding: 0 7px; border-radius: 999px;
+  font: inherit; font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;
   cursor: pointer; transition: background .15s, color .15s;
 }
-.bar button:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+.bar button.ic { padding: 0 5px; }
+.bar button svg { width: 13px; height: 13px; flex: none; }
+.bar button.ic-stroke svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.bar button:hover { background: rgba(245, 245, 247, .14); color: #fff; }
+.bar button.cls:hover { background: #c42b1c; color: #fff; }
+#bPlay .ic-pause { display: none; }
+#bPlay.is-playing .ic-play { display: none; }
+#bPlay.is-playing .ic-pause { display: block; }
 .stage-text {
   width: 100%; opacity: var(--dlyr-op, 0.96);
 }
@@ -84,13 +93,13 @@ body:not(.locked) .wrap:hover .bar { opacity: 1; pointer-events: auto; }
 <body>
 <div class="wrap" id="wrap">
   <div class="bar" id="bar">
-    <button id="bPrev" title="上一首">⏮</button>
-    <button id="bPlay" title="播放/暂停">⏯</button>
-    <button id="bNext" title="下一首">⏭</button>
+    <button class="ic" id="bPrev" title="上一首" aria-label="上一首"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5.2" y="5.5" width="2.4" height="13" rx="1.2"/><path d="M18.6 6.6c0-.96-1.06-1.54-1.88-1.03l-7.55 4.68a1.22 1.22 0 0 0 0 2.06l7.55 4.68c.82.51 1.88-.07 1.88-1.03V6.6z"/></svg></button>
+    <button class="ic" id="bPlay" title="播放/暂停" aria-label="播放/暂停"><svg class="ic-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.2 5.95c0-1.08 1.18-1.74 2.1-1.18l9.1 5.55c.88.54.88 1.82 0 2.36l-9.1 5.55c-.92.56-2.1-.1-2.1-1.18V5.95z"/></svg><svg class="ic-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.8" height="14" rx="1.6"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.6"/></svg></button>
+    <button class="ic" id="bNext" title="下一首" aria-label="下一首"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="16.4" y="5.5" width="2.4" height="13" rx="1.2"/><path d="M5.4 6.6c0-.96 1.06-1.54 1.88-1.03l7.55 4.68a1.22 1.22 0 0 1 0 2.06l-7.55 4.68c-.82.51-1.88-.07-1.88-1.03V6.6z"/></svg></button>
     <button id="bFontDown" title="减小桌面歌词字号">A-</button>
     <button id="bFontUp" title="增大桌面歌词字号">A+</button>
     <button id="bLock" title="锁定鼠标穿透（可用全局快捷键或在设置中解锁）">锁定</button>
-    <button id="bClose" title="关闭桌面歌词">✕</button>
+    <button class="ic ic-stroke cls" id="bClose" title="关闭桌面歌词" aria-label="关闭桌面歌词"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
   </div>
   <div class="stage-text" id="stageText">
     <div class="lyric-viewport"><div class="line" id="line">Nckik′s music</div></div>
@@ -235,7 +244,7 @@ if (window.api) {
         : style.colorMode === 'custom' ? style.customColor : d.accent || '#8ab4ff';
       lineEl.style.setProperty('--ac', accent);
       const isPlaying = d.playing === true;
-      if (playing !== isPlaying) bPlay.textContent = isPlaying ? '⏸' : '▶';
+      if (playing !== isPlaying) bPlay.classList.toggle('is-playing', isPlaying);
       playing = isPlaying;
       lowMotion = d.lowMotion === true;
       if (typeof d.locked === 'boolean') setLocked(d.locked);

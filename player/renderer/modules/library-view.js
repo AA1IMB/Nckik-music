@@ -105,12 +105,14 @@ function renderFmtPopover() {
   }
 }
 
+const ICON_CHECK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.4"/></svg>';
+
 function renderQualityList() {
   const on = curQuality();
   const box = $('#qualList');
   if (!box) return;
   box.innerHTML = QUALITY_LIST.map(q => `<button class="qopt${q.k === on ? ' on' : ''}" data-q="${q.k}">`
-    + `<span class="qn">${q.name}</span><span class="qs">${q.hint}</span><span class="qk">✓</span></button>`).join('');
+    + `<span class="qn">${q.name}</span><span class="qs">${q.hint}</span><span class="qk">${ICON_CHECK}</span></button>`).join('');
 }
 
 const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -120,6 +122,11 @@ const subOf = t => {
   return t.unavailable ? bits + ' · ' + t.unavailable : bits;
 };
 
+const ROW_IC_HEART = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.4C4.3 10.9 2.3 8.8 2.3 6.2a3.1 3.1 0 0 1 5.7-1.7 3.1 3.1 0 0 1 5.7 1.7c0 2.6-2 4.7-5.7 7.2z"/></svg>';
+const ROW_IC_NEXT = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 4.2h7.6M2.8 8h5.4M2.8 11.8h4.2M10.4 9.2l3 2.1-3 2.1v-4.2z"/></svg>';
+const ROW_IC_PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4v9.2M3.4 8h9.2"/></svg>';
+const ROW_IC_MINUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 8h9.2"/></svg>';
+
 const favoriteId = id => S.bil.firstPages.get(id)
   || (typeof id === 'string' && /^bil:[^:]+$/.test(id) && S.bil.firstPages.get(id + ':0')) || id;
 const favoriteTitle = on => on ? '取消收藏' : '加入红心收藏';
@@ -127,7 +134,7 @@ function favoriteButton(rawId) {
   if (!rawId) return '';
   const id = favoriteId(rawId);
   const on = S.favSet.has(id);
-  return `<button type="button" class="row-fav" data-fav="${esc(id)}" aria-label="红心收藏" aria-pressed="${on}" title="${favoriteTitle(on)}"></button>`;
+  return `<button type="button" class="row-fav" data-fav="${esc(id)}" aria-label="红心收藏" aria-pressed="${on}" title="${favoriteTitle(on)}">${ROW_IC_HEART}</button>`;
 }
 
 function clickFavorite(e, track) {
@@ -139,16 +146,16 @@ function clickFavorite(e, track) {
 
 function addPlaylistButton(id) {
   return '<button type="button" class="row-addpl" data-addpl="' + esc(id)
-    + '" title="加入歌单" aria-label="加入歌单" aria-haspopup="dialog" aria-expanded="false" aria-controls="popPlPicker"></button>';
+    + '" title="加入歌单" aria-label="加入歌单" aria-haspopup="dialog" aria-expanded="false" aria-controls="popPlPicker">' + ROW_IC_PLUS + '</button>';
 }
 
 function itemActions(id, removable = false) {
   if (!id) return '';
   return `<div class="row-actions">
-    <button type="button" class="row-next" data-next="${esc(id)}" aria-label="下一首播放" title="下一首播放"></button>
+    <button type="button" class="row-next" data-next="${esc(id)}" aria-label="下一首播放" title="下一首播放">${ROW_IC_NEXT}</button>
     ${favoriteButton(id)}${addPlaylistButton(id)}
     ${removable ? '<button type="button" class="row-pl-remove" data-pl-remove="' + esc(id)
-      + '" title="从歌单移出" aria-label="从歌单移出"></button>' : ''}</div>`;
+      + '" title="从歌单移出" aria-label="从歌单移出">' + ROW_IC_MINUS + '</button>' : ''}</div>`;
 }
 
 function clickItemAction(e, track) {
@@ -438,7 +445,7 @@ function upOpenDaily(provider) {
  * 不允许逐页写 padding / font-size —— 想改外观就改这一条 CSS。 */
 function backBtn(label, act) {
   return '<button class="backbtn" data-act="' + act + '">'
-    + '<svg viewBox="0 0 16 16"><path d="M9.6 3.4L5 8l4.6 4.6"/></svg>'
+    + '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 3.6L5.4 8l4.4 4.4"/></svg>'
     + esc(label) + '</button>';
 }
 
