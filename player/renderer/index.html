@@ -243,7 +243,7 @@
   </form>
 </div>
 
-<!-- 本地曲目配词 -->
+<!-- 在线配词 -->
 <div class="pop lyr-match" id="popLyrMatch" role="dialog" aria-labelledby="lyrMatchTitle">
   <div class="pop-head" id="lyrMatchTitle">在线匹配歌词</div>
   <form class="lyr-match-search" id="lyrMatchForm">
@@ -252,8 +252,9 @@
   </form>
   <div class="lyr-match-results" id="lyrMatchResults"></div>
   <div class="lyr-match-feedback" id="lyrMatchStatus" role="status"></div>
-  <label class="lyr-match-tr" id="lyrMatchTr" hidden><input type="checkbox" id="lyrMatchSaveTr" checked> 同时保存译文 .zh.lrc</label>
+  <label class="lyr-match-tr" id="lyrMatchTr" hidden><input type="checkbox" id="lyrMatchSaveTr" checked> <span id="lyrMatchTrLabel">同时保存译文 .zh.lrc</span></label>
   <div class="lyr-match-actions">
+    <button type="button" class="ghost mini" id="lyrMatchClear" hidden>清除歌词</button>
     <button type="button" class="ghost mini" id="lyrMatchCancel" title="恢复原歌词">取消</button>
     <button type="button" class="ghost mini" id="lyrMatchSave" disabled>保存为 .lrc</button>
   </div>
@@ -543,6 +544,8 @@
               <button type="button" class="sw" id="swAutoFallback" role="switch" aria-labelledby="autoFallbackLabel" aria-describedby="autoFallbackHint" aria-checked="false"><i></i></button></div>
             <div class="line"><div class="k">歌词翻译<small>有译文的外文歌词在原句下方显示中文；没有译文时保持原样</small></div>
               <div class="sw on" id="swTr"><i></i></div></div>
+            <div class="line"><div class="k">哔哩哔哩自动配词<small>播放哔哩哔哩曲目时自动从网易云或 QQ 音乐匹配歌词，也可在歌词栏手动换词或关闭</small></div>
+              <button type="button" class="sw on" id="swBilLyric" role="switch" aria-checked="true" aria-label="哔哩哔哩自动配词"><i></i></button></div>
             <div class="line"><div class="k">歌词时间轴<small>LRC 逐行时间戳；点击任意歌词可跳转，悬停歌词区可 ±0.5s 微调</small></div><div class="v">LRC</div></div>
             <div class="line"><div class="k">播放模式<small>与播放键左侧的按钮同一个开关，点一下循环切换</small></div><div class="v" id="setMode">顺序播放</div></div>
             <div class="line"><div class="k">桌面悬浮歌词<small>独立透明置顶窗口，后台办公/游戏时实时显示当前句</small></div>

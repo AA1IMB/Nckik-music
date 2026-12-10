@@ -197,7 +197,7 @@ async function probeBilibili() {
   await click('#libList .item[data-bil-cid="801"]');
   await expect('单 P 直接播放', 'curTrack()?.path === ' + JSON.stringify(singleId) + ' && !audio.paused && audio.currentTime > 0');
   check('实际取流命中回环 WAV', [cids[0], cids[1], singleCid].every(cid => audioHits.has(cid)));
-  check('在线曲目没有配词入口', await js("$('#btnLyrMatch').hidden && $('#btnLyrEmptyMatch').hidden"));
+  check('B 站曲目开放配词入口', await js("!$('#btnLyrMatch').hidden && !$('#btnLyrEmptyMatch').hidden"));
 }
 
 async function markPlayed() {

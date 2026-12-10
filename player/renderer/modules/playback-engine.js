@@ -665,6 +665,9 @@ async function playAt(qi, opts = {}) {
     toast('当前为试听片段，未找到更佳完整源，可在音质面板手动换源', 3600);
   } else if (opts._fbMemoryFailed) toast('已记住的换源暂不可用，已回到原源', 3200);
 
+  const bilLyrics = isBil(k);
+  if (bilLyrics) void readPlaybackLyrics(k, seq, true).catch(() => {});
+
   // 封面 + 主色（每步都要确认自己还是"当前"的那次请求）
   try {
     let art = null;
@@ -722,7 +725,7 @@ async function playAt(qi, opts = {}) {
 
   // 歌词
   try {
-    await readPlaybackLyrics(k, seq);
+    if (!bilLyrics) await readPlaybackLyrics(k, seq);
     if (seq !== loadSeq) return;
     const qt = new URLSearchParams(location.search).get('t');
     if (qt) setTimeout(() => { if (seq === loadSeq) { pbSeek(Number(qt)); updateLyric(); } }, 400);
@@ -790,12 +793,17 @@ async function readPlaybackLyrics(track, seq, atPosition = false) {
   const request = ++lyricReadSeq;
   const cached = lyricPrefetch.get(track.path);
   lyricPrefetch.delete(track.path);
-  const current = () => seq === loadSeq && request === lyricReadSeq;
-  let ly = cached || await window.api.trackLyric(track.path).catch(() => null);
+  const current = () => seq === loadSeq && request === lyricReadSeq && curTrack()?.path === track.path;
+  const binding = bilLyricBindingOf(track);
+  const meta = isBil(track) ? {
+    title: track.title, artist: track.artist, duration: Number(track.duration) || pbDuration(),
+    autoMatch: S.settings.bilAutoLyric !== false, binding
+  } : undefined;
+  let ly = cached || await window.api.trackLyric(track.path, meta).catch(() => null);
   if (!current()) return;
   let lyrics = buildLyrics(ly);
   const target = activeFallbackOf(track)?.targetId;
-  if (target && !lyrics.length) {
+  if (target && !lyrics.length && !binding && ly?.bilState !== 'disabled') {
     const alternative = await window.api.trackLyric(target).catch(() => null);
     if (!current()) return;
     const lines = buildLyrics(alternative);
@@ -804,11 +812,20 @@ async function readPlaybackLyrics(track, seq, atPosition = false) {
   showPlaybackLyrics(track, ly, seq, atPosition, lyrics);
 }
 
+function clearLyricPrefetch() {
+  lyricPrefetch.clear();
+  ++lyricPrefetchRevision;
+}
+
 function prefetchLyrics(track) {
-  if (lyricPrefetch.has(track.path) || isBil(track) || !window.api?.trackLyric) return;
+  if (lyricPrefetch.has(track.path) || !window.api?.trackLyric) return;
+  const bilibili = isBil(track);
+  const binding = bilLyricBindingOf(track);
+  if (bilibili && !binding?.key) return;
   const revision = lyricPrefetchRevision;
-  window.api.trackLyric(track.path).then(ly => {
-    if (revision === lyricPrefetchRevision) putPrefetch(lyricPrefetch, track.path, ly);
+  const file = track.path;
+  window.api.trackLyric(file, bilibili ? { binding } : undefined).then(ly => {
+    if (revision === lyricPrefetchRevision && (!bilibili || ly?.bilState === 'bound')) putPrefetch(lyricPrefetch, file, ly);
   }).catch(() => {});
 }
 
@@ -1042,7 +1059,13 @@ async function handleGaplessAdvanced(ev) {
     renderMediaSession();
   }
 
-  await Promise.allSettled([refreshArt(), readPlaybackLyrics(k, seq)]);
+  const art = refreshArt();
+  if (isBil(k)) {
+    void readPlaybackLyrics(k, seq, true).catch(() => {});
+    await Promise.allSettled([art]);
+  } else {
+    await Promise.allSettled([art, readPlaybackLyrics(k, seq)]);
+  }
   if (seq === loadSeq) applyTheme();
 }
 

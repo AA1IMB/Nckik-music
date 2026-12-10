@@ -1109,7 +1109,7 @@ button.keychip.recording {
 }
 .sw.on { background: var(--ctl); }
 .sw.on i { transform: translateX(17px); background: var(--base); }
-#swAutoFallback { border: 0; padding: 0; }
+#swAutoFallback, #swBilLyric { border: 0; padding: 0; }
 
 .toast {
   position: fixed; left: 50%; bottom: 172px; transform: translate(-50%, 8px);

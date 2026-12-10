@@ -273,14 +273,14 @@ function createNeteaseApi(deps = {}) {
     return uniq.map(id => got.get(id)).filter(Boolean);
   }
 
-  async function searchSongs(q, limit = 30) {
+  async function searchSongs(q, limit = 30, { withDetail = true } = {}) {
     const kw = String(q || '').trim();
     if (!kw) return [];
     const n = Math.min(100, Math.max(1, Number(limit) || 30));
     const j = await getJSON('/api/search/get?s=' + encodeURIComponent(kw) + '&type=1&limit=' + n + '&offset=0');
     const raw = (j.result && j.result.songs) || [];
     const brief = raw.map(s => mapSong(s)).filter(Boolean);
-    if (!brief.length) return [];
+    if (!brief.length || withDetail === false) return brief;
 
     // 搜索接口不返回封面，补一次批量详情；补不到就退回简要字段（无封面 → 占位图）
     try {

@@ -3,9 +3,13 @@
 const { SOURCE_LABELS, assertProviderContract, legacyErrorCode } = require('./contract');
 const { textField, durationSeconds, isRecord, normalizeFallbackCandidates, excludedFallbackSources } = require('../core/playlist-codec');
 const { rankFallbackCandidates, trialInfo } = require('../core/queue');
+const {
+  cleanBilibiliLyricQuery, isBilibiliDurationAutoEligible, scoreBilibiliLyricCandidate, parseLRC, parseYRC
+} = require('../core/lyrics');
 
 const LEGACY_QUALITIES = new Set(['standard', 'higher', 'exhigh', 'lossless']);
 const LYRIC_MATCH_LABELS = { netease: '网易云', qqapp: 'QQ 音乐', kugou: '酷狗' };
+const BIL_LYRIC_SOURCES = ['netease', 'qqapp'];
 const qualityOf = quality => {
   const value = String(quality || '').toLowerCase();
   return LEGACY_QUALITIES.has(value) ? value : 'exhigh';
@@ -161,12 +165,17 @@ function createSourceRegistry({ providers = [], defaultTimeoutMs = 12_000 } = {}
   async function searchLyrics(arg, { sources } = {}) {
     const title = textField(arg?.title).trim();
     const artist = textField(arg?.artist).trim().replace(/^未知艺人$/, '');
-    const query = [title, artist].filter(Boolean).join(' ');
+    const cleanQuery = typeof arg?.cleanQuery === 'string' ? arg.cleanQuery.trim() : null;
+    const parsed = arg?.source === 'bilibili' && cleanQuery === null ? cleanBilibiliLyricQuery(title, artist) : null;
+    const query = cleanQuery ?? parsed?.query ?? [title, artist].filter(Boolean).join(' ');
     if (!query) return { ok: true, items: [] };
     const options = { page: 1, limit: 6, purpose: 'lyrics' };
     const selected = list().filter(provider => (!sources || sources.includes(provider.id))
+      && (arg?.source !== 'bilibili' || BIL_LYRIC_SOURCES.includes(provider.id))
       && provider.capabilities.lyrics && provider.capabilities.search && provider.canSearch?.(options) !== false);
-    const results = await Promise.allSettled(selected.map(async provider => provider.search(query, options)));
+    const results = await Promise.allSettled(selected.map(provider => withTimeout(
+      () => provider.search(query, options), defaultTimeoutMs
+    )));
     const candidates = [];
     const seen = new Set();
     const normTitle = lyricMatchKey(title);
@@ -175,8 +184,8 @@ function createSourceRegistry({ providers = [], defaultTimeoutMs = 12_000 } = {}
     for (const [index, result] of results.entries()) {
       if (result.status !== 'fulfilled') continue;
       const provider = selected[index];
-      for (const track of result.value.items) {
-        const { key } = track;
+      for (const track of Array.isArray(result.value?.items) ? result.value.items : []) {
+        const key = track?.key;
         if (!provider.matchKey(key) || seen.has(key)) continue;
         seen.add(key);
         const item = {
@@ -184,7 +193,9 @@ function createSourceRegistry({ providers = [], defaultTimeoutMs = 12_000 } = {}
           title: textField(track.title), artist: textField(track.artist), album: textField(track.album),
           duration: durationSeconds(track.duration)
         };
-        candidates.push({ item, score: lyricScore(item, normTitle, normArtist, seconds) });
+        const score = parsed ? scoreBilibiliLyricCandidate(item, parsed, seconds).score
+          : lyricScore(item, normTitle, normArtist, seconds);
+        candidates.push({ item, score });
       }
     }
     const items = candidates.sort((a, b) => b.score - a.score).slice(0, 6).map(candidate => candidate.item);
@@ -206,15 +217,54 @@ function createSourceRegistry({ providers = [], defaultTimeoutMs = 12_000 } = {}
       return { ok: false, error: { code: 'E_LYRIC_KEY', message: '无效的歌词候选' } };
     }
     try {
-      const { text, tr, source } = await provider.getLyric(provider.parseKey(key).id);
-      return { ok: true, text, tr, source };
+      const { text, yrc, tr, source } = await provider.getLyric(provider.parseKey(key).id);
+      return { ok: true, text, yrc: yrc || '', tr, source };
     } catch (err) {
       return { ok: false, error: { code: legacyErrorCode(err, 'E_LYRIC_FETCH'), message: err?.message || String(err) } };
     }
   }
 
+  async function matchBilibiliLyric(arg, { sources = BIL_LYRIC_SOURCES, timeoutMs = 8000 } = {}) {
+    const rawDuration = arg?.duration;
+    const duration = durationSeconds(typeof rawDuration === 'number' ? rawDuration : textField(rawDuration));
+    const parsed = cleanBilibiliLyricQuery(textField(arg?.title), textField(arg?.artist));
+    if (!isBilibiliDurationAutoEligible(duration) || !parsed.query) {
+      return { ok: true, matched: false, reason: 'skip' };
+    }
+    const options = { page: 1, limit: 8, purpose: 'lyrics' };
+    for (const id of BIL_LYRIC_SOURCES) {
+      if (!sources.includes(id)) continue;
+      const provider = get(id);
+      try {
+        if (!provider?.capabilities.search || !provider.capabilities.lyrics || provider.canSearch?.(options) === false) continue;
+        const { items } = await withTimeout(() => provider.search(parsed.query, options), timeoutMs);
+        const candidates = items.filter(item => provider.matchKey(item.key))
+          .map(item => ({ item, ...scoreBilibiliLyricCandidate(item, parsed, duration) }))
+          .filter(candidate => candidate.confident).sort((a, b) => b.score - a.score);
+        const keys = new Set();
+        for (const { item: { key, title, artist, duration } } of candidates) {
+          if (keys.has(key)) continue;
+          if (keys.size >= 2) break;
+          keys.add(key);
+          try {
+            const res = await withTimeout(() => fetchLyricCandidate(key, { sources: [id] }), timeoutMs);
+            if (!res.ok) continue;
+            const text = textField(res.text);
+            const yrc = id === 'netease' ? textField(res.yrc) : '';
+            if (!parseLRC(text).length && !parseYRC(yrc).length) continue;
+            const providerLabel = LYRIC_MATCH_LABELS[id];
+            return { ok: true, matched: true, key, text, yrc, tr: textField(res.tr),
+              source: providerLabel + ' · 自动匹配', providerLabel, title, artist, duration };
+          } catch { /* 候选超时或解析失败时继续尝试。 */ }
+        }
+      } catch { /* 单个音源不可用时继续尝试。 */ }
+    }
+    return { ok: true, matched: false, reason: 'no-match' };
+  }
+
   providers.forEach(register);
-  return { register, get, list, matchKey, registerQualityProvider, resolveQuality, resolveStream, searchFallback, searchLyrics, fetchLyricCandidate };
+  return { register, get, list, matchKey, registerQualityProvider, resolveQuality, resolveStream, searchFallback,
+    searchLyrics, fetchLyricCandidate, matchBilibiliLyric };
 }
 
 module.exports = { createSourceRegistry };

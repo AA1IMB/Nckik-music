@@ -15,6 +15,7 @@ const https = require('node:https');
 const http = require('node:http');
 const { fetchBuffered } = require('./sources/transport');
 const { createDefaultDeps } = require('./sources/contract');
+const { decodeHtmlEntities } = require('./core/lyrics');
 const defaultMd5 = createDefaultDeps().md5;
 
 const API = 'https://api.bilibili.com';
@@ -176,7 +177,7 @@ function createBilibiliApi(deps = {}) {
   }
 
   function stripTags(s) {
-    return String(s || '').replace(/<[^>]*>/g, '');
+    return decodeHtmlEntities(String(s || '').replace(/<[^>]*>/g, ''));
   }
 
   /* 搜索结果 → Track。duration 在视频搜索里是 "mm:ss"，view 里是秒。 */

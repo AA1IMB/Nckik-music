@@ -39,6 +39,60 @@ function group(name, run) {
   console.log(name + ' · ' + (passed - startPass) + ' 通过 / ' + (failed - startFail) + ' 失败');
 }
 
+group('哔哩哔哩歌词匹配', () => {
+  const { decodeHtmlEntities, cleanBilibiliLyricQuery: clean, scoreBilibiliLyricCandidate: score,
+    isBilibiliDurationAutoEligible: eligible } = lyrics;
+  eq('解码命名、十进制和十六进制实体', decodeHtmlEntities('&quot;&amp;&lt;&gt;&#39;&apos;&nbsp;&#20013;&#x1F3B5;'),
+    '"&<>\'\'\u00a0中🎵');
+  eq('未知实体及无效码点保留原文', decodeHtmlEntities('&unknown;&#x110000;&#xD800;'), '&unknown;&#x110000;&#xD800;');
+
+  for (const [raw, title, artist, liveOrMv] of [
+    ['【𝐇𝐢-𝐑𝐞𝐬无损音质】｜《晴天》- 周杰伦 -‘故事的小黄花’', '晴天', '周杰伦', false],
+    ['在百万豪装录音棚大声听陈奕迅《富士山下》【Hi-res】', '富士山下', '陈奕迅', false],
+    ['告五人《爱人错过》愿有情人永不错过｜动态歌词', '爱人错过', '告五人', false],
+    ['YOASOBI アイドル(Idol) Official Music Video', 'アイドル', 'YOASOBI', true],
+    ['【4K修复】周杰伦 - 晴天MV 2160P修复版', '晴天', '周杰伦', true],
+    ['周杰伦 - 晴天 Live', '晴天', '周杰伦', true],
+    ['[中字] 如何唱出Lemon的精髓', '如何唱出Lemon的精髓', '', false],
+    ['《某某》演唱会 | 周杰伦「晴天」', '晴天', '周杰伦', true],
+    ['【周杰伦 - 晴天】', '晴天', '周杰伦', false]
+  ]) {
+    const parsed = clean(raw, '频道&amp;音乐');
+    eq('清洗标题 ' + raw, [parsed.title, parsed.artist, parsed.query, parsed.upHint, parsed.liveOrMv],
+      [title, artist, [title, artist].filter(Boolean).join(' '), '频道&音乐', liveOrMv]);
+  }
+  eq('只有标签时跳过搜索', clean('【4K】[𝐇𝐢-𝐑𝐞𝐬无损音质]').query, '');
+  const versions = clean('晴天【翻唱/伴奏/粤语/DJ 混音】');
+  eq('原标题标签记录请求的特殊版本', [versions.wantCover, versions.wantInstrumental, versions.wantCantonese, versions.wantRemix],
+    [true, true, true, true]);
+
+  const studio = clean('周杰伦 - 晴天');
+  const mv = clean('周杰伦 - 晴天 MV');
+  const original = { title: '晴天', artist: '周杰伦', duration: 240 };
+  const sameTitle = score(original, studio, 243);
+  eq('原唱同名同艺人且时长接近', [sameTitle.confident, sameTitle.titleMatched, sameTitle.artistMatched, sameTitle.diff],
+    [true, true, true, 3]);
+  eq('归一化标点与括号副标题', score({ ...original, title: '晴 天！（原声带）' }, studio, 245).titleMatched, true);
+  eq('从标题两端识别候选艺人', score(original, clean('周杰伦 晴天 MV'), 260).confident, true);
+  for (const title of ['晴天 (原唱 周杰伦)', '晴天 (翻唱)', '晴天 (Cover)', '晴天 (伴奏)', '晴天 (纯音乐)',
+    '晴天 (DJ Remix)', '晴天 (粤语版)', '晴天 (铃声)', '晴天 (吉他弹唱)']) {
+    const candidate = score({ ...original, title }, studio, 240);
+    eq('排除未请求的版本 ' + title, [candidate.titleMatched, candidate.confident, candidate.score < sameTitle.score],
+      [true, false, true]);
+  }
+  eq('显式请求翻唱可匹配翻唱版本', score({ ...original, title: '晴天（翻唱）' }, clean('周杰伦 - 晴天【翻唱】'), 240).confident, true);
+  eq('显式请求混音可匹配带版本后缀的曲目', score({ ...original, title: '晴天 DJ Remix' }, clean('周杰伦 - 晴天 DJ版'), 240).confident, true);
+  eq('拒绝同名异艺人', score({ ...original, artist: 'RyaVocal' }, studio, 240).confident, false);
+  const upMatch = score(original, clean('晴天', '周杰伦音乐频道'), 245);
+  eq('UP 主提示给弱加分', [upMatch.artistMatched, upMatch.score > score(original, clean('晴天'), 245).score,
+    upMatch.score < score(original, studio, 245).score], [true, true, true]);
+  eq('非 MV 时长边界', [255, 265, 266].map(seconds => score(original, studio, seconds).confident), [true, true, false]);
+  eq('MV 时长放宽须强命中艺人', [290, 291, 306].map(seconds => score(original, mv, seconds).confident), [true, false, false]);
+  eq('MV 的 UP 主提示不替代强命中', score(original, clean('晴天 MV', '周杰伦音乐频道'), 280).confident, false);
+  eq('拒绝仅命中教程标题的一部分', score({ title: 'Lemon', artist: '米津玄师', duration: 240 }, clean('[中字] 如何唱出Lemon的精髓'), 240).confident, false);
+  eq('允许未知时长和有效区间，过滤片段与长视频', [0, 44, 45, 900, 901].map(eligible), [true, false, true, true, false]);
+});
+
 group('歌词', () => {
   const {
     parseLRC, parseYRC, buildLyrics, mergeTranslation, findActiveLyricIndex,
@@ -333,6 +387,39 @@ group('歌单编解码与备份', () => {
   ), { playMode: 'one', shuffle: false, repeat: 'one', lyricOffsets: { 'ne:1': 1, 'ne:2': 2 } });
   const overwritten = mergeBackupSettings({ theme: 'dark', sinkId: 'device01' }, { shuffle: true }, 'overwrite', defaultSettings);
   eq('覆盖模式重置备份设置项并保留设备设置', [overwritten.theme, overwritten.playMode, overwritten.sinkId], ['auto', 'shuffle', 'device01']);
+});
+
+group('哔哩哔哩歌词设置备份', () => {
+  const { createBackup, decodeBackup, mergeBackupSettings, normalizeBilLyricBindings, bilLyricBindingFor } = playlist;
+  const defaultSettings = { bilAutoLyric: true, bilLyricBindings: {} };
+  const options = { defaultSettings, normalizeDlyrStyle, normalizeKeyMap };
+  const base = 'bil:BV1234567890';
+  const first = base + ':0';
+  const second = base + ':12';
+  const bound = { key: 'ne:123', saveTr: false, title: '晴天', artist: '周杰伦', sourceLabel: '网易云', updatedAt: 5 };
+  const disabled = { disabled: true, updatedAt: 10 };
+  const bindings = {
+    [first]: { ...bound, text: '[00:01]缓存不写入备份' }, [second]: disabled,
+    [base + ':99']: { key: 'qq:short', updatedAt: 90 }, 'bil:invalid': bound, 'C:\\音乐.flac': disabled
+  };
+  const expected = { [first]: bound, [second]: disabled };
+  const backup = createBackup({ appVersion: '1.5.0', exportedAt: 1000, settings: { bilAutoLyric: false, bilLyricBindings: bindings } }, options);
+  eq('导出开关、绑定与关闭标记并过滤非法字段', backup.settings, { bilAutoLyric: false, bilLyricBindings: expected });
+  const imported = decodeBackup(JSON.stringify(backup), options);
+  eq('导入保留歌词设置', imported.settings, backup.settings);
+  eq('已知 cid 优先使用自身绑定并兼容旧零值键', [bilLyricBindingFor(expected, second), bilLyricBindingFor(expected, base + ':24')],
+    [disabled, bound]);
+  const current = { bilAutoLyric: true, bilLyricBindings: { [first]: { ...bound, key: 'qq:abcdefgh', updatedAt: 7 },
+    [second]: { ...bound, updatedAt: 8 }, [base + ':15']: bound } };
+  eq('合并按时间取更新的绑定与关闭标记', mergeBackupSettings(current, imported.settings, 'merge', defaultSettings), {
+    bilAutoLyric: false, bilLyricBindings: { [first]: current.bilLyricBindings[first], [second]: disabled, [base + ':15']: bound }
+  });
+  const overwritten = mergeBackupSettings(current, {}, 'overwrite', defaultSettings);
+  eq('覆盖旧备份恢复自动配词默认值并清空绑定', [overwritten.bilAutoLyric, overwritten.bilLyricBindings], [true, {}]);
+  const many = Object.fromEntries(Array.from({ length: 502 }, (_, i) => [base + ':' + i, { ...disabled, updatedAt: i }]));
+  const trimmed = normalizeBilLyricBindings(many);
+  eq('上限保留最近 500 条', [Object.keys(trimmed).length, trimmed[first], trimmed[base + ':1'], trimmed[base + ':501']],
+    [500, undefined, undefined, { disabled: true, updatedAt: 501 }]);
 });
 
 group('播放队列', () => {

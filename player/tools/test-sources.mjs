@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 const require = createRequire(import.meta.url);
@@ -170,6 +174,58 @@ test('网易云底层使用注入的 fetch、凭证及时间', async t => {
   assert.equal(net.calls.length, 2);
 });
 
+test('网易云配词搜索只请求搜索接口，普通搜索继续补封面', async t => {
+  const brief = { id: 123, name: TITLE, artists: [{ name: ARTIST }], duration: 180_000 };
+  const net = mockFetch(t, url => {
+    if (url.pathname === '/api/search/get') {
+      assert.equal(url.searchParams.get('limit'), '8');
+      return json({ result: { songs: [brief] } });
+    }
+    assert.equal(url.pathname, '/api/song/detail');
+    return json({ songs: [{ ...brief, album: { picUrl: 'https://p1.music.126.net/cover.jpg' } }] });
+  });
+  const source = createNeteaseSource(deps({ fetch: net.fetch }));
+  const lyrics = await source.search(TITLE, { limit: 8, purpose: 'lyrics' });
+  assert.deepEqual(lyrics.items.map(({ title, artist, duration, coverUrl }) => [title, artist, duration, coverUrl]),
+    [[TITLE, ARTIST, 180, '']]);
+  assert.deepEqual(net.calls.map(call => call.url.pathname), ['/api/search/get']);
+  const normal = await source.search(TITLE, { limit: 8 });
+  assert.ok(normal.items[0].coverUrl.includes('cover.jpg'));
+  assert.deepEqual(net.calls.slice(1).map(call => call.url.pathname), ['/api/search/get', '/api/song/detail']);
+});
+
+test('QQ 音乐匿名配词并在 2001 后冷却 90 秒', async t => {
+  let clock = NOW;
+  let attempts = 0;
+  let cred = null;
+  const net = mockFetch(t, (_url, init) => {
+    const { comm, req_0 } = JSON.parse(init.body);
+    assert.equal(comm.tmeLoginType, cred ? 2 : -1);
+    assert.equal(init.headers.Cookie, cred ? 'uin=9; qm_keyst=test' : 'tmeLoginType=-1');
+    assert.equal(req_0.param.query, TITLE);
+    if (++attempts === 2) return json({ req_0: { code: 2001 } });
+    return musicu({ body: { item_song: [{ mid: QQ_MID, title: TITLE, interval: 180 }] } });
+  });
+  const source = createQqSource(deps({ fetch: net.fetch, now: () => clock, getCredential: () => cred }));
+  const options = { purpose: 'lyrics' };
+  const rateLimited = { code: 'E_RATE_LIMITED', message: /2001/ };
+  assert.equal(source.canSearch(), false);
+  assert.equal(source.canSearch(options), true);
+  await assert.rejects(source.search(TITLE), { code: 'E_AUTH_REQUIRED' });
+  assert.equal((await source.search(TITLE, options)).items[0].key, 'qq:' + QQ_MID);
+  await assert.rejects(source.search(TITLE, options), rateLimited);
+  clock += 89_999;
+  await assert.rejects(source.search(TITLE, options), rateLimited);
+  assert.equal(net.calls.length, 2);
+  cred = QQ_CRED;
+  await source.search(TITLE);
+  assert.equal(net.calls.length, 3);
+  cred = null;
+  ++clock;
+  await source.search(TITLE, options);
+  assert.equal(net.calls.length, 4);
+});
+
 test('B 站适配器搜索、分页读取收藏夹，并自动补齐 cid', async () => {
   const viewCalls = [];
   const playCalls = [];
@@ -216,13 +272,15 @@ test('B 站底层使用注入的 fetch、md5、时间及 Cookie', async t => {
     assert.equal(url.pathname, '/x/web-interface/wbi/search/type');
     assert.equal(url.searchParams.get('wts'), String(NOW / 1000));
     assert.equal(url.searchParams.get('w_rid'), 'digest');
-    return json({ code: 0, data: { result: [{ bvid: BV, title: TITLE, duration: '03:00' }] } });
+    return json({ code: 0, data: { result: [{ bvid: BV, title: '<em>' + TITLE + '&amp;&quot;</em>', duration: '03:00' }] } });
   });
   const source = createBilibiliSource(deps({
     fetch: net.fetch, md5: input => { digests.push(input); return 'digest'; },
     getCredential: () => ({ cookie: 'SESSDATA=test; DedeUserID=9' })
   }));
-  assert.equal((await source.search(TITLE)).items[0].duration, 180);
+  const { title, duration } = (await source.search(TITLE)).items[0];
+  assert.equal(title, TITLE + '&"');
+  assert.equal(duration, 180);
   assert.equal(digests.length, 1);
   assert.equal(net.calls.length, 2);
 });
@@ -488,9 +546,9 @@ test('注册表歌词搜索和候选抓取按能力调度，桌面可限制候�
   const sources = ['netease', 'qqapp'];
   assert.deepEqual((await registry.searchLyrics(arg, { sources })).items.map(item => item.key), ['ne:123', qkey]);
   assert.deepEqual(await registry.fetchLyricCandidate('ne:123'), {
-    ok: true, text: '[00:01.00]歌词', tr: '[00:01.00]译文', source: '网易云'
+    ok: true, text: '[00:01.00]歌词', yrc: '[1000,1000](1000,1000,0)歌词', tr: '[00:01.00]译文', source: '网易云'
   });
-  assert.equal((await registry.fetchLyricCandidate(qkey)).text, '[00:01.00]QQ');
+  assert.deepEqual(await registry.fetchLyricCandidate(qkey), { ok: true, text: '[00:01.00]QQ', yrc: '', tr: '', source: 'QQ 音乐' });
   assert.equal((await registry.fetchLyricCandidate(kkey)).text, '[00:01.00]酷狗');
   assert.equal((await registry.fetchLyricCandidate(kkey, { sources })).error.code, 'E_LYRIC_KEY');
   assert.equal((await registry.fetchLyricCandidate('bil:' + BV)).error.code, 'E_LYRIC_KEY');
@@ -504,6 +562,174 @@ test('注册表歌词搜索和候选抓取按能力调度，桌面可限制候�
   assert.deepEqual(await registry.fetchLyricCandidate('ne:123'), {
     ok: false, error: { code: 'E_LYRIC_FETCH', message: '歌词请求失败' }
   });
+});
+
+test('B 站自动配词优先网易云，跳过无时间轴的候选并返回逐字歌词', async () => {
+  const fetched = [];
+  const yrc = '[1000,1000](1000,1000,0)晴天';
+  const ne = createNeteaseSource(deps({ api: {
+    async searchSongs(query, limit, options) {
+      assert.deepEqual([query, limit, options], ['晴天 周杰伦', 8, { withDetail: false }]);
+      return [1, 2, 3].map(netId => ({ netId, title: '晴天', artist: '周杰伦', duration: 240 }));
+    },
+    async lyric(id) {
+      fetched.push(id);
+      return id === 1 ? { text: '纯文本' } : { yrc, tr: '[00:01]译文' };
+    }
+  } }));
+  const qq = createQqSource(deps());
+  const registry = createSourceRegistry({ providers: [qq, ne] });
+  assert.deepEqual(await registry.matchBilibiliLyric({ title: '【4K】周杰伦 - 晴天 MV', artist: '频道', duration: 250 }), {
+    ok: true, matched: true, key: 'ne:2', text: '[00:01.00]晴天', yrc, tr: '[00:01]译文',
+    source: '网易云 · 自动匹配', providerLabel: '网易云', title: '晴天', artist: '周杰伦', duration: 240
+  });
+  assert.deepEqual(fetched, [1, 2]);
+});
+
+test('B 站自动配词排除网易云翻唱并回落到 QQ 原唱，同时跳过不适合的视频', async () => {
+  const searches = [];
+  const fetched = [];
+  const ne = createNeteaseSource(deps({ api: {
+    async searchSongs(query) {
+      searches.push(['网易云', query]);
+      return [{ netId: 1, title: '晴天 (原唱 周杰伦)', artist: 'RyaVocal', duration: 240 }];
+    },
+    async lyric(id) { fetched.push(id); return { text: '[00:01]翻唱' }; }
+  } }));
+  const qq = {
+    ...createQqSource(deps()),
+    async search(query, options) {
+      assert.equal(options.purpose, 'lyrics');
+      searches.push(['QQ 音乐', query]);
+      return { items: [{ key: 'qq:' + QQ_MID, title: '晴天', artist: '周杰伦', duration: 240 }] };
+    },
+    async getLyric() { return { text: '[00:01]晴天', tr: '' }; }
+  };
+  const registry = createSourceRegistry({ providers: [ne, qq] });
+  const arg = { title: '《晴天》- 周杰伦 -‘故事的小黄花’', artist: '频道' };
+  for (const duration of [44, 901]) {
+    assert.deepEqual(await registry.matchBilibiliLyric({ ...arg, duration }), { ok: true, matched: false, reason: 'skip' });
+  }
+  assert.deepEqual(await registry.matchBilibiliLyric({ title: '【4K】【高清】', duration: 240 }), { ok: true, matched: false, reason: 'skip' });
+  assert.deepEqual(searches, []);
+  assert.deepEqual(await registry.matchBilibiliLyric({ ...arg, duration: 240 }), {
+    ok: true, matched: true, key: 'qq:' + QQ_MID, text: '[00:01]晴天', yrc: '', tr: '',
+    source: 'QQ 音乐 · 自动匹配', providerLabel: 'QQ 音乐', title: '晴天', artist: '周杰伦', duration: 240
+  });
+  assert.deepEqual(searches, [['网易云', '晴天 周杰伦'], ['QQ 音乐', '晴天 周杰伦']]);
+  assert.deepEqual(await registry.matchBilibiliLyric({ ...arg, duration: 300 }), { ok: true, matched: false, reason: 'no-match' });
+  assert.deepEqual(fetched, []);
+});
+
+test('B 站手动搜索和自动配词在单源超时后仍返回另一音源', async () => {
+  const ne = createNeteaseSource(deps({ api: { searchSongs: () => new Promise(() => {}) } }));
+  const queries = [];
+  const qq = {
+    ...createQqSource(deps()),
+    async search(query) {
+      queries.push(query);
+      return { items: [{ key: 'qq:' + QQ_MID, title: TITLE, artist: ARTIST, duration: 180 }] };
+    },
+    async getLyric() { return { text: '[00:01]原词' }; }
+  };
+  const registry = createSourceRegistry({ providers: [ne, qq], defaultTimeoutMs: 5 });
+  const arg = { title: `【高清】${ARTIST}《${TITLE}》`, artist: '上传者', duration: 180 };
+  assert.equal((await registry.searchLyrics({ ...arg, source: 'bilibili' })).items[0].key, 'qq:' + QQ_MID);
+  assert.equal((await registry.matchBilibiliLyric(arg, { timeoutMs: 5 })).matched, true);
+  assert.equal((await registry.searchLyrics({ ...arg, source: 'bilibili', cleanQuery: '手动输入 MV' })).ok, true);
+  assert.deepEqual(queries, [TITLE + ' ' + ARTIST, TITLE + ' ' + ARTIST, '手动输入 MV']);
+});
+
+test('B 站歌词 IPC 保留绑定和关闭状态，缓存命中与未命中并随目录切换清理', async t => {
+  const Module = require('node:module');
+  const handlers = new Map();
+  const electron = {
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} },
+    session: { defaultSession: { async clearCache() {} } }
+  };
+  const load = Module._load;
+  let createSystemIpc;
+  try {
+    Module._load = (name, ...args) => {
+      if (name === 'electron') return electron;
+      if (name === './protocols') return { isNeKey: file => /^ne:/.test(file) };
+      return load.call(Module, name, ...args);
+    };
+    ({ createSystemIpc } = require('../main/system-ipc'));
+  } finally { Module._load = load; }
+
+  const dir = await mkdtemp(join(tmpdir(), 'nckik-bil-lyric-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let clock = NOW;
+  t.mock.method(Date, 'now', () => clock);
+  const key = 'ne:123';
+  const file = 'bil:' + BV + ':18';
+  const legacy = 'bil:' + BV + ':0';
+  const result = { text: '[00:01]歌词', tr: '[00:01]译文', yrc: '[1000,1000](1000,1000,0)歌词' };
+  let searches = 0, fetches = 0;
+  const ctx = {
+    paths: { userDir: dir, settingsPath: join(dir, 'settings.json'), cacheConfigPath: join(dir, 'cache-config.json') },
+    cache: { configuredDir: '' }, defaultCacheDir: dir, startupCacheDir: dir,
+    getConfiguredCacheDir: () => ctx.cache.configuredDir || dir,
+    windowShell: {}, protocols: { invalidateUpstreamAudio() {} }, sources: {},
+    sourceRegistry: {
+      async matchBilibiliLyric({ title }) {
+        searches++;
+        return title === TITLE ? { matched: true, key, ...result, source: '网易云 · 自动匹配', providerLabel: '网易云' } : { matched: false };
+      },
+      async fetchLyricCandidate(id, options) {
+        fetches++;
+        assert.deepEqual([id, options.sources], [key, ['netease', 'qqapp']]);
+        return { ok: true, ...result, source: '网易云' };
+      }
+    }
+  };
+  const system = createSystemIpc(ctx);
+  system.registerSettingsIpc();
+  system.registerWindowAndSystemIpc();
+  const call = (name, ...args) => handlers.get(name)(null, ...args);
+  const read = (path, meta) => call('track:lyric', path, meta);
+  const meta = { title: TITLE, artist: ARTIST, duration: 180, autoMatch: true };
+  assert.match((await read(file)).note, /暂无歌词/);
+  assert.equal((await call('settings:get')).bilAutoLyric, true);
+  const [first, concurrent] = await Promise.all([read(file, meta), read(file, meta)]);
+  assert.deepEqual(first, { ...result, source: '网易云 · 自动匹配', bilState: 'auto', matchedKey: key });
+  assert.deepEqual(concurrent, first);
+  assert.equal(searches, 1);
+  const miss = () => read('bil:' + BV + ':19', { ...meta, title: '找不到的歌曲' });
+  assert.equal((await miss()).bilState, 'none');
+  assert.equal((await miss()).bilState, 'none');
+  assert.equal(searches, 2);
+  clock += 30 * 60 * 1000;
+  assert.equal((await miss()).bilState, 'none');
+  assert.equal(searches, 3);
+
+  assert.equal((await read(file, { ...meta, binding: { disabled: true } })).bilState, 'disabled');
+  assert.equal(searches, 3);
+  await call('settings:set', { bilAutoLyric: false, bilLyricBindings: { [legacy]: { key, saveTr: false } } });
+  const bound = { ...result, tr: '', source: '网易云 · 已绑定', bilState: 'bound', boundKey: key };
+  assert.deepEqual(await read(file), bound);
+  assert.equal(fetches, 0);
+  const disk = join(dir, 'bil-lyrics');
+  const name = createHash('sha256').update(key).digest('hex') + '.json';
+  assert.deepEqual(await readdir(disk), [name]);
+  assert.equal(JSON.parse(await readFile(join(disk, name), 'utf8')).value.tr, result.tr);
+  assert.equal((await call('settings:get')).bilAutoLyric, false);
+
+  clock += 7 * 24 * 60 * 60 * 1000;
+  assert.deepEqual(await read(file), bound);
+  assert.equal(fetches, 1);
+  assert.equal((await call('cache:clear')).ok, true);
+  assert.deepEqual(await readdir(disk), []);
+  assert.deepEqual(await read(file), bound);
+  assert.equal(fetches, 2);
+  const nextDir = join(dir, 'new-cache');
+  assert.equal((await call('cache:set', nextDir)).ok, true);
+  assert.deepEqual(await readdir(disk), []);
+  assert.deepEqual(await read(file), bound);
+  assert.equal(fetches, 3);
+  assert.equal((await call('cache:clear')).ok, true);
+  assert.deepEqual(await readdir(join(nextDir, 'bil-lyrics')), []);
 });
 
 test('桌面 IPC 与代理在纯 Node 中保持响应格式和 90 秒缓存', async t => {

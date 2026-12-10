@@ -4,7 +4,7 @@ const { app, ipcMain, dialog, shell, net, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const ne = require('../netease');
 const bil = require('../bilibili');
@@ -14,10 +14,13 @@ const { readJSON, writeJSON, writeJSONAsync, calcDirStats, cleanDirContents } = 
 const { DEFAULT_KEY_MAP, DEFAULT_DLYR_STYLE, normalizeKeyMap, normalizeDlyrStyle } = require('../renderer/settings-m7');
 const { createAudioExclusive } = require('../audio-exclusive');
 const { createExclusiveStreamProxy } = require('../exclusive-proxy');
-const { upstreamLyricLrc } = require('../core/lyrics.js');
+const { upstreamLyricLrc, parseLRC, parseYRC } = require('../core/lyrics.js');
 const { isCueTrackPath } = require('../core/cue.js');
 const themeCore = require('../core/theme.js');
-const { PLAYLIST_JSON_EXT, normalizePlaylistFileItems, encodePlaylist, decodePlaylist, normalizeUserLists } = require('../core/playlist-codec.js');
+const {
+  PLAYLIST_JSON_EXT, normalizePlaylistFileItems, encodePlaylist, decodePlaylist, normalizeUserLists,
+  normalizeBilLyricBinding, normalizeBilLyricBindings, bilLyricBindingFor, textField
+} = require('../core/playlist-codec.js');
 const {
   AUDIO_EXT, localPathKey, isCueFile, isLocalAudioPath, getMM, clearDirCoverCache, pickLyrics, readTrack,
   resolveCueTrackInfo, findLyricSidecars, scanFolder, scanLocalTracks, mapLimit, normalizeWatchDirs, missingLocalFile, syncWatchDirs
@@ -31,6 +34,7 @@ const DEFAULT_SETTINGS = {
   quality: 'exhigh',           // 网易云音质档位：standard / higher / exhigh / lossless
   lyricTrans: true,            // 歌词翻译默认显示；没有译文的歌不受影响
   lyricOffsets: {},            // 每首歌独立歌词时间偏移（秒），按 track.path 键存
+  bilAutoLyric: true, bilLyricBindings: {},
   closeAction: 'exit',         // 点击关闭按钮行为：exit 直接退出 / tray 最小化到系统托盘
   taskbarProgress: true,       // 任务栏图标播放进度条
   lowMotion: false,            // 省电 / 低动效模式（关闭非激活歌词模糊与大半径玻璃滤镜）
@@ -45,6 +49,11 @@ const DEFAULT_SETTINGS = {
   watchDirs: [], autoSyncDirs: true,
   autoSourceFallback: false
 };
+
+const BIL_LYRIC_SOURCES = ['netease', 'qqapp'];
+const BIL_LYRIC_TTL = 7 * 24 * 60 * 60 * 1000;
+const BIL_AUTO_LYRIC_TTL = 30 * 60 * 1000;
+const BIL_LYRIC_CACHE_MAX = 64;
 
 /* ---------------- 歌单文件 ---------------- */
 const PLAYLIST_FILTERS = [
@@ -100,6 +109,8 @@ function normalizeSettings(s) {
   st.dlyrStyle = normalizeDlyrStyle(st.dlyrStyle);
   st.customTheme = themeCore.normalizeCustomTheme(st.customTheme);
   st.autoSourceFallback = Boolean(st.autoSourceFallback);
+  st.bilAutoLyric = st.bilAutoLyric !== false;
+  st.bilLyricBindings = normalizeBilLyricBindings(st.bilLyricBindings);
   return st;
 }
 
@@ -124,7 +135,8 @@ function createSystemIpc(ctx) {
   function refreshPlaybackSettings(s) {
     cachedPlaybackSettings = {
       upstream: s?.upstream || {},
-      dlyrBounds: s?.dlyrBounds || null
+      dlyrBounds: s?.dlyrBounds || null,
+      bilLyricBindings: normalizeBilLyricBindings(s?.bilLyricBindings)
     };
   }
 
@@ -133,6 +145,108 @@ function createSystemIpc(ctx) {
     // 音质档位不只是界面开关：neaudio / upaudio / 回环微代理在解析地址时共用主进程这一份。
     if (s && s.quality) ctx.protocols.setGlobalQuality(s.quality);
     if (s && (s.closeAction === 'tray' || s.closeAction === 'exit')) ctx.closeAction = s.closeAction;
+  }
+
+  const bilBoundLyrics = new Map();
+  const bilAutoLyrics = new Map();
+  let bilCacheRevision = 0;
+  let bilDiskQueue = Promise.resolve();
+
+  function cachedBilLyric(entries, key, ttl, load) {
+    const hit = entries.get(key);
+    entries.delete(key);
+    if (hit && (hit.pending || Date.now() - hit.at < ttl)) {
+      entries.set(key, hit);
+      return hit.pending || hit.value;
+    }
+    const revision = bilCacheRevision;
+    const entry = {};
+    entry.pending = Promise.resolve().then(() => load(revision)).catch(() => null).then(result => {
+      delete entry.pending;
+      if (result) Object.assign(entry, result);
+      else if (entries.get(key) === entry) entries.delete(key);
+      return result?.value;
+    });
+    entries.set(key, entry);
+    if (entries.size > BIL_LYRIC_CACHE_MAX) entries.delete(entries.keys().next().value);
+    return entry.pending;
+  }
+
+  function bilLyricFile(key) {
+    const name = createHash('sha256').update(key).digest('hex') + '.json';
+    return path.join(getConfiguredCacheDir(), 'bil-lyrics', name);
+  }
+
+  async function readBilLyricFile(key) {
+    try {
+      await bilDiskQueue;
+      const row = JSON.parse(await fsp.readFile(bilLyricFile(key), 'utf8'));
+      if (Number.isFinite(row.at) && Date.now() - row.at < BIL_LYRIC_TTL && validBilLyric(row.value)) return row;
+    } catch { /* 缓存不可读时重新获取歌词。 */ }
+  }
+
+  function writeBilLyricFile(key, row, revision) {
+    const file = bilLyricFile(key);
+    bilDiskQueue = bilDiskQueue.then(async () => {
+      if (revision !== bilCacheRevision) return;
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await writeTextFiles([[file, JSON.stringify(row)]]);
+    }).catch(() => {});
+  }
+
+  function clearBilLyricCache(dirs) {
+    ++bilCacheRevision;
+    bilBoundLyrics.clear();
+    bilAutoLyrics.clear();
+    // 等待已开始的写入，防止清理后旧请求把缓存写回来。
+    bilDiskQueue = bilDiskQueue.then(() => Promise.all([...dirs].map(dir => cleanDirContents(path.join(dir, 'bil-lyrics')))));
+    return bilDiskQueue;
+  }
+
+  function validBilLyric(ly) {
+    return parseLRC(textField(ly?.text)).length > 0 || parseYRC(textField(ly?.yrc)).length > 0;
+  }
+
+  async function readBilibiliLyric(file, meta) {
+    const binding = normalizeBilLyricBinding(meta?.binding)
+      || normalizeBilLyricBinding(bilLyricBindingFor(playbackSettings().bilLyricBindings, file));
+    if (binding?.disabled) {
+      return { text: '', tr: '', yrc: '', source: '',
+        note: '已关闭该视频的在线歌词 · 可点下方手动匹配', bilState: 'disabled' };
+    }
+    if (binding?.key) {
+      const { key } = binding;
+      const ly = await cachedBilLyric(bilBoundLyrics, key, BIL_LYRIC_TTL, async revision => {
+        const cached = await readBilLyricFile(key);
+        if (cached) return cached;
+        const result = await ctx.sourceRegistry.fetchLyricCandidate(key, { sources: BIL_LYRIC_SOURCES });
+        if (!result.ok || !validBilLyric(result)) return null;
+        const row = { at: Date.now(), value: {
+          text: textField(result.text), yrc: textField(result.yrc), tr: textField(result.tr), source: textField(result.source)
+        } };
+        writeBilLyricFile(key, row, revision);
+        return row;
+      });
+      if (!ly) return { text: '', source: '', note: '已绑定的在线歌词暂不可用，可重新匹配' };
+      return { text: textField(ly.text), yrc: textField(ly.yrc), tr: binding.saveTr ? textField(ly.tr) : '',
+        source: (binding.sourceLabel || textField(ly.source) || '在线') + ' · 已绑定', bilState: 'bound', boundKey: binding.key };
+    }
+    if (meta?.autoMatch === true && meta.title) {
+      return cachedBilLyric(bilAutoLyrics, file, BIL_AUTO_LYRIC_TTL, async revision => {
+        let result;
+        try {
+          result = await ctx.sourceRegistry.matchBilibiliLyric({ title: meta.title, artist: meta.artist, duration: meta.duration });
+        } catch {}
+        const at = Date.now();
+        if (result?.matched) {
+          const { key, text, yrc, tr, source, providerLabel } = result;
+          writeBilLyricFile(key, { at, value: { text, yrc, tr, source: providerLabel } }, revision);
+          return { at, value: { text, yrc, tr, source, bilState: 'auto', matchedKey: key } };
+        }
+        return { at, value: { text: '', source: '', note: '未自动匹配到合适歌词 · 可点击在线匹配歌词', bilState: 'none' } };
+      });
+    }
+    return { text: '', source: '', note: '哔哩哔哩视频暂无歌词 · 可在线匹配' };
   }
 
   /* ---------------- 软件缓存目录管理（自定义位置 / 体积统计 / 清理） ---------------- */
@@ -172,7 +286,9 @@ function createSystemIpc(ctx) {
       return { ok: false, error: { code: 'CACHE_NOT_WRITABLE', message: '该目录不可写入：' + ((e && e.message) || e) } };
     }
     const sameDefault = resolved.toLowerCase() === path.resolve(defaultCacheDir).toLowerCase();
+    const previous = path.resolve(getConfiguredCacheDir());
     cache.configuredDir = sameDefault ? '' : resolved;
+    if (previous !== resolved) await clearBilLyricCache(new Set([previous, resolved]));
     await writeJSONAsync(cacheConfigPath, { cacheDir: cache.configuredDir }, true);
     return buildCacheInfo();
   }
@@ -304,15 +420,15 @@ function createSystemIpc(ctx) {
   }
 
   function registerSettingsIpc() {
-    ipcMain.handle('track:lyric', async (_e, file) => {
+    ipcMain.handle('track:lyric', async (_e, file, meta) => {
       /* 上游曲目（kg:<hash> / qq:<mid>）的歌词同样在这里返回，
        * 渲染层不用为「歌词从哪来」分叉。 */
       if (typeof file === 'string' && /^(kg|qq):/.test(file)) {
         try {
-          const meta = await ctx.sources.upstreamMetaOf(file, '', { needCover: false });
-          const text = upstreamLyricLrc(meta.lyric);
+          const upstream = await ctx.sources.upstreamMetaOf(file, '', { needCover: false });
+          const text = upstreamLyricLrc(upstream.lyric);
           /* 译文与原文同形（都是 LRC 文本），渲染层用既有的 mergeTranslation 按时间轴对齐 */
-          const tr = upstreamLyricLrc(meta.trans);
+          const tr = upstreamLyricLrc(upstream.trans);
           return { text, tr, source: file.slice(0, 2) === 'kg' ? '酷狗' : 'QQ 音乐', note: text ? '' : '这首歌上游没有提供歌词' };
         } catch (e) {
           return { text: '', source: '', note: String((e && e.message) || e) };
@@ -323,8 +439,7 @@ function createSystemIpc(ctx) {
         catch (e) { return { text: '', source: '', note: String((e && e.message) || e) }; }
       }
       if (typeof file === 'string' && file.startsWith('bil:')) {
-        // 视频没有歌词接口：明确说「没有」，别让界面一直转圈等一个不会来的结果
-        return { text: '', source: '', note: '哔哩哔哩视频没有歌词' };
+        return readBilibiliLyric(file, meta);
       }
       const cue = isCueTrackPath(file) ? await resolveCueTrackInfo(file).catch(() => null) : null;
       if (!cue && isCueTrackPath(file)) return { text: '', source: '', note: 'CUE 分轨或关联音频不可用' };
@@ -528,7 +643,10 @@ function createSystemIpc(ctx) {
       return applyCacheDir(r.filePaths[0]);
     });
     ipcMain.handle('cache:reset', async () => {
+      const previous = path.resolve(getConfiguredCacheDir());
       cache.configuredDir = '';
+      const current = path.resolve(getConfiguredCacheDir());
+      if (previous !== current) await clearBilLyricCache(new Set([previous, current]));
       await writeJSONAsync(cacheConfigPath, { cacheDir: '' }, true);
       return buildCacheInfo();
     });
@@ -548,6 +666,7 @@ function createSystemIpc(ctx) {
       bil.clearCoverCache();
       invalidateUpstreamAudio();
       const dirs = new Set([path.resolve(getConfiguredCacheDir()), path.resolve(startupCacheDir)]);
+      await clearBilLyricCache(dirs);
       for (const d of dirs) {
         await cleanDirContents(path.join(d, 'updates'));
         await cleanDirContents(path.join(d, 'http'));

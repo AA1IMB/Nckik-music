@@ -152,6 +152,35 @@
   const dataImageRef = /data(?::|%3a)image(?:\/|%2f)/i;
   const cleanText = (value, limit) => typeof value === 'string' && !/^\s*data:/i.test(value) && !dataImageRef.test(value)
     ? value.slice(0, limit) : '';
+  const bilTrackId = /^bil:BV[0-9A-Za-z]{10}(?::\d+)?$/;
+  const bilLyricId = /^(?:ne:[1-9]\d*|qq:[0-9A-Za-z]{8,24})$/;
+
+  function normalizeBilLyricBinding(row) {
+    if (!isRecord(row)) return null;
+    const updatedAt = cleanNumber(row.updatedAt);
+    if (row.disabled === true) return { disabled: true, updatedAt };
+    if (!bilLyricId.test(textField(row.key))) return null;
+    return {
+      key: row.key, saveTr: row.saveTr !== false, title: cleanText(row.title, 120),
+      artist: cleanText(row.artist, 80), sourceLabel: cleanText(row.sourceLabel, 40), updatedAt
+    };
+  }
+
+  function normalizeBilLyricBindings(value) {
+    const entries = [];
+    for (const [key, row] of Object.entries(isRecord(value) ? value : {})) {
+      if (!bilTrackId.test(key)) continue;
+      const binding = normalizeBilLyricBinding(row);
+      if (binding) entries.push([key, binding]);
+    }
+    return Object.fromEntries(entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 500));
+  }
+
+  function bilLyricBindingFor(bindings, key) {
+    if (!bilTrackId.test(textField(key))) return;
+    const base = key.replace(/:\d+$/, '');
+    return bindings?.[key] || bindings?.[base + ':0'] || bindings?.[base];
+  }
   const validListId = id => typeof id === 'string' && !!id.trim() && !/[\x00-\x1f]|^\s*data:/i.test(id);
   const listSources = new Map([['ne', 'netease'], ['bil', 'bilibili'], ['qq', 'qqapp'], ['kg', 'kugou']]);
 
@@ -257,7 +286,7 @@
     'theme', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
     'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
     'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
-    'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback'
+    'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback', 'bilAutoLyric', 'bilLyricBindings'
   ]);
 
   const onlineTrackId = /^(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*$/i;
@@ -296,6 +325,8 @@
         settings.lyricOffsets = Object.fromEntries(Object.entries(value)
           .filter(([id, offset]) => onlineTrackId.test(id) && Number.isFinite(offset))
           .map(([id, offset]) => [id, Math.max(-15, Math.min(15, offset))]));
+      } else if (key === 'bilLyricBindings' && isRecord(value)) {
+        settings.bilLyricBindings = normalizeBilLyricBindings(value);
       } else if (key === 'customTheme' && isRecord(value)) {
         const cleaned = theme.normalizeCustomTheme(value, { stripLocal: true });
         delete cleaned.bgImage;
@@ -305,7 +336,7 @@
         settings.dlyrStyle = normalizeDlyrStyle(value);
       } else if (key === 'keyMap' && isRecord(value)) {
         settings.keyMap = normalizeKeyMap(Object.fromEntries(Object.entries(value).filter(([, accel]) => isBackupAccelerator(accel))));
-      } else if (typeof defaultSettings[key] === 'boolean' && typeof value === 'boolean') {
+      } else if (typeof value === 'boolean' && (key === 'bilAutoLyric' || typeof defaultSettings[key] === 'boolean')) {
         settings[key] = value;
       }
     }
@@ -484,6 +515,13 @@
     if (mode === 'merge' && Object.hasOwn(incoming, 'lyricOffsets')) {
       settings.lyricOffsets = { ...current.lyricOffsets, ...incoming.lyricOffsets };
     }
+    if (mode === 'merge' && Object.hasOwn(incoming, 'bilLyricBindings')) {
+      const bindings = normalizeBilLyricBindings(current.bilLyricBindings);
+      for (const [key, row] of Object.entries(normalizeBilLyricBindings(incoming.bilLyricBindings))) {
+        if (!bindings[key] || row.updatedAt >= bindings[key].updatedAt) bindings[key] = row;
+      }
+      settings.bilLyricBindings = normalizeBilLyricBindings(bindings);
+    }
     if (mode === 'overwrite' || Object.hasOwn(incoming, 'shuffle') || Object.hasOwn(incoming, 'repeat')) {
       const shuffle = incoming.shuffle ?? (mode === 'merge' && current.playMode
         ? current.playMode === 'shuffle' : settings.shuffle);
@@ -499,6 +537,7 @@
     PLAYLIST_JSON_EXT, USER_LISTS_VERSION, BACKUP_SETTINGS_ALLOWLIST,
     textField, durationSeconds, isRecord, normalizePlaylistFileItems, encodePlaylist, decodePlaylist,
     normalizeUserLists, normalizeFallbackCandidates, excludedFallbackSources,
+    normalizeBilLyricBinding, normalizeBilLyricBindings, bilLyricBindingFor,
     backupSettings, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, mergeUserLists, mergeBackupSettings
   };
 });

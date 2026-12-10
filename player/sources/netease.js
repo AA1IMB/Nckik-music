@@ -12,8 +12,9 @@ function createNeteaseSource(overrides = {}) {
   const tracks = rows => rows.map(row => trackOf(id, row));
 
   return createProvider(id, {}, {
-    async search(query, { limit } = {}) {
-      const raw = await api().searchSongs(query, limit);
+    async search(query, { limit, purpose } = {}) {
+      const client = api();
+      const raw = await (purpose === 'lyrics' ? client.searchSongs(query, limit, { withDetail: false }) : client.searchSongs(query, limit));
       return { items: tracks(raw), raw };
     },
     async getPlaylists({ recommended = false, limit } = {}) {

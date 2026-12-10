@@ -2319,7 +2319,7 @@ int main() {
       int64_t id = req.getInt("id", 0);
       std::string cmd = req.getStr("cmd");
       if (cmd == "ping") {
-        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"1.7.2\"}");
+        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"1.7.3\"}");
       } else if (cmd == "devices") {
         emitLine(engine.cmdDevices(id));
       } else if (cmd == "load") {

@@ -143,17 +143,22 @@ function curLyricOffset() {
   return Number.isFinite(v) ? clamp(Math.round(v * 10) / 10, -15, 15) : 0;
 }
 
+const canMatchLyrics = k => isLocalFile(k) || isBil(k);
+const bilBindingKey = track => isBil(track) ? favoriteId(track.path) : '';
+const bilLyricBindingOf = track => NckikCore.playlistCodec.bilLyricBindingFor(S.settings?.bilLyricBindings, bilBindingKey(track));
+const BIL_LYRIC_DISABLED_HINT = '已关闭该视频的在线歌词 · 可点下方手动匹配';
+
 function paintLyricTools() {
   const box = $('#lyrTools');
   if (!box) return;
   const has = S.lyrics.length > 0;
-  const local = isLocalFile(curTrack());
+  const canMatch = canMatchLyrics(curTrack());
   const off = curLyricOffset();
-  box.classList.toggle('show', has || local);
+  box.classList.toggle('show', has || canMatch);
   box.classList.toggle('shifted', has && Math.abs(off) >= 0.05);
-  box.classList.toggle('match-only', local && !has);
-  $('#btnLyrMatch').hidden = !local;
-  $('#btnLyrEmptyMatch').hidden = !local;
+  box.classList.toggle('match-only', canMatch && !has);
+  $('#btnLyrMatch').hidden = !canMatch;
+  $('#btnLyrEmptyMatch').hidden = !canMatch;
   const btn = $('#btnLyrReset');
   if (btn) btn.textContent = (off > 0 ? '+' : '') + off.toFixed(1) + 's';
 }
@@ -457,7 +462,9 @@ function applyTransVisibility() {
 }
 
 function lyricHint(k, ly) {
-  return ly?.note || (isNet(k) ? '该曲目暂无歌词' : '暂无歌词 · 同目录放置同名 .lrc 即可');
+  if (ly?.note) return ly.note;
+  if (isBil(k)) return bilLyricBindingOf(k)?.disabled ? BIL_LYRIC_DISABLED_HINT : '哔哩哔哩视频暂无歌词 · 可在线匹配';
+  return isNet(k) ? '该曲目暂无歌词' : '暂无歌词 · 同目录放置同名 .lrc 即可';
 }
 
 function setLyrHint(k, ly) {
@@ -490,7 +497,11 @@ function finishLyricMatch(restore = true) {
 }
 
 function paintLyricMatch(match, status) {
+  if (match.bilibili && bilLyricBindingOf(curTrack())?.disabled && !match.preview) {
+    status = '已关闭该视频的在线歌词 · ' + status;
+  }
   $('#lyrMatchStatus').textContent = status;
+  syncLyricMatchClear(match);
   $('#lyrMatchTr').hidden = !match.preview?.tr;
   $('#lyrMatchSave').disabled = !match.preview || match.pending || match.saving;
   $('#lyrMatchSearch').disabled = match.saving;
@@ -499,6 +510,14 @@ function paintLyricMatch(match, status) {
     btn.disabled = match.saving;
     btn.setAttribute('aria-pressed', String(btn.dataset.lyrKey === match.preview?.key));
   }
+}
+
+function syncLyricMatchClear(match) {
+  const clear = $('#lyrMatchClear');
+  const binding = match.bilibili ? bilLyricBindingOf(curTrack()) : null;
+  const lyrics = match.original?.lyrics || S.lyrics;
+  clear.hidden = !match.bilibili || binding?.disabled === true || (!lyrics.length && !binding?.key);
+  clear.disabled = match.saving;
 }
 
 function renderLyricCandidates(match) {
@@ -527,7 +546,8 @@ async function searchLyricMatch() {
   try {
     const original = query === match.query;
     const r = await window.api.lyricSearch({
-      title: original ? match.title : query, artist: original ? match.artist : '', duration: match.duration
+      title: original ? match.title : query, artist: original ? match.artist : '', duration: match.duration,
+      ...(match.bilibili && { source: 'bilibili', cleanQuery: query })
     });
     if (lyricMatch !== match || request !== match.request) return;
     if (!r?.ok) throw new Error(r?.error?.message || '搜索失败');
@@ -553,18 +573,22 @@ async function previewLyricMatch(item) {
     const ly = await window.api.lyricFetchCandidate({ key: item.key });
     if (lyricMatch !== match || request !== match.request) return;
     if (!ly?.ok) throw new Error(ly?.error?.message || '读取失败');
-    const lyrics = buildLyrics(ly);
+    const preview = {
+      key: item.key, text: ly.text || '', yrc: ly.yrc || '', tr: ly.tr || '',
+      title: item.title, artist: item.artist, sourceLabel: ly.source || item.sourceLabel
+    };
+    const lyrics = buildLyrics(preview);
     if (!lyrics.some(line => line.text)) throw new Error('该候选没有带时间轴的歌词');
     match.original ||= {
       lyrics: S.lyrics, source: S.lyricSrc, hint: $('#lyrEmptyHint').textContent
     };
-    match.preview = { key: item.key, text: ly.text, tr: ly.tr || '' };
+    match.preview = preview;
     S.lyrics = lyrics;
-    S.lyricSrc = (ly.source || item.sourceLabel) + ' · 预览';
+    S.lyricSrc = preview.sourceLabel + ' · 预览';
     renderLyrics();
     renderFrameOnce();
     renderFmtPopover();
-    status = '正在预览 · 保存后下次播放自动加载';
+    status = match.bilibili ? '正在预览 · 绑定后下次播放自动加载' : '正在预览 · 保存后下次播放自动加载';
   } catch (e) {
     status = e.message;
   }
@@ -573,15 +597,46 @@ async function previewLyricMatch(item) {
   paintLyricMatch(match, status);
 }
 
+function commitBilLyricBinding(track, binding, ly, message) {
+  const key = bilBindingKey(track);
+  const base = key.replace(/:\d+$/, '');
+  const bindings = { ...S.settings.bilLyricBindings, [key]: { ...binding, updatedAt: Date.now() } };
+  for (const legacy of [base, base + ':0']) {
+    if (legacy !== key) delete bindings[legacy];
+  }
+  S.settings.bilLyricBindings = NckikCore.playlistCodec.normalizeBilLyricBindings(bindings);
+  saveSettings();
+  ++lyricReadSeq;
+  clearLyricPrefetch();
+  finishLyricMatch(false);
+  showPlaybackLyrics(track, ly, loadSeq, true);
+  toast(message);
+}
+
+function clearBilLyricMatch() {
+  const track = curTrack();
+  if (!lyricMatch?.bilibili || lyricMatch.path !== track?.path || $('#lyrMatchClear').hidden) return;
+  commitBilLyricBinding(track, { disabled: true }, { note: BIL_LYRIC_DISABLED_HINT }, '已清除该视频的在线歌词');
+}
+
 async function saveLyricMatch() {
   const match = lyricMatch;
-  if (!match?.preview || match.pending || match.saving || curTrack()?.path !== match.path) return;
+  const playing = curTrack();
+  if (!match?.preview || match.pending || match.saving || playing?.path !== match.path) return;
+  const saveTr = $('#lyrMatchSaveTr').checked;
+  if (match.bilibili) {
+    const { key, title, artist, sourceLabel, text, yrc, tr } = match.preview;
+    commitBilLyricBinding(playing, { key, title, artist, sourceLabel, saveTr },
+      { text, yrc, tr: saveTr ? tr : '', source: sourceLabel + ' · 已绑定' },
+      saveTr && tr ? '已绑定歌词和译文' : '已绑定歌词');
+    return;
+  }
   match.saving = true;
   paintLyricMatch(match, '正在保存歌词…');
   const { text, tr } = match.preview;
   let r;
   try {
-    r = await window.api.lyricSaveSidecar({ audioPath: match.path, text, tr, saveTr: $('#lyrMatchSaveTr').checked });
+    r = await window.api.lyricSaveSidecar({ audioPath: match.path, text, tr, saveTr });
     if (!r?.ok) throw new Error(r?.error?.message || '无法保存歌词');
   } catch (e) {
     if (lyricMatch === match) {
@@ -618,21 +673,27 @@ function placeLyricMatch(pop) {
 
 function openLyricMatch(anchor) {
   const track = curTrack();
-  if (!isLocalFile(track)) return;
+  if (!canMatchLyrics(track)) return;
   const pop = $('#popLyrMatch');
   pop._place = placeLyricMatch;
   openPop(pop, anchor);
   if (!pop.classList.contains('show')) return;
-  const title = String(track.title || '').trim();
-  const artist = String(track.artist || '').trim().replace(/^未知艺人$/, '');
-  const query = [title, artist].filter(Boolean).join(' ');
+  const bilibili = isBil(track);
+  const rawTitle = String(track.title || '').trim();
+  const rawArtist = String(track.artist || '').trim().replace(/^未知艺人$/, '');
+  const parsed = bilibili ? NckikCore.lyrics.cleanBilibiliLyricQuery(rawTitle, rawArtist) : null;
+  const title = parsed?.title || rawTitle;
+  const artist = parsed ? parsed.artist : rawArtist;
+  const query = parsed ? parsed.query || rawTitle : [title, artist].filter(Boolean).join(' ');
   lyricMatch = {
-    path: track.path, title, artist, query, duration: Number(track.duration) || pbDuration(),
+    path: track.path, title, artist, query, bilibili, duration: Number(track.duration) || pbDuration(),
     request: 0, items: [], pending: false, saving: false, original: null, preview: null
   };
   const input = $('#lyrMatchQuery');
   input.value = query;
-  $('#lyrMatchSaveTr').checked = true;
+  $('#lyrMatchTrLabel').textContent = bilibili ? '显示译文' : '同时保存译文 .zh.lrc';
+  $('#lyrMatchSave').textContent = bilibili ? '绑定歌词' : '保存为 .lrc';
+  $('#lyrMatchSaveTr').checked = !bilibili || bilLyricBindingOf(track)?.saveTr !== false;
   void searchLyricMatch();
   input.focus({ preventScroll: true });
 }
@@ -647,6 +708,7 @@ function bindLyricMatch() {
     if (key) void previewLyricMatch(lyricMatch?.items.find(item => item.key === key));
   };
   $('#lyrMatchCancel').onclick = () => finishLyricMatch();
+  $('#lyrMatchClear').onclick = clearBilLyricMatch;
   $('#lyrMatchSave').onclick = () => { void saveLyricMatch(); };
 }
 
@@ -654,12 +716,14 @@ function showPlaybackLyrics(track, ly, seq, atPosition, lyrics = buildLyrics(ly)
   const source = ly?.source || '';
   if (lyricMatch?.path === track.path && lyricMatch.preview) {
     lyricMatch.original = { lyrics, source, hint: lyricHint(track, ly) };
+    syncLyricMatchClear(lyricMatch);
     return;
   }
   S.lyrics = lyrics;
   S.lyricSrc = source;
   setLyrHint(track, ly);
   renderLyrics();
+  if (lyricMatch?.path === track.path) syncLyricMatchClear(lyricMatch);
   if (atPosition) renderFrameOnce();
   else {
     window.P2?.syncDlyr();

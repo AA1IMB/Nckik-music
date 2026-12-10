@@ -10,6 +10,127 @@
 
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
+  const htmlEntities = { quot: '"', amp: '&', lt: '<', gt: '>', apos: "'", nbsp: '\u00a0' };
+
+  function decodeHtmlEntities(input) {
+    return String(input ?? '').replace(/&(#(?:\d+|x[\da-f]+)|quot|amp|lt|gt|apos|nbsp);/gi, (entity, name) => {
+      if (name[0] !== '#') return htmlEntities[name.toLowerCase()];
+      const hex = name[1].toLowerCase() === 'x';
+      const code = parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : entity;
+    });
+  }
+
+  const normalizedTitle = value => decodeHtmlEntities(value).normalize('NFKC');
+  const lyricIdentity = value => normalizedTitle(value).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+  const coverVersion = /翻唱|\bcover\b/i;
+  const instrumentalVersion = /伴奏|纯音乐|\b(?:instrumental|bgm)\b/i;
+  const cantoneseVersion = /粤语/;
+  const remixVersion = /混音|\b(?:dj|remix)\b/i;
+  const versionSuffix = /\s*(?:[-–—:]\s*)?(?:翻唱|伴奏|纯音乐|粤语|混音|\b(?:cover|instrumental|bgm|dj(?:\s+remix)?|remix)\b)(?:版)?$/i;
+  const videoLabels = /【[^】]*】|\[[^\]]*\]|\([^)]*\)/g;
+  const videoNoise = /official\s*(?:music\s*)?video|music\s*video|\b(?:mv|pv|4k|2160p|1080p|60fps|hi[\s-]*res|flac)\b|无损音质|无损|高清|修复版?|歌词版|纯享版|完整版|动态歌词|中日双语|中文字幕|双语字幕|中字|官方|原版|神级现场|现场版|翻唱|\bcover\b/gi;
+  const liveSuffix = /(?:现场(?:实录)?|\blive(?:\s+version)?)$/i;
+  const trimVideoText = value => value.replace(/\s+/g, ' ').replace(/^[\s|｜:：·—–-]+|[\s|｜:：·—–-]+$/g, '');
+  const stripVideoNoise = value => trimVideoText(value.replace(videoLabels, ' ').replace(videoNoise, ' '));
+  const quoteNoise = /演唱会|音乐节|音乐会|歌友会|歌会|巡演|电视剧|电影|动画|舞台剧|合集|歌单|\b(?:concert|tour)\b/i;
+  const titleSeparator = /\s+[-–—]\s+|\s*[|｜]\s*/;
+
+  function cleanBilibiliLyricQuery(rawTitle, rawArtist = '') {
+    const original = normalizedTitle(rawTitle).trim();
+    const liveOrMv = /\b(?:mv|pv|live|tour|concert)\b|official\s*(?:music\s*)?video|music\s*video|现场|演唱|歌会/i.test(original);
+    const upHint = normalizedTitle(rawArtist).trim().replace(/^未知艺人$/, '');
+    const quoted = [...original.matchAll(/《([^》]+)》|「([^」]+)」|『([^』]+)』/g)].find(match => {
+      const name = (match[1] || match[2] || match[3]).trim();
+      const letters = lyricIdentity(name);
+      const after = original.slice(match.index + match[0].length);
+      return letters && name.length <= 60 && !quoteNoise.test(name)
+        && !/^\s*(?:演唱会|音乐节|音乐会|巡演|电视剧|电影|动画|主题曲|插曲|片[头尾]曲)/.test(after);
+    });
+    let title = '', artist = '';
+    if (quoted) {
+      title = trimVideoText(quoted[1] || quoted[2] || quoted[3]);
+      const after = original.slice(quoted.index + quoted[0].length).match(/^\s*[-–—]\s*(.+)/);
+      const before = original.slice(0, quoted.index).split(titleSeparator).at(-1);
+      const names = after ? after[1].split(/\s+[-–—]\s*|\s*[-–—]\s*['‘’“”「『"]|\s*[|｜]\s*/)[0] : before;
+      const name = stripVideoNoise(names).split(/(?:大声听|正在听|来听|一起听|聆听|演唱[:：]?)/).at(-1).trim();
+      if (name.length <= 45 && !quoteNoise.test(name) && /^[\p{L}\p{M}\p{N} .·/&,、’'-]+$/u.test(name)) artist = name;
+    } else {
+      const wrapped = /^(?:【([^】]+)】|\[([^\]]+)\]|\(([^)]+)\))$/.exec(original);
+      const cleaned = stripVideoNoise(original) || (wrapped ? stripVideoNoise(wrapped[1] || wrapped[2] || wrapped[3]) : '');
+      const parts = cleaned.split(/\s+[-–—]\s+/);
+      if (parts.length > 1) [artist, title] = parts.map(trimVideoText);
+      else {
+        title = cleaned.split(/\s*[|｜]\s*/)[0];
+        const japanese = /^([A-Z\d][A-Z\d ]{1,29})\s+(.+)$/.exec(title);
+        if (japanese && /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(japanese[2])) [, artist, title] = japanese;
+      }
+    }
+    if (title && !quoted) title = trimVideoText(title.replace(versionSuffix, '').trimEnd().replace(liveSuffix, '')) || title;
+    if (!lyricIdentity(title)) title = '';
+    return {
+      query: title ? [title, artist].filter(Boolean).join(' ') : '', title, artist, upHint, liveOrMv,
+      wantCover: coverVersion.test(original), wantInstrumental: instrumentalVersion.test(original),
+      wantCantonese: cantoneseVersion.test(original), wantRemix: remixVersion.test(original)
+    };
+  }
+
+  function scoreBilibiliLyricCandidate(candidate, parsed, durationSec) {
+    const parsedTitle = normalizedTitle(parsed.title);
+    const title = lyricIdentity(parsedTitle);
+    const main = lyricIdentity(parsedTitle.replace(videoLabels, ''));
+    const rawTitle = normalizedTitle(candidate.title);
+    const candidateTitle = lyricIdentity(rawTitle);
+    const candidateMain = rawTitle.replace(videoLabels, '').trim();
+    const mainTitle = lyricIdentity(candidateMain);
+    const titleWithoutVersion = lyricIdentity(candidateMain.replace(versionSuffix, ''));
+    const artistNames = value => normalizedTitle(value).split(/[/、,&;]+/).map(lyricIdentity)
+      .filter(name => name && name !== '未知艺人' && name !== 'unknown');
+    const names = artistNames(candidate.artist);
+    const requestedArtists = artistNames(parsed.artist);
+    const artistInTitle = names.find(name => name.length >= 2 && title.includes(name));
+    const strongArtist = !!artistInTitle || names.some(name => requestedArtists.includes(name));
+    const upHint = lyricIdentity(parsed.upHint);
+    const upMatch = names.some(name => name.length >= 2 && upHint.includes(name));
+    const artistMatched = strongArtist || upMatch;
+    const artistConflict = requestedArtists.length > 0 && names.length > 0 && !strongArtist;
+    const titles = new Set([title, main]);
+    if (artistInTitle && main.startsWith(artistInTitle)) titles.add(main.slice(artistInTitle.length));
+    if (artistInTitle && main.endsWith(artistInTitle)) titles.add(main.slice(0, -artistInTitle.length));
+    titles.delete('');
+    const titleMatched = [candidateTitle, mainTitle, titleWithoutVersion].some(name => titles.has(name));
+    const diff = durationSec > 0 && candidate.duration > 0 ? Math.abs(candidate.duration - durationSec) : null;
+
+    // 标记属于歌名本身时，仍按同名曲目处理。
+    const version = candidateTitle === title ? '' : rawTitle;
+    const wrongVersion = [
+      [coverVersion, parsed.wantCover], [instrumentalVersion, parsed.wantInstrumental],
+      [cantoneseVersion, parsed.wantCantonese], [remixVersion, parsed.wantRemix]
+    ].some(([pattern, wanted]) => wanted ? !pattern.test(rawTitle) : pattern.test(version))
+      || /原唱|铃声|吉他弹唱|改编/.test(version);
+
+    let score = titleMatched ? (candidateTitle === title ? 60 : 56) : 0;
+    score += strongArtist ? 30 : upMatch ? 12 : 0;
+    if (artistConflict) score -= 35;
+    if (wrongVersion) score -= 60;
+    const maxDiff = parsed.liveOrMv ? 50 : 25;
+    if (diff !== null) {
+      if (diff <= 5) score += 24 - diff;
+      else if (diff <= 15) score += 16 - (diff - 5) / 2;
+      else if (diff <= maxDiff) score -= diff / 5;
+      else score -= diff > (parsed.liveOrMv ? 65 : 25) ? 65 : 25;
+    }
+    // 无法确认艺人时，只在录音室版本的歌名与时长都吻合时自动匹配。
+    const verified = strongArtist ? diff === null || diff <= maxDiff
+      : !parsed.liveOrMv && title.length >= 2 && diff !== null && diff <= 15;
+    const confident = titleMatched && !wrongVersion && !artistConflict && verified;
+    return { score, confident, titleMatched, artistMatched, diff };
+  }
+
+  function isBilibiliDurationAutoEligible(durationSec) {
+    return !(durationSec > 0 && (durationSec < 45 || durationSec > 900));
+  }
+
   /* 增强型 LRC 的行内逐字标签：<mm:ss.xx>字。QQ / 酷狗 与部分本地 LRC 会带。
    * 返回 [{ t, text }]；没有标签返回 null，交给「按字摊开」的兜底。 */
   function parseWordTags(raw) {
@@ -377,6 +498,7 @@
   }
 
   return {
+    decodeHtmlEntities, cleanBilibiliLyricQuery, scoreBilibiliLyricCandidate, isBilibiliDurationAutoEligible,
     parseLRC, parseYRC, buildLyrics, mergeTranslation, findActiveLyricIndex,
     findActiveLyricChar, computeLineProgress, findLyricGap, computeGapProgress, upstreamLyricLrc, yrcToLrc
   };

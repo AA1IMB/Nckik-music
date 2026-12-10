@@ -37,6 +37,7 @@ function createQqSource(overrides = {}) {
   };
   const tracks = rows => rows.map(row => trackOf(id, row));
   const playlistsOf = rows => rows.map(row => playlistOf(id, row));
+  let lyricSearchCooldown = null;
 
   async function getMetadata(songId, { albumMid, needCover = true } = {}) {
     const extra = credential()?.extra || {};
@@ -46,10 +47,20 @@ function createQqSource(overrides = {}) {
   }
 
   return createProvider(id, { recommendations: true }, {
-    canSearch: () => !!credential(),
-    async search(query, { page = 1 } = {}) {
-      const raw = await library.qqSearch(requireCredential(), query, page, deps);
-      return { items: tracks(raw), raw };
+    canSearch: opts => opts?.purpose === 'lyrics' || !!credential(),
+    async search(query, { page = 1, purpose } = {}) {
+      const lyrics = purpose === 'lyrics';
+      if (lyrics && lyricSearchCooldown && deps.now() < lyricSearchCooldown.until) throw lyricSearchCooldown.error;
+      const cred = lyrics ? credential() || null : requireCredential();
+      try {
+        const raw = await library.qqSearch(cred, query, page, deps);
+        return { items: tracks(raw), raw };
+      } catch (error) {
+        if (lyrics && (String(error?.code) === '2001' || /2001/.test(error?.message || String(error)))) {
+          lyricSearchCooldown = { until: deps.now() + 90_000, error };
+        }
+        throw error;
+      }
     },
     async getPlaylists() {
       const raw = await library.qqPlaylists(libraryCredential(), deps);

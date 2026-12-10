@@ -48,7 +48,14 @@ function applyImportedBackup(result) {
   clearTimeout(saveTimer);
   saveTimer = null;
   const old = S.settings;
+  const track = curTrack();
+  const previousBilBinding = bilLyricBindingOf(track);
   S.settings = { ...old, ...result.settings, playlist: old.playlist };
+  clearLyricPrefetch();
+  if (isBil(track) && (old.bilAutoLyric !== S.settings.bilAutoLyric
+      || JSON.stringify(previousBilBinding) !== JSON.stringify(bilLyricBindingOf(track)))) {
+    void readPlaybackLyrics(track, loadSeq, true).catch(() => {});
+  }
   if (result.mode === 'overwrite' || (themeFont.filePath && !themeFont.face)) resetThemeFont();
   if ((old.playPos?.at || 0) > (S.settings.playPos?.at || 0)) S.settings.playPos = old.playPos;
   S.settings.playMode = migratePlayMode(S.settings);
@@ -354,6 +361,7 @@ function cacheBind() {
         const r = await window.api.cachePick();
         if (r && r.canceled) return;
         if (!r || !r.ok) { toast((r && r.error && r.error.message) || '更改缓存位置失败'); return; }
+        clearLyricPrefetch();
         cacheRender(r);
         toast(r.pendingRestart ? '缓存位置已更改，重启后网络缓存完全生效' : '缓存位置已更新', 3200);
       } catch (e) {
@@ -379,7 +387,7 @@ function cacheBind() {
       try {
         const r = await window.api.cacheClear();
         thumbUrl.clear();
-        lyricPrefetch.clear();
+        clearLyricPrefetch();
         detailPrefetch.clear();
         if (r && r.ok) {
           cacheRender(r);
@@ -403,6 +411,7 @@ function cacheBind() {
       try {
         const r = await window.api.cacheReset();
         if (r && r.ok) {
+          clearLyricPrefetch();
           cacheRender(r);
           toast(r.pendingRestart ? '已恢复默认缓存位置，重启后完全生效' : '已恢复默认缓存位置', 3000);
         }

@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),
   trackDetail: (p) => ipcRenderer.invoke('track:detail', p),
   upCheck: (key) => ipcRenderer.invoke('up:check', key),
-  trackLyric: (p) => ipcRenderer.invoke('track:lyric', p),
+  trackLyric: (p, meta) => ipcRenderer.invoke('track:lyric', p, meta),
   lyricSearch: (arg) => ipcRenderer.invoke('lyric:search', arg),
   lyricFetchCandidate: (arg) => ipcRenderer.invoke('lyric:fetchCandidate', arg),
   lyricSaveSidecar: (arg) => ipcRenderer.invoke('lyric:saveSidecar', arg),

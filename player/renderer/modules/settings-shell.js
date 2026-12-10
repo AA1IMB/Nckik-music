@@ -253,6 +253,7 @@ const FALLBACK_SETTINGS = {
   theme: 'auto', volume: 0.78, sinkId: '', muted: false,
   lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true, quality: 'exhigh',
   lyricTrans: true, autoCheckUpdate: true, playlist: [], playMode: 'seq', playPos: null,
+  bilAutoLyric: true, bilLyricBindings: {},
   usbExclusive: false, exclusiveDeviceId: '', gapless: false,
   replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true, watchDirs: [], autoSyncDirs: true, autoSourceFallback: false
 };
@@ -1427,6 +1428,13 @@ function bind() {
     $('#swTr').classList.toggle('on', S.settings.lyricTrans);
     applyTransVisibility(); saveSettings();
   };
+  $('#swBilLyric').onclick = () => {
+    S.settings.bilAutoLyric = S.settings.bilAutoLyric === false;
+    syncBilLyricToggle();
+    saveSettings();
+    const track = curTrack();
+    if (isBil(track) && !bilLyricBindingOf(track)) void readPlaybackLyrics(track, loadSeq, true).catch(() => {});
+  };
   const swAutoUpd = $('#swAutoUpd');
   if (swAutoUpd) {
     swAutoUpd.onclick = () => {
@@ -1655,9 +1663,17 @@ function syncAutoFallbackToggle() {
   sw.setAttribute('aria-checked', String(enabled));
 }
 
+function syncBilLyricToggle() {
+  const sw = $('#swBilLyric');
+  const enabled = S.settings.bilAutoLyric !== false;
+  sw.classList.toggle('on', enabled);
+  sw.setAttribute('aria-checked', String(enabled));
+}
+
 function syncToggles() {
   syncModeBtn();
   syncAutoFallbackToggle();
+  syncBilLyricToggle();
   $('#swTr').classList.toggle('on', S.settings.lyricTrans !== false);
   const swAutoUpd = $('#swAutoUpd');
   if (swAutoUpd) swAutoUpd.classList.toggle('on', S.settings.autoCheckUpdate !== false);
