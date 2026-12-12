@@ -266,6 +266,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+
       - name: 下载 Windows 产物
         if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v4
@@ -280,16 +285,31 @@ jobs:
           name: release-android
           path: release-assets
 
-      - name: 生成 SHA256SUMS.txt 并发布 Release
+      - name: 生成更新说明与 SHA256SUMS.txt 并发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
           TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
           TITLE: ${{ needs.plan.outputs.title }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          BUILD_WIN: ${{ needs.plan.outputs.build_windows }}
+          BUILD_ANDROID: ${{ needs.plan.outputs.build_android }}
         run: |
           set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/RELEASE_NOTES.md"
+          rm -f "$NOTES_FILE"
+          if [ -f CHANGELOG.md ] && [ -f player/tools/extract-release-notes.mjs ]; then
+            node player/tools/extract-release-notes.mjs \
+              --changelog CHANGELOG.md \
+              --tag "$TAG" \
+              --version "$VERSION" \
+              --windows "$BUILD_WIN" \
+              --android "$BUILD_ANDROID" \
+              --out "$NOTES_FILE"
+          fi
+
           cd release-assets
           shopt -s nullglob
           FILES=( *.exe *.apk )
@@ -302,8 +322,16 @@ jobs:
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${FILES[@]}" SHA256SUMS.txt --repo "$REPO" --clobber
+            if [ -s "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --repo "$REPO" --notes-file "$NOTES_FILE"
+            fi
           else
-            ARGS=(release create "$TAG" "${FILES[@]}" SHA256SUMS.txt --repo "$REPO" --target "$TARGET_SHA" --title "$TITLE" --generate-notes)
+            ARGS=(release create "$TAG" "${FILES[@]}" SHA256SUMS.txt --repo "$REPO" --target "$TARGET_SHA" --title "$TITLE")
+            if [ -s "$NOTES_FILE" ]; then
+              ARGS+=(--notes-file "$NOTES_FILE")
+            else
+              ARGS+=(--generate-notes)
+            fi
             if [ "$PRERELEASE" = "true" ]; then
               ARGS+=(--prerelease)
             fi
