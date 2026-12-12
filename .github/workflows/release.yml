@@ -1,0 +1,308 @@
+name: 自动构建与发布 Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'android-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '目标 Git Tag（例如 v1.7.4、android-v1.9.0-beta.1 或 v2.0.0）'
+        required: true
+        type: string
+      build_windows:
+        description: '构建 Windows 安装包（Setup + Portable）'
+        required: false
+        default: true
+        type: boolean
+      build_android:
+        description: '构建 Android 正式签名 APK（arm64-v8a）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: 解析发布计划
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      ref: ${{ steps.resolve.outputs.ref }}
+      build_windows: ${{ steps.resolve.outputs.build_windows }}
+      build_android: ${{ steps.resolve.outputs.build_android }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+      title: ${{ steps.resolve.outputs.title }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 校验版本号并确定构建平台
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_WIN: ${{ inputs.build_windows }}
+          INPUT_ANDROID: ${{ inputs.build_android }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            REF="$GITHUB_REF"
+          else
+            TAG="$GITHUB_REF_NAME"
+            REF="$GITHUB_REF"
+          fi
+
+          WIN_VER=$(node -p "require('./player/package.json').version")
+          ANDROID_VER=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)
+
+          if [[ "$TAG" == android-v* ]]; then
+            VER="${TAG#android-v}"
+            BUILD_WIN="false"
+            BUILD_ANDROID="true"
+            TITLE="Nckik's music Android v${VER}"
+          elif [[ "$TAG" == v* ]]; then
+            VER="${TAG#v}"
+            BUILD_WIN="true"
+            if [ "$ANDROID_VER" = "$VER" ]; then
+              BUILD_ANDROID="true"
+            else
+              BUILD_ANDROID="false"
+            fi
+            TITLE="Nckik's music v${VER}"
+          else
+            echo "::error::不支持的 Tag 格式：$TAG（仅支持 v* 或 android-v*）"
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            BUILD_WIN="$INPUT_WIN"
+            BUILD_ANDROID="$INPUT_ANDROID"
+          fi
+
+          if [ "$BUILD_WIN" != "true" ] && [ "$BUILD_ANDROID" != "true" ]; then
+            echo "::error::至少需要选择一个构建平台（Windows 或 Android）"
+            exit 1
+          fi
+
+          if [ "$BUILD_WIN" = "true" ] && [ "$WIN_VER" != "$VER" ]; then
+            echo "::error::Tag 版本 ($VER) 与 player/package.json ($WIN_VER) 不一致，请先同步版本号"
+            exit 1
+          fi
+          if [ "$BUILD_ANDROID" = "true" ] && [ "$ANDROID_VER" != "$VER" ]; then
+            echo "::error::Tag 版本 ($VER) 与 android/app/build.gradle.kts ($ANDROID_VER) 不一致，请先同步 versionName"
+            exit 1
+          fi
+
+          if [[ "$VER" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "build_windows=$BUILD_WIN" >> "$GITHUB_OUTPUT"
+          echo "build_android=$BUILD_ANDROID" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+
+          echo "发布计划：tag=$TAG version=$VER win=$BUILD_WIN android=$BUILD_ANDROID prerelease=$PRERELEASE"
+
+  build-windows:
+    name: 构建 Windows 安装包
+    needs: plan
+    if: needs.plan.outputs.build_windows == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: player
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: player/package-lock.json
+
+      - name: 安装依赖并运行桌面端测试
+        run: |
+          npm ci
+          npx tsc -p tsconfig.accounts.json
+          node tools/test-core.mjs
+          node tools/test-accounts.mjs
+          node tools/test-sources.mjs
+          node tools/test-lan-transfer.mjs
+          node tools/test-cue.mjs
+          node tools/test-updater.mjs
+
+      - name: 打包 Windows Setup 与 Portable
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          if (!(Test-Path build/icon.ico) -or !(Test-Path build/icon.png)) {
+            throw "缺少 player/build/icon.ico 或 icon.png"
+          }
+          npx electron-builder --win --x64
+          $setup = "dist/NckiksMusic-Setup-$env:VERSION.exe"
+          $portable = "dist/NckiksMusic-Portable-$env:VERSION.exe"
+          if (!(Test-Path $setup) -or !(Test-Path $portable)) {
+            throw "未找到预期安装包：$setup / $portable"
+          }
+          New-Item -ItemType Directory -Force -Path dist/release-out | Out-Null
+          Copy-Item $setup, $portable dist/release-out/
+
+      - name: 上传 Windows 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: player/dist/release-out/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  build-android:
+    name: 构建 Android 正式签名 APK
+    needs: plan
+    if: needs.plan.outputs.build_android == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: 校验 Android 正式签名 Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::缺少 Android 签名 Secrets，请在仓库 Settings -> Secrets and variables -> Actions 配置：ANDROID_KEYSTORE_BASE64、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/nckik-release.jks"
+          chmod 600 "$RUNNER_TEMP/nckik-release.jks"
+
+      - name: 运行单元测试并构建正式签名 arm64-v8a APK
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          NCKIK_KEYSTORE_PATH: ${{ runner.temp }}/nckik-release.jks
+          NCKIK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NCKIK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NCKIK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :core-algo:test :app:testDebugUnitTest :app:assembleRelease --no-daemon
+          APK="app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::未生成已签名 Release APK：$APK"
+            exit 1
+          fi
+          SIZE=$(stat -c%s "$APK")
+          MAX_BYTES=$((10 * 1024 * 1024))
+          echo "Signed APK: $APK (${SIZE} bytes)"
+          test "$SIZE" -le "$MAX_BYTES"
+          mkdir -p release-out
+          cp "$APK" "release-out/NckiksMusic-Android-${VERSION}-arm64-v8a.apk"
+
+      - name: 清理临时签名密钥
+        if: always()
+        run: rm -f "$RUNNER_TEMP/nckik-release.jks"
+
+      - name: 上传 Android 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: android/release-out/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-release:
+    name: 发布 GitHub Release
+    needs: [plan, build-windows, build-android]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+      (needs.build-windows.result == 'success' || needs.build-android.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载 Windows 产物
+        if: needs.build-windows.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets
+
+      - name: 下载 Android 产物
+        if: needs.build-android.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: release-assets
+
+      - name: 生成 SHA256SUMS.txt 并发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          TITLE: ${{ needs.plan.outputs.title }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shopt -s nullglob
+          FILES=( *.exe *.apk )
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::没有可发布的资产文件"
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" SHA256SUMS.txt --repo "$REPO" --clobber
+          else
+            ARGS=(release create "$TAG" "${FILES[@]}" SHA256SUMS.txt --repo "$REPO" --target "$TARGET_SHA" --title "$TITLE" --generate-notes)
+            if [ "$PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh "${ARGS[@]}"
+          fi
