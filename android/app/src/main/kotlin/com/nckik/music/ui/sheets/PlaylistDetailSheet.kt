@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -37,6 +36,7 @@ import com.nckik.music.ui.components.GlassDropdownMenu
 import com.nckik.music.ui.components.GlassDropdownMenuItem
 import com.nckik.music.ui.components.GlassModalSheet
 import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.components.SheetLazyColumn
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
 import kotlinx.coroutines.launch
@@ -69,6 +69,7 @@ internal fun PlaylistDetailSheet(
         }
     }
     GlassModalSheet(
+        handleDragOnly = true,
         onDismissRequest = viewModel::dismissPlaylistDetail,
         sheetState = sheet,
     ) {
@@ -105,7 +106,7 @@ internal fun PlaylistDetailSheet(
                 detail.tracks.isEmpty() -> Text("暂无曲目", color = tokens.ctl)
                 else -> {
                     val indices = remember(playable) { playable.mapIndexed { index, track -> track.id to index }.toMap() }
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                         items(detail.tracks) { track ->
                             val index = indices[track.id]
                             LibraryTrackRow(track, enabled = index != null && !closing, showCover = true,

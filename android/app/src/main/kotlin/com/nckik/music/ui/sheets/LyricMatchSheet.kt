@@ -115,6 +115,15 @@ private fun LyricSearchControls(state: LyricMatchSheetState, viewModel: MainView
         viewModel.searchLyricMatch()
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        state.memoryLabel?.let { label ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = LocalNckikTheme.current.ctl, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                GlassTextButton(onClick = viewModel::restoreDefaultLyrics, enabled = !state.applying) {
+                    Text("恢复默认")
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassTextField(

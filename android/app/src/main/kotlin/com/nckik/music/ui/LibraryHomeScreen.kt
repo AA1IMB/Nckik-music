@@ -1,6 +1,5 @@
 package com.nckik.music.ui
 
-import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -78,7 +77,6 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -104,6 +102,7 @@ import com.nckik.music.sources.localRecommendationCards
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.RemoteCoverThumbnail
+import com.nckik.music.ui.components.ScrollEdgeBlur
 import com.nckik.music.ui.components.glassOption
 import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.sheets.AddToPlaylistDialog
@@ -173,7 +172,8 @@ internal fun LibraryHomeScreen(
             delay(30_000)
         }
     }
-    val blurLayer = if (Build.VERSION.SDK_INT >= 31 && !tokens.lowMotion) rememberGraphicsLayer() else null
+    val searchStates = key(draft.trim(), searchRevision) { librarySources.map { rememberLazyListState() } }
+    val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else searchStates[pager.currentPage]
     val navigationBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val bottomPadding = navigationBottom + miniPlayerHeight + miniPlayerBottom + 32.dp
 
@@ -186,12 +186,8 @@ internal fun LibraryHomeScreen(
         )
         onDrawBehind { drawRect(glow) }
     }) {
-        val capture = if (blurLayer == null) Modifier else Modifier.drawWithContent {
-            blurLayer.record { this@drawWithContent.drawContent() }
-            drawLayer(blurLayer)
-        }
         // 底部留给浮动栏，列表内容可以从栏下方滚过。
-        Column(Modifier.fillMaxSize().then(capture)
+        Column(Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
@@ -236,49 +232,53 @@ internal fun LibraryHomeScreen(
                     }
                 }
             }
-            HorizontalPager(state = pager, modifier = Modifier.weight(1f), key = { librarySources[it].id }) { page ->
-                val source = librarySources[page]
-                val profile = state.accounts.profiles[source.id]?.takeIf { it.loggedIn }
-                val refresh = refreshes[source] ?: 0
-                val pageKey = LibraryPageKey(source, profile?.updatedAtMs, refresh)
-                val playlistResult = playlists[source]?.takeIf { it.first == pageKey }?.second
-                val recommendationResult = recommendations[source]?.takeIf { it.first == pageKey }?.second
-                val query = draft.trim()
-                if (query.isNotEmpty()) {
-                    val requested = submitted.takeIf { searchedSource == source && it == query }.orEmpty()
-                    LibrarySearchResults(source, query, requested, searchRevision, state.tracks,
-                        bottomPadding, viewModel, onLogin)
-                } else {
-                    LaunchedEffect(pageKey, state.loading) {
-                        if (!state.loading && source != MusicSourceId.LOCAL) {
-                            if (profile != null && playlistResult == null) launch {
-                                playlists[source] = pageKey to libraryRequest { viewModel.sourceRegistry.userPlaylists(source) }
-                            }
-                            if (recommendationResult == null) launch {
-                                recommendations[source] = pageKey to libraryRequest {
-                                    viewModel.sourceRegistry.fetchRecommendations(source)
+            ScrollEdgeBlur(
+                activeList, Modifier.weight(1f).fillMaxWidth(), veil = tokens.base,
+                bottom = { MiniPlayerFrost(it, navigationBottom, Modifier.align(Alignment.BottomCenter)) },
+            ) {
+                HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { librarySources[it].id }) { page ->
+                    val source = librarySources[page]
+                    val profile = state.accounts.profiles[source.id]?.takeIf { it.loggedIn }
+                    val refresh = refreshes[source] ?: 0
+                    val pageKey = LibraryPageKey(source, profile?.updatedAtMs, refresh)
+                    val playlistResult = playlists[source]?.takeIf { it.first == pageKey }?.second
+                    val recommendationResult = recommendations[source]?.takeIf { it.first == pageKey }?.second
+                    val query = draft.trim()
+                    if (query.isNotEmpty()) {
+                        val requested = submitted.takeIf { searchedSource == source && it == query }.orEmpty()
+                        LibrarySearchResults(source, query, requested, searchRevision, state.tracks,
+                            bottomPadding, searchStates[page], viewModel, onLogin)
+                    } else {
+                        LaunchedEffect(pageKey, state.loading) {
+                            if (!state.loading && source != MusicSourceId.LOCAL) {
+                                if (profile != null && playlistResult == null) launch {
+                                    playlists[source] = pageKey to libraryRequest { viewModel.sourceRegistry.userPlaylists(source) }
+                                }
+                                if (recommendationResult == null) launch {
+                                    recommendations[source] = pageKey to libraryRequest {
+                                        viewModel.sourceRegistry.fetchRecommendations(source)
+                                    }
                                 }
                             }
                         }
+                        LibrarySourcePage(
+                            source, profile?.updatedAtMs, state, playlistResult, recommendationResult, viewModel,
+                            bottomPadding, scrollStates[page], onLogin,
+                            onRefresh = { refreshes[source] = refresh + 1 },
+                            onManageLocal = onManageLocal,
+                            onOpen = { card ->
+                                when {
+                                    card.kind == RecommendationKind.Scan -> if (!state.scanning) onScan()
+                                    profile == null && card.kind in setOf(RecommendationKind.Daily, RecommendationKind.PrivateFm) ->
+                                        onLogin(source)
+                                    else -> viewModel.openRecommendation(card)
+                                }
+                            },
+                        )
                     }
-                    LibrarySourcePage(
-                        source, profile?.updatedAtMs, state, playlistResult, recommendationResult, viewModel,
-                        bottomPadding, scrollStates[page], onLogin,
-                        onRefresh = { refreshes[source] = refresh + 1 },
-                        onManageLocal = onManageLocal,
-                        onOpen = { card ->
-                            when {
-                                card.kind == RecommendationKind.Scan -> if (!state.scanning) onScan()
-                                profile == null && card.kind in setOf(RecommendationKind.Daily, RecommendationKind.PrivateFm) ->
-                                    onLogin(source)
-                                else -> viewModel.openRecommendation(card)
-                            }
-                        },
-                    )
                 }
             }
         }
-        MiniPlayerFrost(blurLayer, navigationBottom, Modifier.align(Alignment.BottomCenter))
         FloatingMiniPlayer(
             playback = state.playback,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -345,6 +345,7 @@ private fun LibrarySearchResults(
     searchRevision: Int,
     localTracks: List<LocalTrack>,
     bottom: Dp,
+    scrollState: LazyListState,
     viewModel: MainViewModel,
     onLogin: (MusicSourceId) -> Unit,
 ) {
@@ -374,7 +375,7 @@ private fun LibrarySearchResults(
         else -> null
     }
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize(), state = scrollState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottom),
     ) {
         item {

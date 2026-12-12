@@ -29,6 +29,7 @@ import com.nckik.music.data.LanTransferException
 import com.nckik.music.data.LocalLibraryScanner
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.data.LyricLine
+import com.nckik.music.data.LyricMatchStore
 import com.nckik.music.data.UserLists
 import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.toOnlinePlayableTrack
@@ -106,6 +107,7 @@ internal data class LyricMatchSheetState(
     val previewLines: List<LyricLine> = emptyList(),
     val applying: Boolean = false,
     val hasCurrentLyrics: Boolean = false,
+    val memoryLabel: String? = null,
 )
 
 internal data class PlaylistDetailState(
@@ -186,7 +188,8 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     private val credentialStore = SecureCredentialStore(application)
     val sourceRegistry = SourceRegistry(credentialStore, store)
     private val scanner = LocalLibraryScanner
-    private val playback = PlaybackController(application, sourceRegistry = sourceRegistry)
+    private val lyricMatches = LyricMatchStore(application.filesDir)
+    private val playback = PlaybackController(application, sourceRegistry = sourceRegistry, lyricMatches = lyricMatches)
     private val writes = Mutex()
     private val scans = Channel<Boolean>(Channel.CONFLATED)
     private val mutableState = MutableStateFlow(MainUiState())
@@ -445,6 +448,16 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
         val query = defaultLyricMatchQuery(track.title, track.artist, track.toOnlineTrack().sourceId == "bilibili")
         mutableLyricMatch.value = LyricMatchSheetState(track, query, hasCurrentLyrics = current.lyrics.isNotEmpty())
         searchLyricMatch()
+        viewModelScope.launch {
+            val memory = lyricWrites.withLock { io { lyricMatches.load(track.id) } } ?: return@launch
+            val label = if (memory.cleared) "已记住：不显示歌词" else {
+                val title = memory.candidateTitle?.takeIf(String::isNotBlank) ?: track.title
+                val source = memory.sourceLabel ?: memory.lyrics.matchedSource
+                "已记住配词：" + listOf(title, source).filter(String::isNotBlank).joinToString(" · ")
+            }
+            val sheet = mutableLyricMatch.value ?: return@launch
+            if (sheet.track.id == track.id) mutableLyricMatch.value = sheet.copy(memoryLabel = label)
+        }
     }
 
     private fun cancelLyricRequest() {
@@ -464,7 +477,9 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
         val query = value.take(240)
         if (query == sheet.query) return
         cancelLyricRequest()
-        mutableLyricMatch.value = LyricMatchSheetState(sheet.track, query, hasCurrentLyrics = sheet.hasCurrentLyrics)
+        mutableLyricMatch.value = LyricMatchSheetState(
+            sheet.track, query, hasCurrentLyrics = sheet.hasCurrentLyrics, memoryLabel = sheet.memoryLabel,
+        )
     }
 
     private fun requestLyrics(
@@ -487,6 +502,7 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
             mutableLyricMatch.value = result.copy(
                 searching = false, loadingCandidateId = null, applying = false,
                 hasCurrentLyrics = playback.state.value.lyrics.isNotEmpty(),
+                memoryLabel = mutableLyricMatch.value?.memoryLabel,
             )
             if (pending.applying && result.error == null) applyPreviewedLyrics()
         }
@@ -496,7 +512,9 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
         val sheet = mutableLyricMatch.value ?: return
         if (sheet.applying) return
         val track = sheet.track
-        val request = LyricMatchSheetState(track, sheet.query.trim(), hasCurrentLyrics = sheet.hasCurrentLyrics)
+        val request = LyricMatchSheetState(
+            track, sheet.query.trim(), hasCurrentLyrics = sheet.hasCurrentLyrics, memoryLabel = sheet.memoryLabel,
+        )
         if (request.query.isBlank()) {
             cancelLyricRequest()
             mutableLyricMatch.value = request.copy(error = "请输入歌名或艺人")
@@ -544,35 +562,57 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
         if (sheet.previewLines.isEmpty() || playback.state.value.currentTrack?.id != track.id) return
         playback.applyMatchedLyrics(track, sheet.previewLines)
         dismissLyricMatch()
-        if (track.isOnline) {
-            notify("已应用歌词")
-            return
-        }
-        // 写入独立于面板生命周期，连续换词时按提交顺序保存。
-        viewModelScope.launch {
+        persistLyrics("歌词已应用，记住配词失败") {
+            io { lyricMatches.saveMatch(track.id, lyrics, sheet.selectedCandidate) }
+            if (track.isOnline) {
+                notify("已应用并记住该曲目配词")
+                return@persistLyrics
+            }
             try {
-                lyricWrites.withLock {
-                    io {
-                        val offset = track.startSec ?: 0.0
-                        val lrc = lyrics.lrc.takeIf { Lyrics.parseLRC(it).isNotEmpty() } ?: Lyrics.yrcToLrc(lyrics.yrc)
-                        val sidecar = if (offset == 0.0) lrc else Lyrics.upstreamLyricLrc(
-                            Lyrics.parseLRC(lrc).map { it.copy(t = it.t + offset) },
-                        )
-                        scanner.saveMatchedLyrics(application, track, sidecar)
-                    }
+                io {
+                    val offset = track.startSec ?: 0.0
+                    val lrc = lyrics.lrc.takeIf { Lyrics.parseLRC(it).isNotEmpty() } ?: Lyrics.yrcToLrc(lyrics.yrc)
+                    val sidecar = if (offset == 0.0) lrc else Lyrics.upstreamLyricLrc(
+                        Lyrics.parseLRC(lrc).map { it.copy(t = it.t + offset) },
+                    )
+                    scanner.saveMatchedLyrics(application, track, sidecar)
                 }
-                notify("已应用并保存歌词")
+                notify("已应用并保存配词")
             } catch (error: Exception) {
-                reportFailure("歌词已加载，保存失败", error)
+                reportFailure("已记住配词，保存本地歌词文件失败", error)
             }
         }
     }
 
     fun clearTrackLyrics() {
-        val sheet = mutableLyricMatch.value ?: return
-        playback.clearMatchedLyrics(sheet.track)
+        val track = mutableLyricMatch.value?.track ?: return
+        playback.clearMatchedLyrics(track)
         dismissLyricMatch()
-        notify("本次会话已清除该曲目的歌词")
+        persistLyrics("歌词已清除，记住设置失败") {
+            io { lyricMatches.saveCleared(track.id) }
+            notify("已清除并记住该曲目歌词设置")
+        }
+    }
+
+    fun restoreDefaultLyrics() {
+        val track = mutableLyricMatch.value?.track ?: return
+        dismissLyricMatch()
+        persistLyrics("恢复默认歌词失败") {
+            io { lyricMatches.remove(track.id) }
+            playback.restoreDefaultLyrics(track.id)
+            notify("已恢复默认歌词设置")
+        }
+    }
+
+    // 写入独立于面板生命周期，应用、清除和恢复按提交顺序执行。
+    private fun persistLyrics(failure: String, action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                lyricWrites.withLock { action() }
+            } catch (error: Exception) {
+                reportFailure(failure, error)
+            }
+        }
     }
 
     fun togglePlayPause() {

@@ -146,7 +146,17 @@ internal fun String.webUrl(): String? {
     val uri = try { URI(value) } catch (_: Exception) { return null }
     return value.takeIf { uri.scheme in setOf("http", "https") && uri.host != null && uri.userInfo == null }
 }
-internal fun String.coverUrl(): String? = webUrl()?.replaceFirst("http://", "https://")
+internal fun String.coverUrl(): String? {
+    val raw = trim()
+    val url = when {
+        raw.startsWith("//") -> "https:$raw"
+        raw.startsWith("http://", ignoreCase = true) -> "https://" + raw.substring(7)
+        raw.startsWith("https://", ignoreCase = true) -> "https://" + raw.substring(8)
+        else -> return null
+    }
+    val uri = runCatching { URI(url) }.getOrNull() ?: return null
+    return url.takeIf { !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.port in -1..65535 }
+}
 internal fun String.cookieFields(): Map<String, String> = split(';').mapNotNull {
     val name = it.substringBefore('=').trim()
     val value = it.substringAfter('=', "").trim()

@@ -78,6 +78,7 @@ data class ResolvedStream(
     val qualityLabel: String = "",
 )
 
+@Serializable
 data class ResolvedLyrics(val lrc: String = "", val tr: String = "", val yrc: String = "", val matchedSource: String = "")
 data class SourceResult<T>(val ok: Boolean, val data: T? = null, val code: SourceErrorCode = SourceErrorCode.OK, val message: String = "")
 

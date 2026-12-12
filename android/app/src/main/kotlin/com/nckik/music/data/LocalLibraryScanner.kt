@@ -17,7 +17,6 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 
 object LocalLibraryScanner {
     private val losslessExtensions = setOf("flac", "wav", "wave", "aif", "aiff", "alac", "ape", "wv")
@@ -109,7 +108,7 @@ object LocalLibraryScanner {
     fun loadTrackLyrics(context: Context, track: LocalTrack): List<LyricLine> {
         val matched = matchedLyricFile(context, track)
         val saved = readMedia { matched.takeIf { it.isFile && it.length() <= MAX_SIDECAR_BYTES }?.readText() }
-        val timedMatch = Lyrics.buildLyrics(Lyrics.Source(text = saved))
+        val timedMatch = Lyrics.buildLyrics(Lyrics.Source(text = originalSidecar(saved)))
         if (timedMatch.isNotEmpty()) return timedMatch
         if (track.sidecarLrcUri == null || track.cueTrackIndex != null) {
             val uri = readMedia {
@@ -118,11 +117,11 @@ object LocalLibraryScanner {
                 val name = sidecarName(track)
                 if (folder != null && name != null) findChildDocument(context, folder, name) else null
             }
-            val lyrics = Lyrics.buildLyrics(Lyrics.Source(text = uri?.let { readText(context, it) }))
+            val lyrics = Lyrics.buildLyrics(Lyrics.Source(text = originalSidecar(uri?.let { readText(context, it) })))
             if (lyrics.isNotEmpty()) return lyrics
         }
         val sidecar = track.sidecarLrcUri?.let { readText(context, Uri.parse(it)) }
-        val timedSidecar = Lyrics.buildLyrics(Lyrics.Source(text = sidecar))
+        val timedSidecar = Lyrics.buildLyrics(Lyrics.Source(text = originalSidecar(sidecar)))
         if (timedSidecar.isNotEmpty()) return timedSidecar
         val embedded = readTags(context, Uri.parse(track.uri))?.lyrics
         val timedEmbedded = Lyrics.buildLyrics(Lyrics.Source(text = embedded))
@@ -133,8 +132,8 @@ object LocalLibraryScanner {
     }
 
     fun saveMatchedLyrics(context: Context, track: LocalTrack, lrc: String) {
-        val bytes = lrc.toByteArray(Charsets.UTF_8)
-        require(!track.isOnline && bytes.isNotEmpty() && bytes.size <= MAX_SIDECAR_BYTES)
+        val bytes = exportedSidecar(lrc).toByteArray(Charsets.UTF_8)
+        require(!track.isOnline && lrc.isNotEmpty() && bytes.size <= MAX_SIDECAR_BYTES)
         val target = matchedLyricFile(context, track)
         if (writeSafSidecar(context, track, bytes)) {
             target.delete()
@@ -153,9 +152,16 @@ object LocalLibraryScanner {
         }
     }
 
+    // 兼容导出的歌词不能在恢复默认后覆盖原词。保留文件，用户修改过的内容仍作为普通歌词读取。
+    internal fun exportedSidecar(lrc: String) = "[by:NckiksMusic ${lyricDigest(lrc)}]\n$lrc"
+
+    internal fun originalSidecar(text: String?): String? {
+        if (text == null || !text.startsWith("[by:NckiksMusic ")) return text
+        return text.takeUnless { it == exportedSidecar(it.substringAfter('\n')) }
+    }
+
     private fun matchedLyricFile(context: Context, track: LocalTrack): File {
-        val digest = MessageDigest.getInstance("SHA-256").digest(track.id.toByteArray(Charsets.UTF_8))
-        val hash = digest.joinToString("") { "%02x".format(it) }
+        val hash = lyricDigest(track.id)
         return File(context.filesDir, "matched_lyrics/$hash.lrc")
     }
 

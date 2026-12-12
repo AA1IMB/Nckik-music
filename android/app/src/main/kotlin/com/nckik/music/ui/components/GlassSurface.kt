@@ -2,10 +2,16 @@ package com.nckik.music.ui.components
 
 import android.os.Build
 import android.view.WindowManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,24 +58,43 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikUiTokens
+import kotlin.math.abs
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 private val NckikUiTokens.edge: Brush
@@ -127,11 +152,83 @@ internal fun ApplyDialogWindowBlur(blurRadiusPx: Int) {
 internal fun GlassModalSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState,
+    handleDragOnly: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
     val shape = RoundedCornerShape(topStart = tokens.sheetRadiusDp, topEnd = tokens.sheetRadiusDp)
     val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    var height by remember { mutableIntStateOf(0) }
+    var dragging by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
+    val dismiss by rememberUpdatedState(onDismissRequest)
+    val handle = if (!handleDragOnly) Modifier else Modifier.fillMaxWidth().height(48.dp)
+        .pointerInput(tokens.lowMotion) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (dismissing) return@awaitEachGesture
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, Offset.Zero)
+                var distance = Offset.Zero
+                var position = 0f
+                var released = false
+                try {
+                    while (true) {
+                        // 在子节点处理点击前识别拖曳，系统取消或多指操作一律回弹。
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.singleOrNull() ?: break
+                        if (change.id != down.id || change.isConsumed) break
+                        // 手柄随面板移动，累加每帧的位移，避免把局部坐标的变化计入速度。
+                        val delta = change.positionChange()
+                        distance += delta
+                        tracker.addPosition(change.uptimeMillis, distance)
+                        if (!change.pressed) {
+                            released = true
+                            break
+                        }
+                        if (!dragging) {
+                            if (distance.getDistance() <= viewConfiguration.touchSlop) continue
+                            if (abs(distance.x) > abs(distance.y)) {
+                                change.consume()
+                                break
+                            }
+                            dragging = true
+                            position = offset.value + distance.y
+                        } else position += delta.y
+                        change.consume()
+                        position = position.coerceIn(0f, height.toFloat())
+                        val target = position
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) { offset.snapTo(target) }
+                    }
+                } finally {
+                    if (dragging) {
+                        dragging = false
+                        val velocity = tracker.calculateVelocity().y
+                        dismissing = released && shouldDismissSheet(position, velocity, height.toFloat(), density)
+                        scope.launch {
+                            if (dismissing) {
+                                if (!tokens.lowMotion) {
+                                    val duration = ((height - position) * 1000 / maxOf(velocity, height * 4f))
+                                    offset.animateTo(height.toFloat(), tween(duration.toInt().coerceIn(90, 220)))
+                                }
+                                dismiss()
+                            } else if (tokens.lowMotion) offset.snapTo(0f)
+                            else offset.animateTo(0f, spring(dampingRatio = .9f, stiffness = 520f))
+                        }
+                    }
+                }
+            }
+        }
+    val blockSheetScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                Offset(0f, available.y)
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                Velocity(0f, available.y)
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
@@ -145,22 +242,39 @@ internal fun GlassModalSheet(
         ApplyDialogWindowBlur(52)
         // 让玻璃延伸至导航栏下方，仅对内容应用安全边距。
         Column(
-            Modifier.fillMaxWidth().glassSurface(shape, tokens.glassSheet, elevated = true)
+            Modifier.fillMaxWidth().then(
+                if (handleDragOnly) Modifier.onSizeChanged { height = it.height }
+                    .graphicsLayer { translationY = offset.value } else Modifier,
+            ).glassSurface(shape, tokens.glassSheet, elevated = true)
                 .windowInsetsPadding(BottomSheetDefaults.windowInsets),
         ) {
             Box(
-                Modifier.align(Alignment.CenterHorizontally)
-                    .clickable(onClickLabel = "收起面板") {
+                Modifier.align(Alignment.CenterHorizontally).then(handle),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.clickable(enabled = !dragging && !dismissing, onClickLabel = "收起面板") {
                         scope.launch {
                             sheetState.hide()
-                            if (!sheetState.isVisible) onDismissRequest()
+                            if (!sheetState.isVisible) dismiss()
                         }
-                    }
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-            ) {
-                Spacer(Modifier.size(36.dp, 4.dp).background(tokens.fg.copy(alpha = .26f), CircleShape))
+                    }.padding(horizontal = if (handleDragOnly) 8.dp else 20.dp, vertical = 14.dp),
+                ) {
+                    Spacer(Modifier.size(36.dp, 4.dp).graphicsLayer { scaleX = if (dragging) 1.17f else 1f }
+                        .background(tokens.fg.copy(alpha = if (dragging) .44f else .26f), CircleShape))
+                }
             }
-            content()
+            if (handleDragOnly) {
+                // 拦截内容区的剩余嵌套滚动与非滚动区域垂直拖曳，使整页下滑关闭仅在顶部小灰条区域生效。
+                Column(
+                    Modifier.fillMaxWidth()
+                        .nestedScroll(blockSheetScroll)
+                        .pointerInput(Unit) { detectVerticalDragGestures { _, _ -> } },
+                    content = content,
+                )
+            } else {
+                content()
+            }
         }
     }
 }

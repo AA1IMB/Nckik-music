@@ -13,7 +13,6 @@ import android.media.AudioTrack
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
-import android.os.SystemClock
 import android.util.LruCache
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -46,11 +45,10 @@ import com.nckik.music.data.LocalLibraryScanner
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.sources.SourceRegistry
 import com.nckik.music.sources.coverUrl
+import com.nckik.music.storage.RemoteArtworkLoader
 import com.nckik.music.storage.SecureCredentialStore
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -588,10 +586,10 @@ private class TrackArtworkLoader(
         val future = submit {
             val bitmap = when (uri.scheme) {
                 ART_SCHEME -> track?.let {
-                    if (it.isOnline) it.coverUrl?.coverUrl()?.let(::download)
-                    else LocalLibraryScanner.loadCoverBitmap(context, it, DECODE_SIZE)
+                    val local = if (it.isOnline) null else LocalLibraryScanner.loadCoverBitmap(context, it, DECODE_SIZE)
+                    local ?: it.coverUrl?.let { url -> RemoteArtworkLoader.load(url, COVER_SIZE) }
                 }
-                "https" -> download(uri.toString())
+                "https" -> RemoteArtworkLoader.load(uri.toString(), COVER_SIZE)
                 "content" -> LocalLibraryScanner.decodeCover(DECODE_SIZE) { options ->
                     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
                 }
@@ -605,7 +603,7 @@ private class TrackArtworkLoader(
         Futures.nonCancellationPropagating(future)
     }
 
-    private fun submit(load: () -> Bitmap): ListenableFuture<Bitmap> {
+    private fun submit(load: suspend () -> Bitmap): ListenableFuture<Bitmap> {
         val result = SettableFuture.create<Bitmap>()
         scope.launch(Dispatchers.IO) {
             try {
@@ -618,32 +616,6 @@ private class TrackArtworkLoader(
             }
         }.invokeOnCompletion { error -> if (error != null) result.cancel(false) }
         return result
-    }
-
-    private fun download(address: String): Bitmap? {
-        val url = URL(address)
-        if (url.protocol != "https" || url.userInfo != null) return null
-        val connection = url.openConnection() as HttpsURLConnection
-        try {
-            connection.connectTimeout = TIMEOUT_MS
-            connection.readTimeout = TIMEOUT_MS
-            if (connection.responseCode !in 200..299 || connection.contentLengthLong > MAX_DOWNLOAD_BYTES) return null
-            val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
-            return connection.inputStream.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                    if (SystemClock.elapsedRealtime() >= deadline) throw IOException("下载封面超时")
-                    val count = input.read(buffer, 0, minOf(buffer.size, MAX_DOWNLOAD_BYTES - output.size() + 1))
-                    if (count < 0) break
-                    if (output.size() + count > MAX_DOWNLOAD_BYTES) return null
-                    output.write(buffer, 0, count)
-                }
-                decode(output.toByteArray())
-            }
-        } finally {
-            connection.disconnect()
-        }
     }
 
     private fun decode(bytes: ByteArray): Bitmap? =
@@ -675,12 +647,9 @@ private class TrackArtworkLoader(
         private const val ART_SCHEME = "nckik-art"
         private const val COVER_SIZE = 512
         private const val DECODE_SIZE = COVER_SIZE * 2
-        private const val MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
-        private const val TIMEOUT_MS = 10_000
 
         fun artworkUri(track: LocalTrack): Uri {
-            val realUri = (track.coverUrl ?: track.albumArtUri)?.let(Uri::parse)
-            if (track.isOnline && realUri?.scheme == "https") return realUri
+            if (track.isOnline) (track.coverUrl ?: track.albumArtUri)?.coverUrl()?.let { return Uri.parse(it) }
             return Uri.Builder().scheme(ART_SCHEME).authority(track.id).build()
         }
     }

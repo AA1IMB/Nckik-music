@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -79,6 +78,7 @@ import com.nckik.music.ui.components.glassOption
 import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.rows
 import com.nckik.music.ui.text
+import com.nckik.music.ui.components.SheetLazyColumn
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
 import kotlinx.coroutines.launch
@@ -195,6 +195,7 @@ fun LibraryQueueSheet(
         }
     }
     GlassModalSheet(
+        handleDragOnly = true,
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
@@ -300,7 +301,7 @@ fun LibraryQueueSheet(
                 val results = remember(rows, search) { rows.filter { it.matches(search) } }
                 key(tab, playlistId, recentOnly) {
                     val listState = if (playlistOverview) playlistOverviewState else rememberLazyListState()
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
+                    SheetLazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
                         if (playlistOverview) {
                             items(playlists.filter { it.text("name").contains(search, ignoreCase = true) }) { list ->
                                 CustomPlaylistRow(list, tracksById) {
@@ -447,7 +448,7 @@ private fun OnlineDiscovery(
         val results = remember(tracks) { tracks?.data.orEmpty().map { TrackRow(it.toPlayableTrack()) } }
         val trackResult = tracks
         key(submitted) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 when {
                     browse && loginRevision == null -> item {
                         if (login == null) EmptyList("酷狗音乐账号歌单敬请期待")
@@ -559,7 +560,7 @@ private fun OnlinePlaylistDetail(
             playlist.coverUrl, remember(tracks) { listOfNotNull(tracks.firstOrNull()) }, onBack,
         )
         PlayAllButton(playable.size, enabled = !closing) { onPlayAll(playable) }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             when {
                 response == null -> item { EmptyList("正在加载曲目…") }
                 !response.ok -> item {
