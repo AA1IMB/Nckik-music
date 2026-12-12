@@ -764,7 +764,14 @@ function paintMeta() {
   $('#npT').textContent = k.title || '未知曲目';
   $('#npA').textContent = [k.artist, k.album].filter(Boolean).join(' · ') || '未知艺人';
 
-  if (isNet(k)) {
+  const playing = playbackTrackOf(k);
+  const hiResLabel = playing.level === 'hires' ? ['Hi-Res', playing.codec].filter(Boolean).join(' ') : '';
+  if (hiResLabel) {
+    const bits = [hiResLabel];
+    if (playing.bitrate) bits.push(`${Math.round(playing.bitrate / 1000)}kbps`);
+    if (playing.duration) bits.push(fmt(playing.duration));
+    $('#npF').textContent = bits.join(' · ');
+  } else if (isNet(k)) {
     const bits = [];
     if (k.codec) bits.push(k.codec);
     if (k.bitrate) bits.push(`${Math.round(k.bitrate / 1000)}kbps`);
@@ -788,7 +795,7 @@ function paintMeta() {
     ? '解析失败'
     : k.unavailable
       ? '不可播放'
-      : k.lossless ? `${k.codec} 无损` : k.codec || (isNet(k) ? '网易云' : '音频'));
+      : hiResLabel || (k.lossless ? `${k.codec} 无损` : k.codec || (isNet(k) ? '网易云' : '音频')));
 
   const cov = playbackCover(k);
   if (cov) {

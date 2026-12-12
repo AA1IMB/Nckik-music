@@ -1,0 +1,834 @@
+package com.nckik.music.ui.sheets
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.UserLists
+import com.nckik.music.data.toOnlinePlayableTrack
+import com.nckik.music.data.toOnlineTrack
+import com.nckik.music.data.toPlayableTrack
+import com.nckik.music.sources.OnlinePlaylist
+import com.nckik.music.sources.OnlineTrack
+import com.nckik.music.sources.RecommendationCard
+import com.nckik.music.sources.RecommendationKind
+import com.nckik.music.sources.SourceErrorCode
+import com.nckik.music.sources.SourceRegistry
+import com.nckik.music.sources.SourceResult
+import com.nckik.music.storage.AccountsDisplayState
+import com.nckik.music.storage.MusicSourceId
+import com.nckik.music.ui.MainViewModel
+import com.nckik.music.ui.components.RemoteCoverThumbnail
+import com.nckik.music.ui.rows
+import com.nckik.music.ui.text
+import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikIcons
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+
+private data class TrackRow(val track: LocalTrack?, val reference: JsonObject? = null) {
+    val id get() = track?.id ?: reference?.text("id").orEmpty()
+    val title get() = track?.title ?: reference?.text("title").orEmpty()
+    val artist get() = track?.artist ?: reference?.text("artist").orEmpty()
+    val album get() = track?.album ?: reference?.text("album").orEmpty()
+    val coverUrl get() = track?.coverUrl?.takeIf(String::isNotBlank) ?: reference?.text("coverUrl")
+
+    fun matches(query: String): Boolean =
+        title.contains(query, ignoreCase = true) || artist.contains(query, ignoreCase = true) ||
+            album.contains(query, ignoreCase = true)
+
+    fun fallbackTrack(): LocalTrack? = track ?: reference?.takeIf { title.isNotBlank() }?.let {
+        val duration = it.text("duration").toDoubleOrNull()?.takeIf { value -> value.isFinite() && value >= 0 } ?: 0.0
+        LocalTrack(id, "", title, artist, album, duration)
+    }
+}
+
+private fun JsonObject.toTrackRow(tracksById: Map<String, LocalTrack>) =
+    TrackRow(tracksById[text("id")] ?: toOnlinePlayableTrack(), this)
+
+private data class TrackActions(
+    val play: (List<LocalTrack>, Int) -> Unit,
+    val favorite: (LocalTrack) -> Unit,
+    val add: (LocalTrack) -> Unit,
+    val fallback: (LocalTrack) -> Unit,
+    val removeFavorite: ((JsonObject) -> Unit)? = null,
+    val removeFromPlaylist: ((String) -> Unit)? = null,
+)
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+fun LibraryQueueSheet(
+    queue: List<LocalTrack>,
+    library: List<LocalTrack>,
+    userLists: UserLists,
+    accounts: AccountsDisplayState,
+    currentId: String?,
+    scanning: Boolean,
+    initialLibraryTab: Boolean,
+    viewModel: MainViewModel,
+    onPlay: (List<LocalTrack>, Int, Boolean) -> Unit,
+    onLogin: (MusicSourceId) -> Unit,
+    onScan: () -> Unit,
+    onAddFolder: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    val source = accounts.selectedSource()
+    val loginRevision = accounts.profiles[source.id]?.takeIf { it.loggedIn }?.updatedAtMs
+    var tab by rememberSaveable { mutableIntStateOf(if (initialLibraryTab) 1 else 0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var playlistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var onlinePlaylist by remember(source, loginRevision) { mutableStateOf<OnlinePlaylist?>(null) }
+    var recentOnly by rememberSaveable { mutableStateOf(false) }
+    var addingTrack by remember { mutableStateOf<LocalTrack?>(null) }
+    var fallbackTrack by remember { mutableStateOf<LocalTrack?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val favorites = remember(userLists) { userLists.rows("favorites") }
+    val favoriteIds = remember(favorites) { favorites.mapTo(hashSetOf()) { it.text("id") } }
+    val playlists = remember(userLists) { userLists.rows("playlists") }
+    val playlist = remember(playlistId, playlists) { playlists.firstOrNull { it.text("id") == playlistId } }
+    val tracksById = remember(library, queue) { (queue + library).associateBy { it.id } }
+    val rows = remember(tab, queue, library, userLists, playlist, tracksById) {
+        val references = when (tab) {
+            2 -> favorites
+            3 -> if (playlist == null) userLists.rows("history") else playlist.rows("tracks")
+            else -> emptyList()
+        }
+        when (tab) {
+            0 -> queue.map { TrackRow(it) }
+            1 -> library.map { TrackRow(it) }
+            else -> references.map { it.toTrackRow(tracksById) }
+        }
+    }
+    val discovery = tab == 1 && source != MusicSourceId.LOCAL
+    val playlistOverview = tab == 3 && playlist == null && onlinePlaylist == null && !recentOnly
+    val loadOnline = playlistOverview && source != MusicSourceId.LOCAL && loginRevision != null
+    var onlineRevision by remember(source, loginRevision) { mutableIntStateOf(0) }
+    val onlineLists = rememberOnlinePlaylists(source, loginRevision, loadOnline, onlineRevision, viewModel.sourceRegistry)
+    val playlistOverviewState = rememberLazyListState()
+    val actions = TrackActions(
+        play = { tracks, index -> onPlay(tracks, index, discovery) },
+        favorite = { viewModel.toggleFavorite(it) },
+        add = { addingTrack = it },
+        fallback = { fallbackTrack = it },
+        removeFavorite = viewModel::removeUnavailableFavorite,
+        removeFromPlaylist = playlistId?.takeIf { tab == 3 && playlist != null }?.let { id ->
+            { trackId -> viewModel.removeTrackFromCustomPlaylist(id, trackId) }
+        },
+    )
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetScope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    val playAll: (List<LocalTrack>) -> Unit = { tracks ->
+        if (!closing && tracks.isNotEmpty()) {
+            closing = true
+            viewModel.playAll(tracks)
+            sheetScope.launch {
+                try {
+                    sheetState.hide()
+                } finally {
+                    if (!sheetState.isVisible) onDismiss()
+                    else closing = false
+                }
+            }
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = tokens.radiusDp, topEnd = tokens.radiusDp),
+        containerColor = tokens.panel,
+        contentColor = tokens.fg,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().selectableGroup()
+                    .clip(RoundedCornerShape(tokens.radiusDp))
+                    .background(tokens.fg.copy(alpha = .06f))
+                    .padding(3.dp),
+            ) {
+                listOf("当前队列", if (source == MusicSourceId.LOCAL) "曲库" else "在线发现", "红心", "歌单")
+                    .forEachIndexed { index, label ->
+                        val selected = index == tab
+                        Box(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(tokens.radiusDp))
+                                .background(tokens.fg.copy(alpha = if (selected) .11f else 0f))
+                                .selectable(selected, role = Role.Tab) {
+                                    tab = index
+                                    query = ""
+                                    playlistId = null
+                                    onlinePlaylist = null
+                                    recentOnly = false
+                                }
+                                .heightIn(min = 44.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, color = if (selected) tokens.fg else tokens.ctl)
+                        }
+                    }
+            }
+            val selectedOnline = onlinePlaylist
+            if (discovery) {
+                key(source, loginRevision) {
+                    OnlineDiscovery(
+                        source, loginRevision,
+                        viewModel, currentId, favoriteIds, actions, onLogin, playAll, closing,
+                        Modifier.weight(1f),
+                    )
+                }
+            } else if (tab == 3 && selectedOnline != null) {
+                OnlinePlaylistDetail(
+                    selectedOnline, source, loginRevision, viewModel, currentId, favoriteIds,
+                    actions, onLogin, playAll, closing, Modifier.weight(1f),
+                    onBack = { onlinePlaylist = null },
+                )
+            } else {
+                if (tab == 3) {
+                    if (playlist != null) {
+                        val firstTrack = rows.firstOrNull()
+                        PlaylistHeader(
+                            playlist.text("name"), "自建歌单 · ${rows.size} 首曲目",
+                            coverUrl = playlist.text("coverUrl").ifBlank { firstTrack?.coverUrl },
+                            artworkTracks = remember(firstTrack) { listOfNotNull(firstTrack?.track) },
+                            onBack = { playlistId = null; query = "" },
+                        ) {
+                            TextButton(onClick = { deleting = true }) { Text("删除歌单") }
+                        }
+                    } else if (recentOnly) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { recentOnly = false; query = "" }) {
+                                Icon(NckikIcons.ArrowBack, "返回歌单")
+                            }
+                            Text("最近播放", style = MaterialTheme.typography.titleMedium)
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { creating = true }) { Text("新建歌单") }
+                            TextButton(onClick = { recentOnly = true; query = "" }) { Text("最近播放") }
+                        }
+                    }
+                }
+                if (tab == 1 || tab == 2 || tab == 3 && playlist != null) {
+                    val playable = remember(rows) { viewModel.playablePlaylist(rows.mapNotNull { it.track }) }
+                    PlayAllButton(playable.size, enabled = !closing) { playAll(playable) }
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(if (playlistOverview) "搜索歌单或最近播放" else "搜索曲名、艺人或专辑") },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        { IconButton(onClick = { query = "" }) { Icon(NckikIcons.Close, "清除搜索") } }
+                    } else null,
+                    shape = RoundedCornerShape(tokens.radiusDp),
+                )
+                if (tab == 0 || tab == 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = onScan, enabled = !scanning) {
+                            Icon(NckikIcons.Refresh, null)
+                            Text(if (scanning) " 正在扫描" else " 扫描本机音乐")
+                        }
+                        TextButton(onClick = onAddFolder) {
+                            Icon(NckikIcons.Folder, null)
+                            Text(" 添加目录")
+                        }
+                    }
+                }
+                val search = query.trim()
+                val results = remember(rows, search) { rows.filter { it.matches(search) } }
+                key(tab, playlistId, recentOnly) {
+                    val listState = if (playlistOverview) playlistOverviewState else rememberLazyListState()
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
+                        if (playlistOverview) {
+                            items(playlists.filter { it.text("name").contains(search, ignoreCase = true) }) { list ->
+                                CustomPlaylistRow(list, tracksById) {
+                                    playlistId = list.text("id")
+                                    query = ""
+                                }
+                            }
+                            if (loadOnline) {
+                                onlinePlaylistRows(onlineLists, search, source, loginRevision, viewModel,
+                                    onRetry = { onlineRevision++ }, onLogin = { onLogin(source) },
+                                ) { onlinePlaylist = it }
+                            }
+                            item {
+                                Text("最近播放", Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp),
+                                    style = MaterialTheme.typography.titleSmall)
+                            }
+                        }
+                        if (results.isEmpty()) {
+                            item {
+                                EmptyList(when {
+                                    search.isNotEmpty() -> "未找到匹配的曲目"
+                                    scanning && tab == 1 -> "正在扫描本机音乐"
+                                    tab == 0 -> "当前队列为空"
+                                    tab == 1 -> "本地曲库为空"
+                                    tab == 2 -> "暂无红心曲目"
+                                    playlist == null -> "暂无播放记录"
+                                    else -> "这个歌单还没有曲目"
+                                })
+                            }
+                        }
+                        trackRows(results, rows, currentId, favoriteIds, actions)
+                    }
+                }
+            }
+        }
+
+        addingTrack?.let { track ->
+            AddToPlaylistDialog(track, viewModel, onLogin, onDismiss = { addingTrack = null })
+        }
+        if (creating) {
+            NewLocalPlaylistDialog(onDismiss = { creating = false }) { name ->
+                viewModel.createCustomPlaylist(name)
+                creating = false
+            }
+        }
+        if (deleting && playlist != null) {
+            AlertDialog(
+                onDismissRequest = { deleting = false },
+                title = { Text("删除歌单") },
+                text = { Text("删除「${playlist.text("name")}」？") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.deleteCustomPlaylist(playlist.text("id"))
+                        playlistId = null
+                        deleting = false
+                    }) { Text("删除") }
+                },
+                dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } },
+            )
+        }
+        fallbackTrack?.let { track ->
+            key(track) {
+                FallbackPicker(track, viewModel.sourceRegistry, onDismiss = { fallbackTrack = null }) {
+                    fallbackTrack = null
+                    onPlay(listOf(it), 0, false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineDiscovery(
+    source: MusicSourceId,
+    loginRevision: Long?,
+    viewModel: MainViewModel,
+    currentId: String?,
+    favoriteIds: Set<String>,
+    actions: TrackActions,
+    onLogin: (MusicSourceId) -> Unit,
+    onPlayAll: (List<LocalTrack>) -> Unit,
+    closing: Boolean,
+    modifier: Modifier,
+) {
+    val tokens = LocalNckikTheme.current
+    val registry = viewModel.sourceRegistry
+    val login = onLogin.takeUnless { source == MusicSourceId.KUGOU }?.let { { it(source) } }
+    val focus = LocalFocusManager.current
+    var draft by rememberSaveable { mutableStateOf("") }
+    var submitted by rememberSaveable { mutableStateOf("") }
+    var playlist by remember { mutableStateOf<OnlinePlaylist?>(null) }
+    var revision by remember { mutableIntStateOf(0) }
+    var tracks by remember { mutableStateOf<SourceResult<List<OnlineTrack>>?>(null) }
+    val selected = playlist
+    val browse = draft.isBlank()
+    val playlists = rememberOnlinePlaylists(
+        source, loginRevision, selected == null && browse && loginRevision != null, revision, registry,
+    )
+    if (selected != null) {
+        OnlinePlaylistDetail(
+            selected, source, loginRevision, viewModel, currentId, favoriteIds, actions,
+            onLogin, onPlayAll, closing, modifier, onBack = { playlist = null },
+        )
+        return
+    }
+    val requestTracks = submitted.isNotBlank() && draft.trim() == submitted
+    LaunchedEffect(source, loginRevision, requestTracks, submitted, revision) {
+        tracks = null
+        if (requestTracks) {
+            tracks = discoveryRequest { registry.search(source, submitted) }
+        }
+    }
+    val submit: () -> Unit = {
+        val text = draft.trim()
+        if (text.isNotEmpty()) {
+            tracks = null
+            submitted = text
+            revision++
+            focus.clearFocus()
+        }
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = {
+                draft = it.take(240)
+                if (draft.isBlank()) submitted = ""
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("搜索${source.label}") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (draft.isNotEmpty()) {
+                        IconButton(onClick = { draft = ""; submitted = "" }) { Icon(NckikIcons.Close, "清除搜索") }
+                    }
+                    TextButton(onClick = submit, enabled = draft.isNotBlank()) { Text("搜索") }
+                }
+            },
+            shape = RoundedCornerShape(tokens.radiusDp),
+        )
+        val results = remember(tracks) { tracks?.data.orEmpty().map { TrackRow(it.toPlayableTrack()) } }
+        val trackResult = tracks
+        key(submitted) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                when {
+                    browse && loginRevision == null -> item {
+                        if (login == null) EmptyList("酷狗音乐账号歌单敬请期待")
+                        else LoginPlaylists(login)
+                    }
+                    browse -> {
+                        onlinePlaylistRows(playlists, "", source, loginRevision, viewModel,
+                            onRetry = { revision++ }, onLogin = login,
+                        ) {
+                            focus.clearFocus()
+                            playlist = it
+                        }
+                    }
+                    !requestTracks -> item { EmptyList("输入曲名或艺人后搜索") }
+                    trackResult == null -> item { EmptyList("正在搜索…") }
+                    !trackResult.ok -> item {
+                        DiscoveryError(trackResult, onRetry = { revision++ }, onLogin = login)
+                    }
+                    results.isEmpty() -> item { EmptyList("未找到匹配的曲目") }
+                    else -> trackRows(results, results, currentId, favoriteIds, actions, showPlay = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberOnlinePlaylists(
+    source: MusicSourceId,
+    loginRevision: Long?,
+    enabled: Boolean,
+    revision: Int,
+    registry: SourceRegistry,
+): SourceResult<List<OnlinePlaylist>>? {
+    var result by remember(source, loginRevision, revision) {
+        mutableStateOf<SourceResult<List<OnlinePlaylist>>?>(null)
+    }
+    LaunchedEffect(source, loginRevision, enabled, revision) {
+        if (enabled && result == null) result = discoveryRequest { registry.userPlaylists(source) }
+    }
+    return result
+}
+
+private fun OnlinePlaylist.toRecommendationCard(source: MusicSourceId) =
+    RecommendationCard(id, source.id, RecommendationKind.Playlist, name, creator, coverUrl, playlistId = id)
+
+private fun LazyListScope.onlinePlaylistRows(
+    result: SourceResult<List<OnlinePlaylist>>?,
+    search: String,
+    source: MusicSourceId,
+    loginRevision: Long?,
+    viewModel: MainViewModel,
+    onRetry: () -> Unit,
+    onLogin: (() -> Unit)?,
+    onSelect: (OnlinePlaylist) -> Unit,
+) {
+    when {
+        result == null -> item { EmptyList("正在加载我的歌单…") }
+        !result.ok -> item { DiscoveryError(result, onRetry, onLogin) }
+        result.data.isNullOrEmpty() -> item { EmptyList("暂无在线歌单") }
+        else -> items(result.data.orEmpty().filter { it.name.contains(search, ignoreCase = true) }) { list ->
+            val card = remember(list, source) { list.toRecommendationCard(source) }
+            var firstCover by remember(card, loginRevision) { mutableStateOf<String?>(null) }
+            if (list.coverUrl.isNullOrBlank()) {
+                LaunchedEffect(card, loginRevision) {
+                    val tracks = viewModel.loadRecommendationTracks(card, loginRevision, refresh = false, background = true)
+                    firstCover = tracks?.data?.firstOrNull()?.coverUrl
+                }
+            }
+            PlaylistRow(list.name, list.trackCount, source.label, list.coverUrl?.takeIf(String::isNotBlank) ?: firstCover) {
+                onSelect(list)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlinePlaylistDetail(
+    playlist: OnlinePlaylist,
+    source: MusicSourceId,
+    loginRevision: Long?,
+    viewModel: MainViewModel,
+    currentId: String?,
+    favoriteIds: Set<String>,
+    actions: TrackActions,
+    onLogin: (MusicSourceId) -> Unit,
+    onPlayAll: (List<LocalTrack>) -> Unit,
+    closing: Boolean,
+    modifier: Modifier,
+    onBack: () -> Unit,
+) {
+    val card = remember(playlist, source) { playlist.toRecommendationCard(source) }
+    val login = onLogin.takeUnless { source == MusicSourceId.KUGOU }?.let { { it(source) } }
+    var revision by remember(card, loginRevision) { mutableIntStateOf(0) }
+    var result by remember(card, loginRevision, revision) { mutableStateOf<SourceResult<List<OnlineTrack>>?>(null) }
+    LaunchedEffect(card, loginRevision, revision) {
+        result = viewModel.loadRecommendationTracks(card, loginRevision, refresh = revision > 0)
+            ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "请求超时，请重试")
+    }
+    val response = result
+    val tracks = remember(response) { response?.data.orEmpty().map { it.toPlayableTrack() } }
+    val rows = remember(tracks) { tracks.map { TrackRow(it) } }
+    val playable = remember(tracks) { viewModel.playablePlaylist(tracks) }
+    val count = if (response?.ok == true) tracks.size else playlist.trackCount
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PlaylistHeader(
+            playlist.name,
+            listOf(source.label, playlist.creator, "$count 首曲目").filter(String::isNotBlank).joinToString(" · "),
+            playlist.coverUrl, remember(tracks) { listOfNotNull(tracks.firstOrNull()) }, onBack,
+        )
+        PlayAllButton(playable.size, enabled = !closing) { onPlayAll(playable) }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            when {
+                response == null -> item { EmptyList("正在加载曲目…") }
+                !response.ok -> item {
+                    DiscoveryError(response, onRetry = { revision++ }, onLogin = login)
+                }
+                rows.isEmpty() -> item { EmptyList("这个歌单还没有曲目") }
+                else -> trackRows(rows, rows, currentId, favoriteIds, actions, showPlay = true)
+            }
+        }
+    }
+}
+
+private suspend fun <T> discoveryRequest(request: suspend () -> SourceResult<T>): SourceResult<T> =
+    withTimeoutOrNull(25_000) { request() }
+        ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "请求超时，请重试")
+
+@Composable
+private fun LoginPlaylists(onLogin: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+        TextButton(onClick = onLogin) { Text("登录查看我的歌单") }
+    }
+}
+
+@Composable
+private fun DiscoveryError(result: SourceResult<*>, onRetry: () -> Unit, onLogin: (() -> Unit)?) {
+    EmptyList(result.message.ifBlank { "加载失败，请重试" })
+    if (result.code == SourceErrorCode.UNAUTHENTICATED || result.code == SourceErrorCode.EXPIRED) {
+        if (onLogin == null) EmptyList("酷狗音乐账号登录敬请期待") else LoginPlaylists(onLogin)
+    } else {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            TextButton(onClick = onRetry) { Text("重试") }
+        }
+    }
+}
+
+@Composable
+internal fun PlayAllButton(count: Int, enabled: Boolean, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled && count > 0, modifier = Modifier.fillMaxWidth()) {
+        Icon(NckikIcons.Play, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text("播放全部 ($count)")
+    }
+}
+
+@Composable
+internal fun PlaylistHeader(
+    name: String,
+    subtitle: String,
+    coverUrl: String?,
+    artworkTracks: List<LocalTrack>,
+    onBack: () -> Unit,
+    trailing: @Composable () -> Unit = {},
+) {
+    val tokens = LocalNckikTheme.current
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) { Icon(NckikIcons.ArrowBack, "返回歌单") }
+        PlaylistCover(coverUrl, artworkTracks, 72.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = tokens.ctl,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+internal fun CustomPlaylistRow(
+    list: JsonObject, tracksById: Map<String, LocalTrack>, enabled: Boolean = true, onClick: () -> Unit,
+) {
+    val references = remember(list) { list.rows("tracks") }
+    val firstTrack = remember(references, tracksById) { references.firstOrNull()?.toTrackRow(tracksById) }
+    PlaylistRow(
+        list.text("name"), references.size, "自建歌单",
+        list.text("coverUrl").ifBlank { firstTrack?.coverUrl },
+        remember(firstTrack) { listOfNotNull(firstTrack?.track) },
+        enabled, onClick,
+    )
+}
+
+@Composable
+internal fun PlaylistRow(
+    name: String,
+    count: Int,
+    source: String,
+    coverUrl: String?,
+    artworkTracks: List<LocalTrack> = emptyList(),
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PlaylistCover(coverUrl, artworkTracks, 56.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("$count 首曲目", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+                Text(source, color = tokens.ctl, style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.background(tokens.fg.copy(alpha = .08f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp))
+            }
+        }
+        Icon(NckikIcons.ChevronRight, null, tint = tokens.ctl)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun PlaylistCover(url: String?, tracks: List<LocalTrack>, size: Dp) {
+    val tokens = LocalNckikTheme.current
+    RemoteCoverThumbnail(
+        url = url,
+        tracks = tracks,
+        modifier = Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(tokens.fg.copy(alpha = .07f)),
+    ) { Icon(NckikIcons.Queue, contentDescription = null, tint = tokens.ctl) }
+}
+
+@Composable
+internal fun TrackCover(track: LocalTrack?, current: Boolean = false, url: String? = track?.coverUrl) {
+    val tokens = LocalNckikTheme.current
+    val shape = RoundedCornerShape(8.dp)
+    val border = if (current) Modifier.border(1.5.dp, tokens.acInk, shape) else Modifier
+    RemoteCoverThumbnail(
+        url = url,
+        tracks = remember(track) { listOfNotNull(track) },
+        modifier = Modifier.size(44.dp).then(border).clip(shape).background(tokens.fg.copy(alpha = .07f)),
+    ) { Icon(NckikIcons.MusicNote, contentDescription = null, tint = tokens.ctl, modifier = Modifier.size(20.dp)) }
+}
+
+private fun LazyListScope.trackRows(
+    displayRows: List<TrackRow>,
+    allRows: List<TrackRow>,
+    currentId: String?,
+    favoriteIds: Set<String>,
+    actions: TrackActions,
+    showPlay: Boolean = false,
+) {
+    val queue = allRows.mapNotNull { it.track }
+    val indices = queue.mapIndexed { index, track -> track.id to index }.toMap()
+    items(displayRows) { row ->
+        val index = indices[row.id]
+        TrackListRow(row, row.id == currentId, row.id in favoriteIds, actions, showPlay) {
+            if (index != null) actions.play(queue, index)
+        }
+    }
+}
+
+@Composable
+private fun TrackListRow(
+    row: TrackRow, current: Boolean, favorite: Boolean, actions: TrackActions,
+    showPlay: Boolean, onPlay: () -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    val track = row.track
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = track != null, onClickLabel = "播放", onClick = onPlay)
+            .heightIn(min = 64.dp).padding(start = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TrackCover(track, current, row.coverUrl)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(row.title.ifBlank { "未知曲目" }, color = if (current) tokens.acInk else tokens.fg,
+                fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val details = if (track == null) "未在本机找到"
+            else listOf(row.artist, row.album).filter(String::isNotBlank).joinToString(" · ")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (track?.isOnline == true) {
+                    Text(sourceLabel(track), color = tokens.ctl, style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        modifier = Modifier.background(tokens.fg.copy(alpha = .07f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp))
+                }
+                if (details.isNotEmpty()) {
+                    Text(details, color = tokens.ctl, style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (showPlay && track != null) {
+            IconButton(onClick = onPlay) { Icon(NckikIcons.Play, "播放", tint = tokens.acInk) }
+        }
+        if (track != null || (favorite && row.reference != null && actions.removeFavorite != null)) {
+            IconButton(onClick = {
+                if (track != null) actions.favorite(track) else row.reference?.let { actions.removeFavorite?.invoke(it) }
+            }) {
+                Icon(if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
+                    if (favorite) "取消红心" else "添加红心", tint = if (favorite) tokens.acInk else tokens.ctl)
+            }
+        }
+        val fallback = row.fallbackTrack()
+        if (fallback != null || actions.removeFromPlaylist != null) {
+            var menu by remember(row.id) { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (track != null) {
+                        DropdownMenuItem(text = { Text("添加到歌单") }, onClick = { menu = false; actions.add(track) })
+                    }
+                    if (fallback != null) {
+                        DropdownMenuItem(text = { Text("手动跨源换源") }, onClick = { menu = false; actions.fallback(fallback) })
+                    }
+                    actions.removeFromPlaylist?.let { remove ->
+                        DropdownMenuItem(text = { Text("从歌单移除") }, onClick = { menu = false; remove(row.id) })
+                    }
+                }
+            }
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun FallbackPicker(track: LocalTrack, registry: SourceRegistry, onDismiss: () -> Unit, onSelect: (LocalTrack) -> Unit) {
+    var result by remember { mutableStateOf<SourceResult<List<OnlineTrack>>?>(null) }
+    LaunchedEffect(track) { result = discoveryRequest { registry.findS2Fallback(track.toOnlineTrack()) } }
+    val response = result
+    val candidates = response?.data.orEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动跨源换源") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                when {
+                    response == null -> Text("正在搜索其他音源…")
+                    candidates.isEmpty() -> Text(response.message.ifBlank { "暂无可用的跨源候选" })
+                    else -> candidates.forEach { candidate ->
+                        val item = candidate.toPlayableTrack()
+                        Row(
+                            Modifier.fillMaxWidth().clickable(onClickLabel = "播放") { onSelect(item) }.padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TrackCover(item)
+                            Column {
+                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(sourceLabel(item), item.artist).filter(String::isNotBlank).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+private fun sourceLabel(track: LocalTrack): String {
+    val source = track.toOnlineTrack().sourceId
+    return MusicSourceId.entries.firstOrNull { it.id == source }?.label ?: source
+}
+
+@Composable
+private fun EmptyList(text: String) {
+    Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = LocalNckikTheme.current.ctl, style = MaterialTheme.typography.bodyMedium)
+    }
+}

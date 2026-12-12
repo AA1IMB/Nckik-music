@@ -1,0 +1,287 @@
+package com.nckik.music.data
+
+import android.content.Context
+import com.nckik.music.BuildConfig
+import com.nckik.music.core.CustomTheme
+import com.nckik.music.core.PlaylistCodec
+import com.nckik.music.core.Queue
+import com.nckik.music.core.Theme
+import com.nckik.music.storage.AccountsDisplayState
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
+
+typealias UserLists = JsonObject
+
+/** 读写包含阻塞 I/O，请在后台线程调用。 */
+class AppPreferencesStore(context: Context) {
+    private val directory = context.filesDir
+
+    fun loadSettings(): AppSettingsState = synchronized(lock) {
+        read(SETTINGS, AppSettingsState.serializer()) ?: AppSettingsState()
+    }
+
+    fun saveSettings(settings: AppSettingsState) = synchronized(lock) {
+        write(SETTINGS, AppSettingsState.serializer(), settings)
+    }
+
+    fun loadAccountsDisplayState(): AccountsDisplayState = synchronized(lock) {
+        read(ACCOUNTS_META, AccountsDisplayState.serializer()) ?: AccountsDisplayState()
+    }
+
+    fun saveAccountsDisplayState(accounts: AccountsDisplayState) = synchronized(lock) {
+        write(ACCOUNTS_META, AccountsDisplayState.serializer(), accounts)
+    }
+
+    fun updateAccountsDisplayState(transform: (AccountsDisplayState) -> AccountsDisplayState): AccountsDisplayState =
+        synchronized(lock) {
+            val current = loadAccountsDisplayState()
+            val updated = transform(current)
+            if (updated != current) saveAccountsDisplayState(updated)
+            updated
+        }
+
+    fun loadUserLists(): UserLists = synchronized(lock) {
+        PlaylistCodec.normalizeUserLists(read(USER_LISTS, JsonObject.serializer()))
+    }
+
+    fun saveUserLists(lists: UserLists) = synchronized(lock) {
+        write(USER_LISTS, JsonObject.serializer(), PlaylistCodec.normalizeUserLists(lists))
+    }
+
+    fun recordHistory(track: LocalTrack): UserLists = updateUserLists("history") { history, now ->
+        listOf(JsonObject(track.toTrackReference() + ("playedAt" to now))) +
+            history.filterNot { it["id"] == JsonPrimitive(track.id) }
+    }
+
+    internal fun toggleFavorite(track: JsonObject, removeOnly: Boolean): UserLists =
+        updateUserLists("favorites") { favorites, now ->
+            val id = track["id"]
+            if (favorites.any { it["id"] == id }) favorites.filterNot { it["id"] == id }
+            else if (removeOnly) favorites
+            else listOf(JsonObject(track + ("addedAt" to now))) + favorites
+        }
+
+    fun createCustomPlaylist(name: String, firstTrack: LocalTrack? = null): UserLists = updateUserLists("playlists") { playlists, now ->
+        val title = name.trim().take(60)
+        require(title.isNotEmpty() && playlists.size < 100)
+        val playlist = buildJsonObject {
+            put("id", UUID.randomUUID().toString())
+            put("name", title)
+            put("createdAt", now)
+            put("updatedAt", now)
+            val tracks = listOfNotNull(firstTrack?.let { JsonObject(it.toTrackReference() + ("addedAt" to now)) })
+            put("tracks", JsonArray(tracks))
+        }
+        val normalized = PlaylistCodec.normalizeUserLists(JsonObject(mapOf("playlists" to JsonArray(listOf(playlist)))))
+        require(normalized.listRows("playlists").isNotEmpty())
+        playlists + playlist
+    }
+
+    fun addTrackToCustomPlaylist(listId: String, track: LocalTrack): UserLists =
+        updatePlaylist(listId) { tracks, now ->
+            if (tracks.any { it["id"] == JsonPrimitive(track.id) }) tracks
+            else {
+                require(tracks.size < 2000)
+                tracks + JsonObject(track.toTrackReference() + ("addedAt" to now))
+            }
+        }
+
+    fun removeTrackFromCustomPlaylist(listId: String, trackId: String): UserLists =
+        updatePlaylist(listId) { tracks, _ -> tracks.filterNot { it["id"] == JsonPrimitive(trackId) } }
+
+    fun deleteCustomPlaylist(listId: String): UserLists = updateUserLists("playlists") { playlists, _ ->
+        playlists.filterNot { it["id"] == JsonPrimitive(listId) }
+    }
+
+    private fun updatePlaylist(
+        id: String,
+        transform: (List<JsonObject>, JsonPrimitive) -> List<JsonObject>,
+    ): UserLists = updateUserLists("playlists") { playlists, now ->
+        playlists.map { playlist ->
+            if (playlist["id"] != JsonPrimitive(id)) return@map playlist
+            val tracks = playlist.listRows("tracks")
+            val next = transform(tracks, now)
+            if (next == tracks) playlist
+            else JsonObject(playlist + mapOf("tracks" to JsonArray(next), "updatedAt" to now))
+        }
+    }
+
+    private fun updateUserLists(
+        key: String,
+        transform: (List<JsonObject>, JsonPrimitive) -> List<JsonObject>,
+    ): UserLists = synchronized(lock) {
+        val lists = loadUserLists()
+        val before = lists.listRows(key)
+        val now = JsonPrimitive(System.currentTimeMillis())
+        val after = transform(before, now)
+        if (after == before) return@synchronized lists
+        val updated = PlaylistCodec.normalizeUserLists(
+            JsonObject(lists + mapOf(key to JsonArray(after), "updatedAt" to now)),
+        )
+        write(USER_LISTS, JsonObject.serializer(), updated)
+        updated
+    }
+
+    private fun JsonObject.listRows(key: String): List<JsonObject> =
+        (get(key) as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+
+    fun loadLibraryCache(): List<LocalTrack> = synchronized(lock) {
+        read(LIBRARY, trackListSerializer) ?: emptyList()
+    }
+
+    fun saveLibraryCache(tracks: List<LocalTrack>) = synchronized(lock) {
+        write(LIBRARY, trackListSerializer, tracks)
+    }
+
+    fun exportBackupJson(tracks: List<LocalTrack>): String = synchronized(lock) {
+        val settings = toBackupSettings(loadSettings())
+        PlaylistCodec.createBackup(
+            appVersion = BuildConfig.VERSION_NAME,
+            exportedAt = System.currentTimeMillis(),
+            settings = settings,
+            userLists = loadUserLists(),
+            library = backupLibrary(tracks),
+        ).toString()
+    }
+
+    fun importBackupJson(rawJson: String, tracks: List<LocalTrack>): JsonObject = synchronized(lock) {
+        val backup = PlaylistCodec.decodeBackup(rawJson)
+        val incomingLists = bindLocalTracks(backup.getValue("userLists") as JsonObject, tracks)
+        val current = loadSettings()
+        val incomingSettings = backup.getValue("settings") as JsonObject
+        val merged = PlaylistCodec.mergeBackupSettings(toBackupSettings(current), incomingSettings, "merge")
+        val nextSettings = fromBackupSettings(merged, current)
+        val nextLists = PlaylistCodec.mergeUserLists(loadUserLists(), incomingLists)
+        saveUserLists(nextLists)
+        saveSettings(nextSettings)
+        PlaylistCodec.backupSummary(backup)
+    }
+
+    fun exportThemeJson(): String = synchronized(lock) {
+        Theme.encodeThemeFile(loadSettings().customTheme, BuildConfig.VERSION_NAME)
+    }
+
+    fun importThemeJson(rawJson: String): CustomTheme = synchronized(lock) {
+        val theme = Theme.decodeThemeFile(rawJson)
+        saveSettings(loadSettings().copy(customTheme = theme))
+        theme
+    }
+
+    private fun toBackupSettings(settings: AppSettingsState): JsonObject = buildJsonObject {
+        put("theme", settings.themeMode)
+        put("lat", settings.autoLat)
+        put("lon", settings.autoLon)
+        put("customTheme", json.encodeToJsonElement(CustomTheme.serializer(), settings.customTheme))
+        put("replayGain", settings.replayGain)
+        put("rgPreamp", settings.rgPreamp)
+        put("gapless", settings.gapless)
+        put("lowMotion", settings.lowMotion)
+        put("autoSourceFallback", settings.autoFallback)
+        put("bilAutoLyric", settings.bilAutoLyric)
+        put("quality", if (settings.streamQuality == "high") "exhigh" else settings.streamQuality)
+        put("shuffle", settings.playMode == "shuffle")
+        put("repeat", when (settings.playMode) {
+            "loop" -> "all"
+            "one" -> "one"
+            else -> "off"
+        })
+    }
+
+    private fun fromBackupSettings(raw: JsonObject, current: AppSettingsState): AppSettingsState {
+        fun value(key: String) = raw[key] as? JsonPrimitive
+        val shuffle = value("shuffle")?.booleanOrNull
+        val repeat = value("repeat")?.content
+        val mode = if (shuffle != true && repeat == "all") "loop" else {
+            Queue.migratePlayMode(Queue.SavedPlayMode(shuffle = shuffle, repeat = repeat))
+        }
+        return current.copy(
+            themeMode = value("theme")?.content ?: current.themeMode,
+            autoLat = value("lat")?.doubleOrNull ?: current.autoLat,
+            autoLon = value("lon")?.doubleOrNull ?: current.autoLon,
+            customTheme = (raw["customTheme"] as? JsonObject)?.let { Theme.normalizeCustomTheme(it) }
+                ?: current.customTheme,
+            replayGain = value("replayGain")?.content ?: current.replayGain,
+            rgPreamp = value("rgPreamp")?.doubleOrNull ?: current.rgPreamp,
+            gapless = value("gapless")?.booleanOrNull ?: current.gapless,
+            lowMotion = value("lowMotion")?.booleanOrNull ?: current.lowMotion,
+            autoFallback = value("autoSourceFallback")?.booleanOrNull ?: current.autoFallback,
+            bilAutoLyric = value("bilAutoLyric")?.booleanOrNull ?: current.bilAutoLyric,
+            streamQuality = when (value("quality")?.content) {
+                "standard" -> "standard"
+                "higher", "exhigh" -> "high"
+                "lossless" -> "lossless"
+                "hires" -> "hires"
+                else -> current.streamQuality
+            },
+            playMode = mode,
+        )
+    }
+
+    internal fun bindLocalTracks(lists: UserLists, tracks: List<LocalTrack>): UserLists =
+        PlaylistCodec.bindBackupLocalTracks(lists, backupLibrary(tracks))
+
+    internal fun rebindStoredLocalTracks(tracks: List<LocalTrack>): UserLists = synchronized(lock) {
+        val lists = loadUserLists()
+        bindLocalTracks(lists, tracks).also { if (it != lists) saveUserLists(it) }
+    }
+
+    private fun backupLibrary(tracks: List<LocalTrack>): List<JsonObject> = tracks.map { track ->
+        buildJsonObject {
+            put("path", track.id)
+            put("title", track.title)
+            put("artist", track.artist)
+            put("album", track.album)
+            put("duration", track.durationSec)
+        }
+    }
+
+    private fun <T> read(name: String, serializer: KSerializer<T>): T? = try {
+        json.decodeFromString(serializer, File(directory, name).readText(Charsets.UTF_8))
+    } catch (_: IOException) {
+        null
+    } catch (_: SerializationException) {
+        null
+    }
+
+    private fun <T> write(name: String, serializer: KSerializer<T>, value: T) {
+        val bytes = json.encodeToString(serializer, value).toByteArray(Charsets.UTF_8)
+        val target = File(directory, name)
+        val pending = File.createTempFile(name, ".tmp", directory)
+        try {
+            pending.outputStream().use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            pending.delete()
+        }
+    }
+
+    private companion object {
+        const val SETTINGS = "settings.json"
+        const val ACCOUNTS_META = "accounts_meta.json"
+        const val USER_LISTS = "user_lists.json"
+        const val LIBRARY = "library_cache.json"
+        val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+        val trackListSerializer = ListSerializer(LocalTrack.serializer())
+        val lock = Any()
+    }
+}

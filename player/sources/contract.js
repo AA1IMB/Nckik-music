@@ -6,8 +6,11 @@ const SOURCE_IDS = Object.freeze(['netease', 'bilibili', 'qqapp', 'kugou']);
 const SOURCE_LABELS = Object.freeze({ netease: '网易云', bilibili: '哔哩哔哩', qqapp: 'QQ 音乐', kugou: '酷狗' });
 const SOURCE_PREFIXES = Object.freeze({ netease: 'ne:', bilibili: 'bil:', qqapp: 'qq:', kugou: 'kg:' });
 
-const QUALITY_TO_ACCOUNT = Object.freeze({ standard: 'standard', higher: 'high', exhigh: 'high', lossless: 'lossless' });
-const ACCOUNT_TO_QUALITY = Object.freeze({ standard: 'standard', high: 'exhigh', lossless: 'lossless', hires: 'lossless' });
+const QUALITY_TO_ACCOUNT = Object.freeze({
+  standard: 'standard', higher: 'high', exhigh: 'high', lossless: 'lossless',
+  hires: 'hires', jyeffect: 'hires', sky: 'hires', jymaster: 'hires'
+});
+const ACCOUNT_TO_QUALITY = Object.freeze({ standard: 'standard', high: 'exhigh', lossless: 'lossless', hires: 'hires' });
 
 const ACCOUNT_CODES = new Set([
   'E_AUTH_REQUIRED', 'E_LOGIN_TIMEOUT', 'E_QR_EXPIRED', 'E_LOGIN_DENIED', 'E_RISK_CONTROL',

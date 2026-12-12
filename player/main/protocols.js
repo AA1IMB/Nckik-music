@@ -254,7 +254,7 @@ function createProtocols(ctx) {
       const rest = decodeURIComponent((u.pathname || '').replace(/^\/+/, ''));
       const id = /^BV/.test(rest) ? rest : '';
       const [bvid, cid] = id.split(':');
-      return { bvid: bvid || '', cid: Number(cid) || 0 };
+      return { bvid: bvid || '', cid: Number(cid) || 0, quality: u.searchParams.get('q') };
     } catch { return { bvid: '', cid: 0 }; }
   }
 
@@ -268,7 +268,7 @@ function createProtocols(ctx) {
   const UP_CACHE_MAX = 200;
   const upCache = new Map();
   let upRevision = 0;
-  const VALID_QUALITIES = new Set(['standard', 'higher', 'exhigh', 'lossless']);
+  const VALID_QUALITIES = new Set(Object.keys(ne.QUALITY));
   let currentQuality = 'exhigh';
   function normalizeQuality(q) {
     const s = String(q || '').toLowerCase();
@@ -287,6 +287,7 @@ function createProtocols(ctx) {
       invalidateUpstreamAudio();
     }
     ne.setQuality(next);
+    bil.setQuality(next);
     return next;
   }
 
@@ -404,14 +405,14 @@ function createProtocols(ctx) {
 
   function registerBilProtocol() {
     handleAudioProtocol('bilaudio', async request => {
-      const { bvid, cid } = parseBilId(request.url);
+      const { bvid, cid, quality } = parseBilId(request.url);
       if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) {
         return new Response('bad id', { status: 400, headers: { 'x-bil-reason': 'BIL_BAD_ID' } });
       }
 
       let info;
       try {
-        info = await bil.playUrl(bvid, cid);
+        info = await bil.playUrl(bvid, cid, normalizeQuality(quality || currentQuality));
       } catch (e) {
         // 需要会员 / 无音轨：回 404 + 原因，渲染层按 mediaErr 走「跳过并提示」
         return new Response(String((e && e.message) || e), {
@@ -463,7 +464,7 @@ function createProtocols(ctx) {
         if (!h.has('accept-ranges')) h.set('accept-ranges', 'bytes');
         const ct = String(h.get('content-type') || '');
         if (!/^audio\//i.test(ct) && !/^video\//i.test(ct)) {
-          h.set('content-type', info.fallback ? 'video/mp4' : 'audio/mp4');
+          h.set('content-type', info.mime || (info.fallback ? 'video/mp4' : 'audio/mp4'));
         }
         return new Response(proxyBody(res, ctrl, 'bil:' + bvid + ':' + cid), { status: res.status, headers: h });
       }
@@ -509,7 +510,7 @@ function createProtocols(ctx) {
       if (isNeKey(s)) return 'neaudio://s/' + s.slice(3) + qSuffix;
       if (isBilKey(s)) {
         const { bvid, cid } = bilParts(s);
-        return 'bilaudio://s/' + bvid + ':' + cid;
+        return 'bilaudio://s/' + bvid + ':' + cid + qSuffix;
       }
       /* 上游音源（酷狗 / QQ 音乐）的曲目在列表里用前缀 id 存：
        * 播放时映射到 upaudio 协议，由主进程解析直链并带 Referer 代理。 */

@@ -2,6 +2,21 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [1.7.4] - 2026-12-12
+
+### Added（新增）
+
+- **桌面端新增 Hi-Res 最高音质档位**：网易云音乐（`hires → lossless → exhigh`）、QQ 音乐（`RS01` 24-bit FLAC → `F000` → `M800` → `M500`）、哔哩哔哩（`fnval=4048` 优先 Hi-Res FLAC 音轨）与酷狗可选网关均接入 Hi-Res 解析与自动降级。
+- **Android 原生客户端（`android/`，`v1.9.0-beta.1`）**：基于 Jetpack Compose + Media3 构建，与桌面共享 7 组跨端核心黄金向量（`:core-algo` 100% 通过），支持曲库首页、单路由连续形变播放/歌词舞台（含桌面一致的 `>3s` 间奏 `…` 呼吸动效）、网易云/QQ音乐/哔哩哔哩官方扫码登录与在线歌单写入、Hi-Res 无缝切档、音量/输出设备/睡眠定时面板、局域网双向互传及 GitHub 应用内检查更新（API 优先 + Atom 回退 + SHA-256 校验）；开启 R8 与 ABI 拆分后正式签名 `arm64-v8a` APK 体积仅 `2.44 MB`。
+
+### Fixed（修复）
+
+- **桌面端 GitHub 更新器跳过纯 APK 发布**：`player/updater.js` 在 API（`per_page=30`）与 Atom 回退路径中均仅筛选含 `.exe` 资产的 Release，避免 Android 端独立发小版本时误触发 Windows 更新提示；新增 `player/tools/test-updater.mjs` 并纳入 CI。
+
+### Changed（变更）
+
+- **桌面端音质浮层精简**：移除「来源」「请求音质」「编码」「是否无损」「ReplayGain」与冗余提示文案，并调整 `Hi-Res` 单行排版，保留「实际码率」「时长」「歌词」与换源匹配。
+
 ## [1.7.3] - 2026-12-10
 
 ### Added（新增）

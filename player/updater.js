@@ -175,7 +175,7 @@ function createUpdater({ app, net, shell, userDir, getUpdatesDir, sendProgress, 
 
   async function fetchViaApi() {
     const repo = getRepo();
-    const url = `${getApiBase()}/repos/${repo}/releases?per_page=10`;
+    const url = `${getApiBase()}/repos/${repo}/releases?per_page=30`;
     const res = await fetchWithTimeout(url, {
       headers: { Accept: 'application/vnd.github+json' }
     });
@@ -209,7 +209,7 @@ function createUpdater({ app, net, shell, userDir, getUpdatesDir, sendProgress, 
       };
       base.version = resolveReleaseVersion(base);
       return base;
-    });
+    }).filter(rel => pickBestAsset(rel.assets, isPortable()) != null);
 
     // 选出语义化版本号最高的发布（版本相同时优先正式版而非预发布）
     normalized.sort((a, b) => {
@@ -218,7 +218,7 @@ function createUpdater({ app, net, shell, userDir, getUpdatesDir, sendProgress, 
       if (a.prerelease !== b.prerelease) return a.prerelease ? 1 : -1;
       return String(b.publishedAt).localeCompare(String(a.publishedAt));
     });
-    return normalized[0];
+    return normalized[0] || null;
   }
 
   async function fetchExpandedAssets(repo, tag) {
@@ -260,38 +260,39 @@ function createUpdater({ app, net, shell, userDir, getUpdatesDir, sendProgress, 
       throw err;
     }
     const xml = await res.text();
-    const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)].slice(0, 6);
-    if (!entries.length) return null;
-
-    const candidates = [];
-    for (const em of entries) {
+    let entryCount = 0;
+    let assetChecks = 0;
+    let latest = null;
+    for (const em of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)) {
+      if (entryCount++ === 20 || assetChecks === 12) break;
       const block = em[1];
       const hrefM = /<link[^>]+href="([^"]+)"/i.exec(block);
       const htmlUrl = hrefM ? hrefM[1] : `${web}/${repo}/releases`;
       const tagM = /\/releases\/tag\/([^/?#]+)/i.exec(htmlUrl);
       const tag = tagM ? decodeURIComponent(tagM[1]) : '';
       if (!tag) continue;
+      assetChecks++;
+      const assets = await fetchExpandedAssets(repo, tag);
+      if (!pickBestAsset(assets, isPortable())) continue;
       const titleM = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(block);
       const updM = /<updated>([\s\S]*?)<\/updated>/i.exec(block);
       const contentM = /<content[^>]*>([\s\S]*?)<\/content>/i.exec(block);
-      candidates.push({
+      const candidate = {
         tag,
         title: decodeHtml(titleM ? titleM[1] : tag),
         notes: decodeHtml(contentM ? contentM[1] : ''),
         publishedAt: updM ? updM[1].trim() : '',
         htmlUrl,
         prerelease: false,
-        assets: [],
+        assets,
         source: 'atom'
-      });
+      };
+      candidate.version = resolveReleaseVersion(candidate);
+      if (!latest || (candidate.version && (!latest.version || compareSemver(candidate.version, latest.version) > 0))) {
+        latest = candidate;
+      }
     }
-    if (!candidates.length) return null;
-
-    // 优先拉取最新一条的资产列表（避免一次拉太多页）
-    const top = candidates[0];
-    top.assets = await fetchExpandedAssets(repo, top.tag);
-    top.version = resolveReleaseVersion(top);
-    return top;
+    return latest;
   }
 
   async function check() {

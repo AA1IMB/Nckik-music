@@ -8,7 +8,8 @@ const QUALITY_LIST = [
   { k: 'standard', name: '标准', hint: '128 kbps · MP3' },
   { k: 'higher', name: '较高', hint: '192 kbps · MP3' },
   { k: 'exhigh', name: '极高', hint: '320 kbps · MP3' },
-  { k: 'lossless', name: '无损', hint: 'FLAC · 需账号有权限' }
+  { k: 'lossless', name: '无损', hint: 'FLAC' },
+  { k: 'hires', name: 'Hi-Res', hint: 'FLAC 24-bit' }
 ];
 const QUALITY_NAME = QUALITY_LIST.reduce((m, q) => (m[q.k] = q.name, m), {});
 const curQuality = () => (QUALITY_NAME[S.settings && S.settings.quality] ? S.settings.quality : 'exhigh');
@@ -27,12 +28,6 @@ function registerQualitySource(def) {
 }
 window.registerQualitySource = registerQualitySource;
 const qualitySourceOf = k => (k ? QUALITY_SOURCES.find(s => s.match(k)) || null : null);
-const trackSourceLabel = k => {
-  const qs = qualitySourceOf(k);
-  if (qs) return qs.label;
-  if (isBil(k)) return '哔哩哔哩';
-  return '本地文件';
-};
 
 function renderFmtPopover() {
   renderQualityList();
@@ -42,33 +37,24 @@ function renderFmtPopover() {
   const note = $('#fmtNote');
   if (!k) {
     $('#fmtList').innerHTML = '';
-    if (note) note.textContent = '选一个档位，之后播放的在线曲目（网易云 / QQ 音乐等）按它解析；本地文件不受影响。';
+    if (note) {
+      note.textContent = '';
+      note.hidden = !note.textContent;
+    }
     return;
   }
 
-  const qs = qualitySourceOf(k);
-  const rows = [['来源', trackSourceLabel(k)]];
-  if (qs) {
-    rows.push(['请求音质', QUALITY_NAME[curQuality()]]);
-    rows.push(['实际码率', k.bitrate ? `${Math.round(k.bitrate / 1000)} kbps` : '—']);
-    rows.push(['编码', k.codec || '—']);
-    rows.push(['是否无损', k.lossless ? '是' : '否']);
-  } else {
-    // 只有本地文件展示原始采样率/位深元数据
-    rows.push(['编码', k.codec || '—']);
+  const local = isLocalFile(k);
+  const rows = [];
+  if (local) {
     rows.push(['采样率', k.sampleRate ? `${k.sampleRate} Hz` : '—']);
     rows.push(['位深', k.bitDepth ? `${k.bitDepth} bit` : '—']);
-    rows.push(['码率', k.bitrate ? `${Math.round(k.bitrate / 1000)} kbps` : '—']);
-    rows.push(['是否无损', k.lossless ? '是' : '否']);
   }
+  const bitrate = k.bitrate ? `${Math.round(k.bitrate / 1000)} kbps` : '—';
+  rows.push([local ? '码率' : '实际码率', bitrate]);
   const duration = k === original ? k.duration : pbDuration() || k.duration;
   rows.push(['时长', duration ? fmt(duration) : '未知']);
   rows.push(['歌词', S.lyricSrc || '无']);
-  const rg = playbackRg(k, S.excl.active);
-  const rgText = rg.bypassed ? 'Bit-Perfect 已跳过'
-    : rg.active ? `${rg.db > 0 ? '+' : ''}${rg.db.toFixed(1)} dB（${rg.mode === 'album' ? '专辑' : '单曲'}）`
-      : (S.settings.replayGain === 'off' ? '关闭' : '无响度增益标签');
-  rows.push(['ReplayGain', rgText]);
   if (S.excl && S.excl.active && S.excl.info) {
     const xi = S.excl.info;
     rows.push(['输出链路', `WASAPI 独占（${xi.driverMode === 'timer' ? '定时' : '事件驱动'}）`]);
@@ -95,13 +81,17 @@ function renderFmtPopover() {
     .join('');
 
   if (note) {
-    note.textContent = !qs
-      ? (isBil(k)
-          ? '哔哩哔哩曲目按视频原音轨播放，音质档位仅作用于支持分档的在线音源。'
-          : '本地文件按文件本身播放，音质档位作用于网易云 / QQ 音乐等在线曲目。')
-      : k.downgraded
-        ? `账号没有「${QUALITY_NAME[curQuality()]}」权限，已按实际可用的 ${k.lossless && k.codec === 'FLAC' ? 'FLAC 无损' : `${Math.round((k.bitrate || 0) / 1000)} kbps`} 播放。`
-        : '显示的是接口实际返回的码率与格式，不是宣传参数。';
+    if (local) {
+      note.textContent = '本地文件按原文件播放。';
+    } else if (isBil(k)) {
+      note.textContent = '哔哩哔哩在无损和 Hi-Res 档位优先播放可用的 FLAC 音轨。';
+    } else if (k.downgraded) {
+      const actual = k.lossless && k.codec === 'FLAC' ? 'FLAC 无损' : (k.bitrate ? bitrate : '');
+      note.textContent = `未取得「${QUALITY_NAME[curQuality()]}」音质，已按可用音质${actual ? ' ' + actual : ''}播放。`;
+    } else {
+      note.textContent = '';
+    }
+    note.hidden = !note.textContent;
   }
 }
 

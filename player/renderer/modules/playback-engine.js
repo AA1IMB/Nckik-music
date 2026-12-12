@@ -83,8 +83,8 @@ async function setQuality(q) {
   const k = curTrack();
   const playbackTrack = playbackTrackOf(k);
   const qs = qualitySourceOf(playbackTrack);
-  if (!k || !qs) {
-    toast(`音质：${QUALITY_NAME[next]}` + (k ? (isBil(playbackTrack) ? ' · 哔哩哔哩按原音轨播放' : ' · 本地文件按原文件播放') : ''));
+  if (!k || (!qs && !isBil(playbackTrack))) {
+    toast(`音质：${QUALITY_NAME[next]}` + (k ? ' · 本地文件按原文件播放' : ''));
     return;
   }
   await applyQuality(k);
@@ -94,6 +94,7 @@ async function applyQuality(k) {
   const seq = ++qualSeq;                 // 连点两档时只认最后一次
   const loading = loadSeq;
   const playbackTrack = playbackTrackOf(k);
+  const bil = isBil(playbackTrack);
   const stillCurrent = () => seq === qualSeq && loadSeq === loading && curTrack() === k;
   const at = pbTime();
   const wasPlaying = !pbPaused() && (S.excl.active ? true : !audio.ended);
@@ -101,9 +102,10 @@ async function applyQuality(k) {
 
   let info;
   try {
-    info = (window.api && window.api.resolveQuality)
-      ? await window.api.resolveQuality(playbackTrack.path, target)
-      : await window.api.neUrl(netIdOf(playbackTrack), target);
+    info = bil ? await resolvePlaybackInfo(playbackTrack)
+      : (window.api && window.api.resolveQuality)
+        ? await window.api.resolveQuality(playbackTrack.path, target)
+        : await window.api.neUrl(netIdOf(playbackTrack), target);
   } catch (e) {
     info = { ok: false, error: { message: String((e && e.message) || e) } };
   }
@@ -133,17 +135,19 @@ async function applyQuality(k) {
   paintMeta();
   renderFmtPopover();
 
-  const actualLabel = (info.lossless && String(info.codec || '').toUpperCase() === 'FLAC')
-    ? '无损 FLAC'
-    : `${Math.round((info.bitrate || 0) / 1000)} kbps`;
+  const codec = String(info.codec || '').toUpperCase();
+  const actualLabel = info.level === 'hires' ? ['Hi-Res', codec].filter(Boolean).join(' ')
+    : info.lossless && codec === 'FLAC' ? '无损 FLAC'
+      : info.bitrate ? `${Math.round(info.bitrate / 1000)} kbps` : codec;
+  const message = info.downgraded
+    ? `已切到${QUALITY_NAME[target]} · 实际音质 ${actualLabel}`
+    : `音质：${QUALITY_NAME[target]} · ${actualLabel}`;
 
   if (shouldUseExclusive(playbackTrack)) {
     await playAt(S.i, { autoplay: wasPlaying, seekTo: at });
     if (seq !== qualSeq || curTrack() !== k) return;
     paintMeta();
-    toast(info.downgraded
-      ? `已切到${QUALITY_NAME[target]} · 账号只能取到 ${actualLabel}`
-      : `音质：${QUALITY_NAME[target]} · ${actualLabel}`);
+    toast(message);
     return;
   }
 
@@ -165,9 +169,7 @@ async function applyQuality(k) {
   if (!stillCurrent()) return;
   paintMeta();
 
-  toast(info.downgraded
-    ? `已切到${QUALITY_NAME[target]} · 账号只能取到 ${actualLabel}`
-    : `音质：${QUALITY_NAME[target]} · ${actualLabel}`);
+  toast(message);
 }
 
 let fmtFallbackSearch = null;
@@ -295,7 +297,7 @@ function playGuarded(ms = PLAY_TIMEOUT) {
 async function resolvePlaybackInfo(track) {
   try {
     if (isNet(track)) return await window.api.neUrl(netIdOf(track), curQuality());
-    if (isBil(track)) return await window.api.bilUrl(bilBvidOf(track), bilCidOf(track));
+    if (isBil(track)) return await window.api.bilUrl(bilBvidOf(track), bilCidOf(track), curQuality());
     return await window.api.resolveQuality(track.path, curQuality());
   } catch (e) {
     return { ok: false, error: { message: e?.message || '暂时无法播放' } };
@@ -304,7 +306,7 @@ async function resolvePlaybackInfo(track) {
 
 function applyStreamInfo(track, info) {
   if (info.codec) track.codec = info.codec;
-  if (info.bitrate) track.bitrate = info.bitrate;
+  if (typeof info.bitrate === 'number') track.bitrate = info.bitrate;
   if (typeof info.lossless === 'boolean') track.lossless = info.lossless;
   track.level = info.level || '';
   track.downgraded = !!info.downgraded;
@@ -862,7 +864,7 @@ function prefetchNext(force = false) {
     if (nxt.coverUrl) loadArt(nxt).catch(() => {});
   } else if (isBil(nxt)) {
     const bv = bilBvidOf(nxt);
-    if (bv && window.api.bilUrl) window.api.bilUrl(bv, bilCidOf(nxt)).catch(() => {});
+    if (bv && window.api.bilUrl) window.api.bilUrl(bv, bilCidOf(nxt), curQuality()).catch(() => {});
     if (nxt.coverUrl) loadArt(nxt).catch(() => {});
   } else if (/^(kg|qq):/.test(String(nxt.path))) {
     if (window.api.accMeta) window.api.accMeta(nxt.path, nxt.albumMid || albumMidOf(nxt, 'qq')).catch(() => {});

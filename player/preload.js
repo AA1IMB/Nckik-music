@@ -46,7 +46,7 @@ contextBridge.exposeInMainWorld('api', {
   /* 哔哩哔哩：搜索 / 详情 / 取流预检 / 封面 / 登录（扫码或 Cookie） */
   bilSearch: (q, limit) => ipcRenderer.invoke('bil:search', { q, limit }),
   bilView: (bvid) => ipcRenderer.invoke('bil:view', bvid),
-  bilUrl: (bvid, cid) => ipcRenderer.invoke('bil:url', bvid, cid),
+  bilUrl: (bvid, cid, quality) => ipcRenderer.invoke('bil:url', bvid, cid, quality),
   bilFavs: () => ipcRenderer.invoke('bil:favs'),
   bilFavList: (mediaId, page) => ipcRenderer.invoke('bil:favList', mediaId, page),
   bilCover: (url, size) => ipcRenderer.invoke('bil:cover', url, size),

@@ -174,6 +174,35 @@ test('网易云底层使用注入的 fetch、凭证及时间', async t => {
   assert.equal(net.calls.length, 2);
 });
 
+test('网易云 Hi-Res 支持高阶档位，并按 v1 无损、v0 顺序回退', async t => {
+  const scenarios = ['hires', 'jyeffect', 'sky', 'jymaster', 'lossless', 'v0'];
+  const net = mockFetch(t, url => {
+    const scenario = scenarios[JSON.parse(url.searchParams.get('ids'))[0] - 1];
+    const level = url.searchParams.get('level');
+    if (level) assert.equal(url.searchParams.get('encodeType'), 'flac');
+    if ((level === 'hires' && ['lossless', 'v0'].includes(scenario))
+      || (level === 'lossless' && scenario === 'v0')) return json({ data: [{ code: 404, url: null }] });
+    if (!level) assert.equal(url.searchParams.get('br'), '1999000');
+    return json({ data: [{
+      url: 'https://audio.test/ne.flac', level: scenario === 'v0' ? undefined : scenario,
+      type: 'flac', br: scenario === 'v0' ? 1200000 : 950000
+    }] });
+  });
+  const source = createNeteaseSource(deps({ fetch: net.fetch }));
+  const registry = createSourceRegistry({ providers: [source] });
+  for (const [i, scenario] of scenarios.entries()) {
+    const id = String(i + 1);
+    const stream = await source.resolveStream(id, { quality: 'hires' });
+    const legacy = await registry.resolveQuality('ne:' + id, 'hires');
+    assert.equal(stream.quality, scenario === 'lossless' ? 'lossless' : 'hires');
+    assert.equal(legacy.level, scenario === 'v0' ? 'hires' : scenario);
+    assert.equal(legacy.codec, 'FLAC');
+    assert.equal(legacy.downgraded, scenario === 'lossless');
+  }
+  assert.deepEqual(net.calls.map(({ url }) => url.searchParams.get('level')),
+    ['hires', 'hires', 'hires', 'hires', 'hires', 'lossless', 'hires', 'lossless', null]);
+});
+
 test('网易云配词搜索只请求搜索接口，普通搜索继续补封面', async t => {
   const brief = { id: 123, name: TITLE, artists: [{ name: ARTIST }], duration: 180_000 };
   const net = mockFetch(t, url => {
@@ -285,6 +314,38 @@ test('B 站底层使用注入的 fetch、md5、时间及 Cookie', async t => {
   assert.equal(net.calls.length, 2);
 });
 
+test('B 站在无损和 Hi-Res 档位优先取 FLAC，普通视频保留最高码率 AAC', async t => {
+  const net = mockFetch(t, url => {
+    if (url.pathname.endsWith('/nav')) {
+      return json({ code: 0, data: { wbi_img: { img_url: 'https://test/a.png', sub_url: 'https://test/b.png' } } });
+    }
+    assert.equal(url.pathname, '/x/player/wbi/playurl');
+    assert.equal(url.searchParams.get('fnval'), '4048');
+    return json({ code: 0, data: { dash: {
+      audio: [
+        { id: 1, bandwidth: 64000, baseUrl: 'https://audio.test/low.m4s' },
+        { id: 2, bandwidth: 192000, baseUrl: 'https://audio.test/high.m4s' }
+      ],
+      flac: url.searchParams.get('cid') === '42'
+        ? { audio: { bandwidth: 1800000, baseUrl: 'https://audio.test/flac.m4s' } } : null
+    } } });
+  });
+  const source = createBilibiliSource(deps({ fetch: net.fetch }));
+  const standard = await source.resolveStream(BV, { cid: 42, quality: 'standard' });
+  assert.equal(standard.url, 'https://audio.test/high.m4s');
+  for (const quality of ['lossless', 'hires']) {
+    const stream = await source.resolveStream(BV, { cid: 42, quality });
+    assert.equal(stream.url, 'https://audio.test/flac.m4s');
+    assert.equal(stream.codec, 'FLAC');
+    assert.equal(stream.quality, 'hires');
+    assert.equal(stream.lossless, true);
+  }
+  const ordinary = await source.resolveStream(BV, { cid: 43, quality: 'hires' });
+  assert.equal(ordinary.url, 'https://audio.test/high.m4s');
+  assert.equal(ordinary.codec, 'AAC');
+  assert.equal(ordinary.lossless, false);
+});
+
 test('酷狗上游网关、客户端权限、免费链路与付费拦截', async t => {
   const digestInputs = [];
   let scenario = 'gateway';
@@ -327,6 +388,35 @@ test('酷狗上游网关、客户端权限、免费链路与付费拦截', async
   await assert.rejects(source.resolveStream(KG_HASH), { code: 'E_NO_COPYRIGHT', legacyCode: 'E_NO_COPYRIGHT' });
   await assert.rejects(source.resolveStream(KG_HASH, { requireCredential: true }), { code: 'E_AUTH_REQUIRED' });
   assert.equal(net.calls.length, 5);
+});
+
+test('酷狗 Hi-Res 优先查询网关 hires 和 flac，免费接口仍可回退至 320k', async t => {
+  let available = 'hires';
+  const net = mockFetch(t, url => {
+    if (url.hostname === 'gateway.test') {
+      const quality = url.searchParams.get('quality');
+      return json({ data: { url: quality === available ? 'https://audio.test/kg.flac' : '' } });
+    }
+    assert.equal(url.searchParams.get('cmd'), 'playInfo');
+    return json({ url: 'https://audio.test/kg.mp3' });
+  });
+  const source = createKugouSource(deps({
+    fetch: net.fetch, getUpstreamConfig: () => ({ baseUrl: 'https://gateway.test' })
+  }));
+  const hires = await source.resolveStream(KG_HASH, { quality: 'hires' });
+  assert.equal(hires.quality, 'hires');
+  assert.equal(hires.codec, 'FLAC');
+  available = 'flac';
+  const lossless = await source.resolveStream(KG_HASH, { quality: 'hires' });
+  assert.equal(lossless.quality, 'lossless');
+  assert.equal(lossless.lossless, true);
+  assert.equal(lossless.downgraded, true);
+  available = '';
+  const fallback = await source.resolveStream(KG_HASH, { quality: 'hires' });
+  assert.equal(fallback.bitrateKbps, 320);
+  assert.equal(fallback.downgraded, true);
+  assert.deepEqual(net.calls.map(({ url }) => url.searchParams.get('quality')),
+    ['hires', 'hires', 'flac', 'hires', 'flac', '320', null]);
 });
 
 test('酷狗歌单、搜索、VIP 及歌词复用底层注入', async t => {
@@ -397,6 +487,15 @@ test('QQ GetVkey 展开四个 CDN、标注试听及保留旧取流接口', async
   assert.deepEqual(high.urls, ['sjy6', 'isure', 'dl', 'ws'].map(host => `https://${host}.stream.qqmusic.qq.com/audio?p=1`));
   const legacy = await legacyStreams.qqResolve(QQ_MID, QQ_CRED.extra, 'lossless', options);
   assert.deepEqual(Object.keys(legacy), ['url', 'quality', 'codec', 'bitrate', 'lossless', 'level', 'requested', 'downgraded', 'ext', 'headers']);
+  const downgraded = await source.resolveStream(QQ_MID, { quality: 'hires' });
+  assert.equal(downgraded.quality, 'lossless');
+  assert.equal(downgraded.downgraded, true);
+  assert.deepEqual(downgraded.tried, ['hires']);
+  filePrefix = 'RS01';
+  const hires = await source.resolveStream(QQ_MID, { quality: 'hires' });
+  assert.equal(hires.quality, 'hires');
+  assert.equal(hires.bitrateKbps, 1800);
+  assert.equal(hires.downgraded, false);
   preview = false;
   filePrefix = 'M800';
   const mp3 = await source.resolveStream(QQ_MID, { quality: 'lossless' });
@@ -849,4 +948,28 @@ test('桌面 IPC 与代理在纯 Node 中保持响应格式和 90 秒缓存', as
   assert.equal((await call('lyric:search', { title: TITLE })).items[0].key, 'ne:123');
   assert.equal((await call('lyric:fetchCandidate', { key: 'ne:123' })).source, '网易云');
   assert.equal((await call('lyric:fetchCandidate', { key: 'kg:' + KG_HASH })).error.code, 'E_LYRIC_KEY');
+
+  const hiRes = await call('quality:resolve', { key, quality: 'hires' });
+  assert.equal(hiRes.level, 'hires');
+  assert.equal(hiRes.bitrate, 1800000);
+  assert.equal(call('media:url', key), 'upaudio://s/qqapp/' + QQ_MID + '?q=hires');
+
+  const bil = require('../bilibili');
+  t.after(() => bil.setQuality('exhigh'));
+  t.mock.method(bil, 'playUrl', async (bvid, cid, quality) => {
+    assert.deepEqual([bvid, cid, quality], [BV, 42, 'hires']);
+    return {
+      urls: ['https://audio.test/bil.flac'], br: 1800, mime: 'audio/flac',
+      codec: 'FLAC', level: 'hires', lossless: true, trackId: 30251, duration: 180
+    };
+  });
+  ctx.sourceRegistry.register(createBilibiliSource(deps({ api: bil })));
+  ctx.protocols.registerBilProtocol();
+  const bilInfo = await call('bil:url', BV, 42, 'hires');
+  assert.deepEqual([bilInfo.codec, bilInfo.level, bilInfo.bitrate, bilInfo.lossless], ['FLAC', 'hires', 1800000, true]);
+  const bilUrl = call('media:url', 'bil:' + BV + ':42');
+  assert.equal(bilUrl, 'bilaudio://s/' + BV + ':42?q=hires');
+  const bilResponse = await protocols.get('bilaudio')(new Request(bilUrl, { headers: { Range: 'bytes=0-1' } }));
+  assert.equal(bilResponse.headers.get('content-type'), 'audio/flac');
+  assert.equal(await bilResponse.text(), 'ok');
 });

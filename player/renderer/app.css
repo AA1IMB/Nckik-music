@@ -703,7 +703,7 @@ body.no-tr .ln .tr { display: none; }
   cursor: pointer; transition: background .15s;
 }
 .qopt:hover { background: var(--card); }
-.qopt .qn { flex: none; width: 42px; font-weight: 500; }
+.qopt .qn { flex: none; width: 54px; white-space: nowrap; font-weight: 500; }
 .qopt .qs { flex: 1; font-size: var(--fs-xs); color: var(--fg3); font-variant-numeric: tabular-nums; }
 .qopt .qk { width: 14px; display: grid; place-items: center; color: var(--ac, #aaa); opacity: 0; transition: opacity .15s; }
 .qopt .qk svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

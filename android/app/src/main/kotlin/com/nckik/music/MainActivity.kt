@@ -1,0 +1,174 @@
+package com.nckik.music
+
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.lifecycle.lifecycleScope
+import com.nckik.music.audio.RhythmFrame
+import com.nckik.music.ui.MainViewModel
+import com.nckik.music.ui.PlayerStageScreen
+import com.nckik.music.ui.audioPermission
+import com.nckik.music.ui.sheets.SettingsActions
+import com.nckik.music.ui.theme.NckikTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: MainViewModel by viewModels()
+
+    private val audioPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            viewModel.scanLibrary()
+        } else {
+            viewModel.notify("未获得音频权限，仍可添加目录")
+        }
+    }
+
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    // 只读目录仍能扫描，匹配的歌词保存到应用目录。
+                }
+                viewModel.addSafFolder(uri)
+            } catch (_: SecurityException) {
+                viewModel.notify("无法保留此目录的读取权限")
+            }
+        }
+    }
+
+    private val openTheme = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        readDocument(it, viewModel::importThemeJson)
+    }
+
+    private val openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        readDocument(it, viewModel::importBackupJson)
+    }
+
+    private val saveTheme = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        writeDocument(it, viewModel::exportThemeJson)
+    }
+
+    private val saveBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        writeDocument(it, viewModel::exportBackupJson)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+
+        val actions = SettingsActions(
+            onScan = {
+                if (viewModel.hasAudioPermission()) viewModel.scanLibrary()
+                else audioPermissionRequest.launch(audioPermission)
+            },
+            onAddFolder = { pickFolder.launch(null) },
+            onRemoveFolder = { viewModel.removeSafFolder(it) },
+            onImportTheme = { openTheme.launch(jsonMimeTypes) },
+            onExportTheme = { saveTheme.launch("nckik.nckik-theme.json") },
+            onImportBackup = { openBackup.launch(jsonMimeTypes) },
+            onExportBackup = { saveBackup.launch("nckik.nckik-backup.json") },
+        )
+
+        setContent {
+            val collected = viewModel.uiState.collectAsState()
+            // 律动帧仅在绘制阶段读取，采样更新不会触发整个舞台重组。
+            val state by remember {
+                derivedStateOf(structuralEqualityPolicy()) { collected.value.copy(rhythmFrame = RhythmFrame.SILENT) }
+            }
+            val rhythmFrame = remember { { collected.value.rhythmFrame } }
+            NckikTheme(state.settings, state.playback.coverAccent) {
+                PlayerStageScreen(state, rhythmFrame, viewModel, actions)
+                state.importPreview?.let { message ->
+                    AlertDialog(
+                        onDismissRequest = viewModel::dismissImport,
+                        title = { Text("确认导入") },
+                        text = { Text(message) },
+                        confirmButton = { TextButton(onClick = viewModel::confirmImport) { Text("导入") } },
+                        dismissButton = { TextButton(onClick = viewModel::dismissImport) { Text("取消") } },
+                    )
+                }
+            }
+            LaunchedEffect(state.toast) {
+                state.toast?.let {
+                    Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show()
+                    viewModel.consumeToast()
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.setUiVisible(true)
+    }
+
+    override fun onStop() {
+        viewModel.setUiVisible(false)
+        super.onStop()
+    }
+
+    private fun readDocument(uri: Uri?, onRead: (String) -> Unit) {
+        if (uri == null) return
+        lifecycleScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    requireNotNull(contentResolver.openInputStream(uri)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                onRead(text)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                viewModel.notify("无法读取导入文件")
+            }
+        }
+    }
+
+    private fun writeDocument(uri: Uri?, encode: suspend () -> String) {
+        if (uri == null) return
+        lifecycleScope.launch {
+            try {
+                val text = encode()
+                withContext(Dispatchers.IO) {
+                    requireNotNull(contentResolver.openOutputStream(uri, "wt")).use { output ->
+                        output.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                viewModel.notify("文件已导出")
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                viewModel.notify("无法写入导出文件")
+            }
+        }
+    }
+
+    private companion object {
+        val jsonMimeTypes = arrayOf("application/json", "text/plain", "application/octet-stream")
+    }
+}

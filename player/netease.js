@@ -55,9 +55,10 @@ function createNeteaseApi(deps = {}) {
     standard: { label: '标准', level: 'standard', br: 128000 },
     higher: { label: '较高', level: 'higher', br: 192000 },
     exhigh: { label: '极高', level: 'exhigh', br: 320000 },
-    lossless: { label: '无损', level: 'lossless', br: 999000 }
+    lossless: { label: '无损', level: 'lossless', br: 999000 },
+    hires: { label: 'Hi-Res', level: 'hires', br: 1999000 }
   };
-  const QUALITY_RANK = { standard: 0, higher: 1, exhigh: 2, lossless: 3 };
+  const QUALITY_RANK = { standard: 0, higher: 1, exhigh: 2, lossless: 3, hires: 4, jyeffect: 4, sky: 4, jymaster: 4 };
   let quality = 'exhigh';
 
   const qualityOf = q => (Object.prototype.hasOwnProperty.call(QUALITY, q) ? q : 'exhigh');
@@ -383,7 +384,7 @@ function createNeteaseApi(deps = {}) {
     const j = await getJSON(
       '/api/song/enhance/player/url/v1?ids=' + encodeURIComponent('[' + sid + ']')
       + '&level=' + lv.level
-      + '&encodeType=' + (lv.level === 'lossless' ? 'flac' : 'mp3')
+      + '&encodeType=' + (QUALITY_RANK[lv.level] >= QUALITY_RANK.lossless ? 'flac' : 'mp3')
     );
     return (Array.isArray(j.data) ? j.data : [])[0] || null;
   }
@@ -414,11 +415,15 @@ function createNeteaseApi(deps = {}) {
       if (!d) { d = await fetchUrlV0(sid, lv).catch(() => null); via = 'v0'; }
       if (!d) throw e;
     }
-    if (!d || !d.url) {
-      // v1 回空数据（极少见）也试一次 v0，避免因为接口小改版导致整首放不出来
-      if (d && !d.url && via === 'v1' && !num(d.code)) {
+    if (!d?.url && via === 'v1') {
+      if (lv.level === 'hires') {
+        const lossless = await fetchUrlV1(sid, QUALITY.lossless).catch(() => null);
+        if (lossless?.url) d = lossless;
+      }
+      // Hi-Res 的两次 v1 请求都没有地址时，继续尝试 v0。
+      if (!d?.url && (lv.level === 'hires' || (d && !num(d.code)))) {
         const alt = await fetchUrlV0(sid, lv).catch(() => null);
-        if (alt && alt.url) { d = alt; via = 'v0'; }
+        if (alt?.url) d = alt;
       }
     }
     if (!d || !d.url) {
@@ -434,7 +439,7 @@ function createNeteaseApi(deps = {}) {
       type: String(d.type || '').toLowerCase(),
       level: actual,
       requested: lv.level,
-      // 请求「无损」却拿到 320k 是无权限降级，界面要说清楚，而不是继续写「无损」
+      // 按接口实际返回的档位判断是否降级
       downgraded: (QUALITY_RANK[actual] ?? 3) < QUALITY_RANK[lv.level],
       size: num(d.size),
       freeTrial: Boolean(d.freeTrialInfo),
@@ -447,6 +452,7 @@ function createNeteaseApi(deps = {}) {
   }
 
   function inferLevel(br) {
+    if (br >= 1200000) return 'hires';
     if (br >= 900000) return 'lossless';
     if (br >= 300000) return 'exhigh';
     if (br >= 180000) return 'higher';

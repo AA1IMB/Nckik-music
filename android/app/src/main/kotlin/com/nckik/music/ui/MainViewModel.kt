@@ -1,0 +1,963 @@
+package com.nckik.music.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.nckik.music.audio.PlaybackController
+import com.nckik.music.audio.PlaybackUiState
+import com.nckik.music.audio.RhythmFrame
+import com.nckik.music.core.PlaylistCodec
+import com.nckik.music.core.Lyrics
+import com.nckik.music.core.Theme
+import com.nckik.music.data.AppPreferencesStore
+import com.nckik.music.data.AppSettingsState
+import com.nckik.music.data.AppUpdater
+import com.nckik.music.data.LanKind
+import com.nckik.music.data.LanMode
+import com.nckik.music.data.LanSessionInfo
+import com.nckik.music.data.LanTarget
+import com.nckik.music.data.LanTransferClient
+import com.nckik.music.data.LanTransferException
+import com.nckik.music.data.LocalLibraryScanner
+import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.UserLists
+import com.nckik.music.data.toOnlineTrack
+import com.nckik.music.data.toOnlinePlayableTrack
+import com.nckik.music.data.toPlayableTrack
+import com.nckik.music.data.toTrackReference
+import com.nckik.music.sources.OnlinePlaylist
+import com.nckik.music.sources.QrLoginSession
+import com.nckik.music.sources.QrPollResult
+import com.nckik.music.sources.RecommendationCard
+import com.nckik.music.sources.RecommendationKind
+import com.nckik.music.sources.SourceErrorCode
+import com.nckik.music.sources.SourceRegistry
+import com.nckik.music.sources.SourceResult
+import com.nckik.music.sources.coverKey
+import com.nckik.music.storage.AccountProfile
+import com.nckik.music.storage.AccountsDisplayState
+import com.nckik.music.storage.MusicSourceId
+import com.nckik.music.storage.SecureCredentialStore
+import com.nckik.music.storage.isValidGatewayUrl
+import com.nckik.music.ui.sheets.WebLoginPlatform
+import java.net.SocketTimeoutException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+@Immutable
+data class SleepTimerState(
+    val active: Boolean = false,
+    val stopAfterCurrentTrack: Boolean = false,
+    val remainingSec: Int = 0,
+    val totalMinutes: Int = 0,
+)
+
+data class MainUiState(
+    val tracks: List<LocalTrack> = emptyList(),
+    val settings: AppSettingsState = AppSettingsState(),
+    val userLists: UserLists = JsonObject(emptyMap()),
+    val playback: PlaybackUiState = PlaybackUiState(),
+    val rhythmFrame: RhythmFrame = RhythmFrame.SILENT,
+    val loading: Boolean = true,
+    val scanning: Boolean = false,
+    val toast: String? = null,
+    val importPreview: String? = null,
+    val accounts: AccountsDisplayState = AccountsDisplayState(),
+    val sleepTimer: SleepTimerState = SleepTimerState(),
+    val matchingLyricsTrackId: String? = null,
+)
+
+internal data class PlaylistDetailState(
+    val card: RecommendationCard,
+    val tracks: List<LocalTrack> = emptyList(),
+    val loading: Boolean = true,
+    val error: String? = null,
+    val loginSource: MusicSourceId? = null,
+)
+
+internal fun localRecommendationTracks(
+    card: RecommendationCard,
+    state: MainUiState,
+    byId: Map<String, LocalTrack>,
+): List<LocalTrack> {
+    val references = when (card.kind) {
+        RecommendationKind.Favorites -> state.userLists.rows("favorites")
+        RecommendationKind.History -> state.userLists.rows("history")
+        RecommendationKind.Playlist -> state.userLists.rows("playlists")
+            .firstOrNull { it.text("id") == card.playlistId }?.rows("tracks").orEmpty()
+        RecommendationKind.LocalTracks -> return state.tracks
+        else -> return emptyList()
+    }
+    return references.mapNotNull { ref ->
+        val id = ref.text("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val remoteCover = ref.text("coverUrl").ifBlank { null }
+        byId[id]?.let { track ->
+            if (track.coverUrl.isNullOrBlank() && remoteCover != null) track.copy(coverUrl = remoteCover) else track
+        }
+            ?: ref.toOnlinePlayableTrack()
+            ?: LocalTrack(id, "", ref.text("title"), ref.text("artist"), ref.text("album"), 0.0,
+                coverUrl = remoteCover, playable = false)
+    }
+}
+
+sealed interface LanPreview {
+    val kind: LanKind
+
+    data class Download(override val kind: LanKind, val summary: String) : LanPreview
+    data class Upload(override val kind: LanKind) : LanPreview
+}
+
+data class LanTransferUiState(
+    val preview: LanPreview? = null,
+    val busyMessage: String? = null,
+    val committing: Boolean = false,
+    val error: String? = null,
+    val result: String? = null,
+)
+
+sealed interface AppUpdateUiState {
+    data object Idle : AppUpdateUiState
+    data object Checking : AppUpdateUiState
+    data object UpToDate : AppUpdateUiState
+    data class Available(val release: AppUpdater.Release) : AppUpdateUiState
+    data class Downloading(val downloadedBytes: Long, val totalBytes: Long) : AppUpdateUiState
+    data class ReadyToInstall(
+        val release: AppUpdater.Release,
+        val download: AppUpdater.DownloadResult,
+        val needsPermission: Boolean = false,
+    ) : AppUpdateUiState
+    data class Error(val message: String, val retryFrom: AppUpdateUiState = Idle) : AppUpdateUiState
+}
+
+internal fun JsonObject.text(key: String): String = (get(key) as? JsonPrimitive)?.content.orEmpty()
+
+internal fun JsonObject.rows(key: String): List<JsonObject> =
+    (get(key) as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+
+internal val streamQualityOptions = listOf("standard" to "标准", "high" to "高品", "lossless" to "无损", "hires" to "Hi-Res")
+
+internal val audioPermission: String
+    get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+    else Manifest.permission.READ_EXTERNAL_STORAGE
+
+class MainViewModel(private val application: Application) : AndroidViewModel(application) {
+    private val store = AppPreferencesStore(application)
+    private val credentialStore = SecureCredentialStore(application)
+    val sourceRegistry = SourceRegistry(credentialStore, store)
+    private val scanner = LocalLibraryScanner
+    private val playback = PlaybackController(application, sourceRegistry = sourceRegistry)
+    private val writes = Mutex()
+    private val scans = Channel<Boolean>(Channel.CONFLATED)
+    private val mutableState = MutableStateFlow(MainUiState())
+    val uiState = mutableState.asStateFlow()
+    private val mutableAppUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
+    val appUpdateState = mutableAppUpdateState.asStateFlow()
+    private var appUpdateDownload: Job? = null
+    private var sleepJob: Job? = null
+    private var sleepTrackId: String? = null
+    private var sleepBoundaryAtArm = 0L
+    private var queueRequest: Job? = null
+    private var recommendationRequest: Job? = null
+    private val mutablePlaylistDetail = MutableStateFlow<PlaylistDetailState?>(null)
+    internal val playlistDetail = mutablePlaylistDetail.asStateFlow()
+    private val mutableRecommendationCovers = MutableStateFlow<Map<Triple<String, String, Long?>, String?>>(emptyMap())
+    internal val recommendationCovers = mutableRecommendationCovers.asStateFlow()
+
+    private enum class FileType { Theme, Backup }
+
+    private data class PendingImport(val type: FileType, val text: String)
+
+    private var pendingImport: PendingImport? = null
+    private data class PendingUpload(val target: LanTarget, val session: LanSessionInfo)
+
+    private val mutableLanState = MutableStateFlow(LanTransferUiState())
+    val lanState = mutableLanState.asStateFlow()
+    private var lanJob: Job? = null
+    private var pendingLanImport: PendingImport? = null
+    private var pendingLanUpload: PendingUpload? = null
+
+    init {
+        viewModelScope.launch {
+            writes.withLock {
+                val (settings, lists, tracks) = io {
+                    Triple(store.loadSettings(), store.loadUserLists(), store.loadLibraryCache())
+                }
+                val accounts = io {
+                    store.updateAccountsDisplayState { state ->
+                        val active = state.selectedSource().takeIf { it in librarySources } ?: MusicSourceId.LOCAL
+                        val profiles = state.profiles.mapValues { (id, profile) ->
+                            val source = MusicSourceId.entries.firstOrNull { it.id == id && it != MusicSourceId.LOCAL }
+                            if (source != null && profile.loggedIn && !credentialStore.hasCredential(source.id)) {
+                                AccountProfile(source.id)
+                            } else profile
+                        }
+                        state.copy(activeSource = active.id, profiles = profiles)
+                    }
+                }
+                mutableState.update {
+                    it.copy(settings = settings, userLists = lists, tracks = tracks, accounts = accounts, loading = false)
+                }
+                playback.applySettings(settings)
+                if (tracks.isEmpty() && (hasAudioPermission() || settings.safFolderUris.isNotEmpty())) {
+                    scans.trySend(false)
+                }
+            }
+            for (announce in scans) runScan(announce)
+        }
+        viewModelScope.launch {
+            var lastError: String? = null
+            playback.state.collect { state ->
+                mutableState.update { it.copy(playback = state) }
+                val target = sleepTrackId
+                val current = state.currentTrack?.id
+                if (target != null && current != null && current != target) finishSleepTimer()
+                if (state.error != null && state.error != lastError) notify(state.error)
+                lastError = state.error
+            }
+        }
+        viewModelScope.launch {
+            playback.rhythmFlow.collect { frame -> mutableState.update { it.copy(rhythmFrame = frame) } }
+        }
+        viewModelScope.launch {
+            playback.sleepBoundaryFlow.collect { boundary ->
+                if (sleepTrackId != null && boundary != sleepBoundaryAtArm) finishSleepTimer()
+            }
+        }
+        viewModelScope.launch { playback.fallbackNoticeFlow.collect(::notify) }
+        viewModelScope.launch {
+            playback.historyRevisionFlow.collect {
+                writes.withLock {
+                    val lists = io { store.loadUserLists() }
+                    mutableState.update { state -> state.copy(userLists = lists) }
+                }
+            }
+        }
+    }
+
+    fun hasAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(application, audioPermission) == PackageManager.PERMISSION_GRANTED
+
+    fun scanLibrary() {
+        scans.trySend(true)
+    }
+
+    private suspend fun runScan(announce: Boolean) {
+        mutableState.update { it.copy(scanning = true) }
+        try {
+            val folders = uiState.value.settings.safFolderUris
+            val hasPermission = hasAudioPermission()
+            val tracks = io {
+                val saf = scanner.scanSafFolders(application, folders)
+                val media = if (hasPermission) scanner.scanMediaStore(application) else emptyList()
+                (saf + media).distinctBy { it.id }.sortedBy { it.title.lowercase() }
+            }
+            writes.withLock {
+                val state = uiState.value
+                if (folders != state.settings.safFolderUris || hasPermission != hasAudioPermission()) return@withLock
+                val rebound = io {
+                    store.saveLibraryCache(tracks)
+                    store.rebindStoredLocalTracks(tracks)
+                }
+                mutableState.update { it.copy(tracks = tracks, userLists = rebound) }
+                if (announce) notify("已扫描 ${tracks.size} 首曲目")
+            }
+        } catch (error: Exception) {
+            reportFailure("扫描曲库失败", error)
+        } finally {
+            mutableState.update { it.copy(scanning = false) }
+        }
+    }
+
+    fun addSafFolder(uri: Uri) = changeFolder(uri, add = true)
+
+    fun removeSafFolder(uri: Uri) = changeFolder(uri, add = false)
+
+    private fun changeFolder(uri: Uri, add: Boolean) = operation("更新曲库目录失败") {
+        val state = uiState.value
+        val folders = state.settings.safFolderUris
+        val rawUri = uri.toString()
+        val updated = if (add) (folders + rawUri).distinct() else folders - rawUri
+        if (updated != folders) saveSettings(state.settings.copy(safFolderUris = updated))
+        if (!add) {
+            io {
+                try {
+                    val resolver = application.contentResolver
+                    val permission = resolver.persistedUriPermissions.firstOrNull { it.uri == uri }
+                    val flags = (if (permission?.isReadPermission == true) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                        (if (permission?.isWritePermission == true) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                    if (flags != 0) resolver.releasePersistableUriPermission(uri, flags)
+                } catch (_: SecurityException) {
+                    // 已撤销的目录授权无需再次释放。
+                }
+            }
+        }
+        scans.trySend(true)
+    }
+
+    fun playTrackInQueue(tracks: List<LocalTrack>, index: Int, fromDiscovery: Boolean = false) {
+        val track = tracks.getOrNull(index) ?: return
+        queueRequest?.cancel()
+        val video = track.takeIf { it.isOnline }?.toOnlineTrack()?.takeIf { it.sourceId == MusicSourceId.BILIBILI.id }
+        val bvid = video?.bvid
+        if (bvid != null && (fromDiscovery || track.pageCount > 1 || (video.cid ?: 0) <= 0) && track.playable) {
+            queueRequest = viewModelScope.launch {
+                val result = withTimeoutOrNull(15_000) { sourceRegistry.resolveMultiPages(bvid) }
+                val pages = result?.data.orEmpty().map { it.copy(pageCount = 1).toPlayableTrack() }
+                if (pages.size == 1) {
+                    submitTrackQueue(tracks.mapIndexed { i, queued -> if (i == index) pages.single() else queued }, index)
+                } else if (pages.isNotEmpty()) {
+                    val start = pages.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                    submitTrackQueue(pages, start)
+                } else {
+                    if (track.pageCount > 1) notify(result?.message?.ifBlank { "无法加载分 P，尝试播放当前视频" }
+                        ?: "加载分 P 超时，尝试播放当前视频")
+                    submitTrackQueue(tracks, index)
+                }
+            }
+        } else submitTrackQueue(tracks, index)
+    }
+
+    internal fun playablePlaylist(tracks: List<LocalTrack>): List<LocalTrack> =
+        tracks.filter { it.playable && (it.isOnline || it.uri.isNotBlank()) }
+
+    internal fun playAll(tracks: List<LocalTrack>) {
+        val playable = playablePlaylist(tracks)
+        if (playable.isEmpty()) return
+        queueRequest?.cancel()
+        playback.setQueue(playable, 0)
+    }
+
+    internal suspend fun prefetchRecommendationCover(card: RecommendationCard, accountRevision: Long?) {
+        if (card.kind in setOf(RecommendationKind.Daily, RecommendationKind.PrivateFm) && accountRevision == null) return
+        if (card.coverKey(accountRevision) !in mutableRecommendationCovers.value) {
+            loadRecommendationTracks(card, accountRevision, refresh = false, background = true)
+        }
+    }
+
+    internal suspend fun loadRecommendationTracks(
+        card: RecommendationCard, accountRevision: Long?, refresh: Boolean, background: Boolean = false,
+    ) =
+        sourceRegistry.cachedRecommendationTracks(card, accountRevision, viewModelScope, refresh, background).also { result ->
+            if (result?.ok == true) {
+                val cover = result.data.orEmpty().firstNotNullOfOrNull { it.coverUrl?.takeIf(String::isNotBlank) }
+                mutableRecommendationCovers.update { it + (card.coverKey(accountRevision) to cover) }
+            }
+        }
+
+    fun openRecommendation(card: RecommendationCard, refresh: Boolean = false) {
+        recommendationRequest?.cancel()
+        val source = MusicSourceId.entries.firstOrNull { it.id == card.sourceId } ?: return
+        if (source == MusicSourceId.LOCAL) {
+            val state = uiState.value
+            val byId = (state.playback.queue + state.tracks).associateBy { it.id }
+            val tracks = localRecommendationTracks(card, state, byId)
+            mutablePlaylistDetail.value = PlaylistDetailState(card, tracks, loading = false)
+            return
+        }
+
+        mutablePlaylistDetail.value = PlaylistDetailState(card)
+        recommendationRequest = viewModelScope.launch {
+            val accountRevision = uiState.value.accounts.profiles[source.id]?.takeIf { it.loggedIn }?.updatedAtMs
+            val result = loadRecommendationTracks(card, accountRevision, refresh)
+            val tracks = result?.data.orEmpty().map { it.toPlayableTrack() }
+            val login = source.takeIf {
+                result?.code in setOf(SourceErrorCode.UNAUTHENTICATED, SourceErrorCode.EXPIRED)
+            }
+            val error = when {
+                result == null -> "加载超时，请重试"
+                !result.ok -> result.message.ifBlank { "加载曲目失败，请重试" }
+                else -> null
+            }
+            mutablePlaylistDetail.value = PlaylistDetailState(card, tracks, loading = false,
+                error = error, loginSource = login)
+        }
+    }
+
+    internal fun dismissPlaylistDetail() {
+        recommendationRequest?.cancel()
+        mutablePlaylistDetail.value = null
+    }
+
+    private fun submitTrackQueue(tracks: List<LocalTrack>, index: Int) {
+        if (tracks == playback.state.value.queue && playback.state.value.isConnected) {
+            if (index != playback.state.value.currentIndex) playback.skipTo(index)
+            playback.play()
+        } else {
+            playback.setQueue(tracks, index)
+        }
+    }
+
+    fun matchOnlineLyric(track: LocalTrack) {
+        if (uiState.value.matchingLyricsTrackId != null) return
+        mutableState.update { it.copy(matchingLyricsTrackId = track.id) }
+        viewModelScope.launch {
+            try {
+                val result = withTimeoutOrNull(50_000) { sourceRegistry.matchTrackLyric(track) }
+                val lyrics = result?.data
+                if (lyrics == null) {
+                    notify(result?.message?.ifBlank { "未找到可信的匹配歌词" } ?: "在线配词超时，请重试")
+                    return@launch
+                }
+                val offset = track.startSec ?: 0.0
+                val lines = Lyrics.buildLyrics(Lyrics.Source(text = lyrics.lrc, tr = lyrics.tr, yrc = lyrics.yrc))
+                if (lines.isEmpty()) {
+                    notify("未找到带时间轴的歌词")
+                    return@launch
+                }
+                playback.applyMatchedLyrics(track, if (offset == 0.0) lines else lines.map { line ->
+                    line.copy(
+                        t = line.t + offset,
+                        words = line.words?.map { word -> word.copy(t = word.t + offset) },
+                        chars = line.chars?.map { char -> char.copy(t0 = char.t0 + offset, t1 = char.t1 + offset) },
+                        nextT = line.nextT?.plus(offset),
+                    )
+                })
+                if (track.isOnline) {
+                    notify("已匹配当前曲目的歌词")
+                    return@launch
+                }
+                val lrc = lyrics.lrc.takeIf { Lyrics.parseLRC(it).isNotEmpty() } ?: Lyrics.yrcToLrc(lyrics.yrc)
+                val sidecar = if (offset == 0.0) lrc else Lyrics.upstreamLyricLrc(
+                    Lyrics.parseLRC(lrc).map { it.copy(t = it.t + offset) },
+                )
+                try {
+                    io { scanner.saveMatchedLyrics(application, track, sidecar) }
+                    notify("已匹配并保存歌词")
+                } catch (error: Exception) {
+                    reportFailure("歌词已加载，保存失败", error)
+                }
+            } catch (error: Exception) {
+                reportFailure("在线配词失败，请重试", error)
+            } finally {
+                mutableState.update { it.copy(matchingLyricsTrackId = null) }
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        val state = playback.state.value
+        if (state.playWhenReady) playback.pause() else playback.play()
+    }
+
+    fun skipNext() = playback.next()
+
+    fun skipPrev() = playback.previous()
+
+    fun seekTo(ms: Long) = playback.seekTo(ms / 1000.0)
+
+    internal fun readLyricPositionSec(trackId: String): Double? = playback.readLyricPositionSec(trackId)
+
+    fun setSleepTimer(minutes: Int) {
+        require(minutes in listOf(0, 15, 30, 45, 60))
+        clearSleepTimer()
+        if (minutes == 0) return
+        val deadline = SystemClock.elapsedRealtime() + minutes * 60_000L
+        mutableState.update { it.copy(sleepTimer = SleepTimerState(true, remainingSec = minutes * 60, totalMinutes = minutes)) }
+        sleepJob = viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                val remaining = ((deadline - SystemClock.elapsedRealtime() + 999) / 1000).coerceAtLeast(0).toInt()
+                if (remaining == 0) {
+                    finishSleepTimer()
+                    break
+                }
+                mutableState.update { it.copy(sleepTimer = it.sleepTimer.copy(remainingSec = remaining)) }
+            }
+        }
+    }
+
+    fun sleepAfterCurrentTrack() {
+        val trackId = playback.state.value.currentTrack?.id
+        if (trackId == null || !playback.armSleepBoundary(true)) {
+            notify("请先选择可播放的曲目")
+            return
+        }
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepTrackId = trackId
+        sleepBoundaryAtArm = playback.sleepBoundaryFlow.value
+        mutableState.update { it.copy(sleepTimer = SleepTimerState(active = true, stopAfterCurrentTrack = true)) }
+    }
+
+    private fun clearSleepTimer() {
+        sleepJob?.cancel()
+        sleepJob = null
+        if (sleepTrackId != null) playback.armSleepBoundary(false)
+        sleepTrackId = null
+        mutableState.update { it.copy(sleepTimer = SleepTimerState()) }
+    }
+
+    private fun finishSleepTimer() {
+        playback.pause()
+        clearSleepTimer()
+        notify("定时睡眠已生效，已暂停播放")
+    }
+
+    fun selectMusicSource(source: MusicSourceId) {
+        if (source in librarySources) updateAccounts { it.copy(activeSource = source.id) }
+    }
+
+    suspend fun pollSourceQrLogin(session: QrLoginSession): QrPollResult {
+        var refreshAccounts = true
+        try {
+            val result = sourceRegistry.pollQrLogin(session)
+            refreshAccounts = result is QrPollResult.Authorized
+            return result
+        } finally {
+            if (refreshAccounts) withContext(NonCancellable) {
+                writes.withLock { reloadAccounts() }
+            }
+        }
+    }
+
+    suspend fun verifySourceLogin(source: MusicSourceId, cookie: String): SourceResult<AccountProfile> {
+        try {
+            return sourceRegistry.verifyAndSaveCookie(source, cookie)
+        } finally {
+            withContext(NonCancellable) {
+                writes.withLock { reloadAccounts() }
+            }
+        }
+    }
+
+    fun signOutSource(source: MusicSourceId) = operation("退出登录失败，请重试") {
+        val result = sourceRegistry.signOut(source)
+        if (!result.ok) {
+            notify("退出登录失败，请重试")
+            return@operation
+        }
+        WebLoginPlatform.forSource(source)?.awaitClear()
+        reloadAccounts()
+    }
+
+    fun setCustomGatewayEnabled(enabled: Boolean) = updateAccounts { it.copy(customGatewayEnabled = enabled) }
+
+    fun setCustomGatewayUrl(rawUrl: String) = updateAccounts {
+        val url = rawUrl.trim()
+        require(url.isEmpty() || isValidGatewayUrl(url))
+        it.copy(customGatewayUrl = url)
+    }
+
+    private fun updateAccounts(transform: (AccountsDisplayState) -> AccountsDisplayState) = operation("保存账号设置失败") {
+        val updated = io { store.updateAccountsDisplayState(transform) }
+        mutableState.update { it.copy(accounts = updated) }
+    }
+
+    private suspend fun reloadAccounts() {
+        val updated = io { store.loadAccountsDisplayState() }
+        mutableState.update { it.copy(accounts = updated) }
+    }
+
+    fun cyclePlayMode() = updateSettings {
+        val next = when (playback.state.value.playMode) {
+            "seq" -> "loop"
+            "loop" -> "one"
+            "one" -> "shuffle"
+            else -> "seq"
+        }
+        it.copy(playMode = next)
+    }
+
+    fun toggleFavorite(track: LocalTrack) = toggleFavorite(track.toTrackReference())
+
+    internal fun removeUnavailableFavorite(track: JsonObject) = toggleFavorite(track, removeOnly = true)
+
+    private fun toggleFavorite(track: JsonObject, removeOnly: Boolean = false) =
+        updateLists("保存红心失败") { store.toggleFavorite(track, removeOnly) }
+
+    fun createCustomPlaylist(name: String, firstTrack: LocalTrack? = null) =
+        updateLists("新建歌单失败，请检查名称或歌单数量") {
+            store.createCustomPlaylist(name, firstTrack)
+        }
+
+    fun addTrackToCustomPlaylist(listId: String, track: LocalTrack) =
+        updateLists("添加曲目失败，请检查歌单容量") { store.addTrackToCustomPlaylist(listId, track) }
+
+    fun addTrackToAccountPlaylist(
+        source: MusicSourceId, playlist: OnlinePlaylist, track: LocalTrack, onDone: (SourceResult<String>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                withTimeoutOrNull(20_000) { sourceRegistry.addTrackToAccountPlaylist(source, playlist, track) }
+                    ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "添加到账号歌单超时，请稍后重试")
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                SourceResult(false, code = SourceErrorCode.NETWORK, message = "添加到账号歌单失败，请重试")
+            }
+            notify(if (result.ok) result.data ?: "已添加到「${playlist.name}」"
+                else result.message.ifBlank { "添加到账号歌单失败，请重试" })
+            onDone(result)
+        }
+    }
+
+    fun removeTrackFromCustomPlaylist(listId: String, trackId: String) =
+        updateLists("移除曲目失败") { store.removeTrackFromCustomPlaylist(listId, trackId) }
+
+    fun deleteCustomPlaylist(listId: String) =
+        updateLists("删除歌单失败") { store.deleteCustomPlaylist(listId) }
+
+    private fun updateLists(error: String, update: () -> UserLists) = operation(error) {
+        val lists = io(update)
+        mutableState.update { it.copy(userLists = lists) }
+    }
+
+    fun checkForAppUpdate() {
+        when (mutableAppUpdateState.value) {
+            AppUpdateUiState.Checking, is AppUpdateUiState.Downloading -> return
+            else -> Unit
+        }
+        mutableAppUpdateState.value = AppUpdateUiState.Checking
+        viewModelScope.launch {
+            try {
+                val result = AppUpdater.checkForUpdate()
+                val release = result.release
+                mutableAppUpdateState.value = if (result.hasUpdate && release != null) {
+                    AppUpdateUiState.Available(release)
+                } else {
+                    AppUpdateUiState.UpToDate
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableAppUpdateState.value = AppUpdateUiState.Error(
+                    updateErrorMessage(error, "无法检查 GitHub 更新，请检查网络连接后重试"),
+                )
+            }
+        }
+    }
+
+    fun downloadAppUpdate() {
+        val available = mutableAppUpdateState.value as? AppUpdateUiState.Available ?: return
+        mutableAppUpdateState.value = AppUpdateUiState.Downloading(0, available.release.apk.sizeBytes)
+        appUpdateDownload = viewModelScope.launch {
+            try {
+                val download = AppUpdater.downloadApk(application, available.release) { downloaded, total ->
+                    mutableAppUpdateState.value = AppUpdateUiState.Downloading(downloaded, total)
+                }
+                mutableAppUpdateState.value = AppUpdateUiState.ReadyToInstall(available.release, download)
+                installDownloadedUpdate()
+            } catch (error: CancellationException) {
+                mutableAppUpdateState.value = available
+                throw error
+            } catch (error: Exception) {
+                mutableAppUpdateState.value = AppUpdateUiState.Error(
+                    updateErrorMessage(error, "无法下载安装包，请检查网络连接或存储空间后重试"),
+                    retryFrom = available,
+                )
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        if (mutableAppUpdateState.value is AppUpdateUiState.Downloading) appUpdateDownload?.cancel()
+    }
+
+    fun installDownloadedUpdate() {
+        val ready = mutableAppUpdateState.value as? AppUpdateUiState.ReadyToInstall ?: return
+        try {
+            val result = AppUpdater.installApk(application, ready.download.file)
+            mutableAppUpdateState.value = ready.copy(needsPermission = result == AppUpdater.InstallLaunchResult.NeedsPermission)
+        } catch (error: Exception) {
+            val retryFrom = if (ready.download.file.isFile) ready else AppUpdateUiState.Available(ready.release)
+            mutableAppUpdateState.value = AppUpdateUiState.Error(
+                updateErrorMessage(error, "无法打开系统安装界面，请重试"),
+                retryFrom = retryFrom,
+            )
+        }
+    }
+
+    fun retryAppUpdate() {
+        val error = mutableAppUpdateState.value as? AppUpdateUiState.Error ?: return
+        mutableAppUpdateState.value = error.retryFrom
+        when (error.retryFrom) {
+            is AppUpdateUiState.Available -> downloadAppUpdate()
+            is AppUpdateUiState.ReadyToInstall -> installDownloadedUpdate()
+            else -> checkForAppUpdate()
+        }
+    }
+
+    fun openUrl(url: String) {
+        if (!AppUpdater.isAllowedUrl(url)) {
+            notify("GitHub 链接不受信任")
+            return
+        }
+        try {
+            application.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            notify("无法打开浏览器，请确认设备已安装浏览器")
+        }
+    }
+
+    private fun updateErrorMessage(error: Exception, fallback: String): String = when (error) {
+        is AppUpdater.UpdateException -> error.message ?: fallback
+        is SocketTimeoutException -> "连接 GitHub 超时，请稍后重试"
+        else -> fallback
+    }
+
+    fun updateSettings(transform: (AppSettingsState) -> AppSettingsState) = operation("保存设置失败") {
+        val current = uiState.value.settings
+        val next = transform(current)
+        if (next != current) {
+            saveSettings(next)
+            if (current.streamQuality != next.streamQuality) {
+                if (playback.state.value.currentTrack?.isOnline == true) playback.reloadCurrentOnlineTrack()
+                val label = streamQualityOptions.firstOrNull { it.first == next.streamQuality }?.second ?: "高品"
+                notify("已切换在线音质为「${label}」")
+            }
+            if (current.lowLatencyAudio != next.lowLatencyAudio) {
+                notify("低延迟输出设置将在下次重新准备播放时生效")
+            }
+        }
+    }
+
+    private suspend fun saveSettings(settings: AppSettingsState) {
+        val previous = uiState.value.settings
+        io { store.saveSettings(settings) }
+        mutableState.update { it.copy(settings = settings) }
+        applyPlaybackSettings(previous, settings)
+    }
+
+    private fun applyPlaybackSettings(previous: AppSettingsState, next: AppSettingsState) {
+        val activeMode = if (previous.playMode != next.playMode) next.playMode else playback.state.value.playMode
+        playback.applySettings(next.copy(playMode = activeMode))
+    }
+
+    suspend fun exportThemeJson(): String = writes.withLock { io { store.exportThemeJson() } }
+
+    suspend fun exportBackupJson(): String = writes.withLock {
+        val tracks = uiState.value.tracks
+        io { store.exportBackupJson(tracks) }
+    }
+
+    fun importThemeJson(text: String) = previewImport(FileType.Theme, text)
+
+    fun importBackupJson(text: String) = previewImport(FileType.Backup, text)
+
+    private fun previewImport(type: FileType, text: String) = operation("读取导入文件失败") {
+        val message = io {
+            when (type) {
+                FileType.Theme -> {
+                    Theme.decodeThemeFile(text)
+                    "应用此主题文件中的外观与音乐律动设置？"
+                }
+                FileType.Backup -> {
+                    val summary = PlaylistCodec.backupSummary(PlaylistCodec.decodeBackup(text))
+                    "将合并 ${summary.text("favorites")} 首红心曲目、${summary.text("playlists")} 个歌单和 " +
+                        "${summary.text("history")} 条播放历史，并应用备份中的兼容设置。"
+                }
+            }
+        }
+        pendingImport = PendingImport(type, text)
+        mutableState.update { it.copy(importPreview = message) }
+    }
+
+    fun confirmImport() {
+        val pending = pendingImport ?: return
+        dismissImport()
+        operation("导入失败") {
+            notify(applyImport(pending))
+        }
+    }
+
+    private suspend fun applyImport(pending: PendingImport): String {
+        val current = uiState.value
+        try {
+            io {
+                when (pending.type) {
+                    FileType.Theme -> store.importThemeJson(pending.text)
+                    FileType.Backup -> store.importBackupJson(pending.text, current.tracks)
+                }
+            }
+        } finally {
+            val (settings, lists) = io { store.loadSettings() to store.loadUserLists() }
+            mutableState.update { it.copy(settings = settings, userLists = lists) }
+            applyPlaybackSettings(current.settings, settings)
+        }
+        return if (pending.type == FileType.Theme) "主题已导入" else "备份已合并"
+    }
+
+    fun dismissImport() {
+        pendingImport = null
+        mutableState.update { it.copy(importPreview = null) }
+    }
+
+    fun inspectAndFetchLanUrl(rawUrl: String) {
+        val state = mutableLanState.value
+        if (state.busyMessage != null || state.preview != null || state.result != null) return
+        val target = try {
+            LanTransferClient.parseAndValidateLanUrl(rawUrl)
+        } catch (error: IllegalArgumentException) {
+            mutableLanState.value = LanTransferUiState(error = error.message ?: "局域网链接格式无效")
+            return
+        }
+        runLanOperation("正在连接电脑…", "无法读取传输，请检查两台设备是否连接同一局域网") {
+            val session = io { LanTransferClient.inspectSession(target) }
+            when (session.mode) {
+                LanMode.Send -> {
+                    val tracks = uiState.value.tracks
+                    val (pending, summary) = io {
+                        val json = LanTransferClient.downloadPayload(target)
+                        val type = if (session.kind == LanKind.Backup) FileType.Backup else FileType.Theme
+                        val description = try {
+                            when (type) {
+                                FileType.Backup -> describeLanBackup(json, tracks)
+                                FileType.Theme -> {
+                                    val theme = Theme.decodeThemeFile(json)
+                                    val preset = when (theme.preset) {
+                                        "oled" -> "OLED 纯黑"
+                                        "warm-paper" -> "暖纸"
+                                        "mist" -> "极简灰雾"
+                                        "custom" -> "自定义"
+                                        else -> "默认"
+                                    }
+                                    "主题预设 $preset\n音乐律动 ${if (theme.rhythm.enabled) "已开启" else "已关闭"}"
+                                }
+                            }
+                        } catch (_: IllegalArgumentException) {
+                            throw LanTransferException("电脑端发送的${session.kind.label}格式无效")
+                        }
+                        PendingImport(type, json) to description
+                    }
+                    pendingLanImport = pending
+                    LanTransferUiState(preview = LanPreview.Download(session.kind, summary))
+                }
+                LanMode.Receive -> {
+                    pendingLanUpload = PendingUpload(target, session)
+                    LanTransferUiState(preview = LanPreview.Upload(session.kind))
+                }
+            }
+        }
+    }
+
+    fun confirmLanImport() {
+        val pending = pendingLanImport ?: return
+        runLanOperation("正在导入…", "导入失败，请重试", committing = true) {
+            val message = writes.withLock { applyImport(pending) }
+            pendingLanImport = null
+            LanTransferUiState(result = message)
+        }
+    }
+
+    fun confirmLanUpload() {
+        val pending = pendingLanUpload ?: return
+        runLanOperation("正在发送…", "发送失败，请检查电脑端会话", committing = true) {
+            val body = when (pending.session.kind) {
+                LanKind.Backup -> exportBackupJson()
+                LanKind.Theme -> exportThemeJson()
+            }
+            if (pending.session.expiresAt <= System.currentTimeMillis()) {
+                throw LanTransferException("电脑端会话已过期，请重新生成二维码")
+            }
+            if (!io { LanTransferClient.uploadPayload(pending.target, body) }) {
+                throw LanTransferException("电脑端未确认收到数据")
+            }
+            pendingLanUpload = null
+            LanTransferUiState(result = "${pending.session.kind.label}已发送，请在电脑端确认导入")
+        }
+    }
+
+    fun clearLanState() {
+        if (mutableLanState.value.committing) return
+        lanJob?.cancel()
+        lanJob = null
+        pendingLanImport = null
+        pendingLanUpload = null
+        mutableLanState.value = LanTransferUiState()
+    }
+
+    private fun runLanOperation(
+        busyMessage: String,
+        fallbackError: String,
+        committing: Boolean = false,
+        action: suspend () -> LanTransferUiState,
+    ) {
+        val previous = mutableLanState.value
+        if (previous.busyMessage != null) return
+        mutableLanState.value = previous.copy(busyMessage = busyMessage, committing = committing, error = null)
+        lanJob = viewModelScope.launch {
+            mutableLanState.value = try {
+                action()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                val message = when (error) {
+                    is LanTransferException -> error.message ?: fallbackError
+                    is SocketTimeoutException -> "连接电脑超时，请检查网络后重试"
+                    else -> fallbackError
+                }
+                previous.copy(error = message)
+            }
+        }
+    }
+
+    private fun describeLanBackup(json: String, tracks: List<LocalTrack>): String {
+        val backup = PlaylistCodec.decodeBackup(json)
+        val summary = PlaylistCodec.backupSummary(backup)
+        val lists = backup.getValue("userLists") as JsonObject
+        val bound = if (tracks.isEmpty()) 0 else {
+            val rebound = store.bindLocalTracks(lists, tracks)
+            (portableTrackIds(lists) - portableTrackIds(rebound)).size
+        }
+        return "红心 ${summary.text("favorites")} 首\n播放历史 ${summary.text("history")} 条\n" +
+            "自建歌单 ${summary.text("playlists")} 个\n设置 ${summary.text("settingsKeys")} 项\n" +
+            "本地曲目重绑命中 $bound 首"
+    }
+
+    private fun portableTrackIds(lists: JsonObject): Set<String> =
+        (lists.rows("favorites") + lists.rows("history") + lists.rows("playlists").flatMap { it.rows("tracks") })
+            .map { it.text("id") }.filter { portableTrackId.matches(it) }.toSet()
+
+    private val portableTrackId = Regex("local:[a-f0-9]{64}")
+
+    fun setUiVisible(visible: Boolean) = playback.setUiVisible(visible)
+
+    fun notify(message: String) = mutableState.update { it.copy(toast = message) }
+
+    fun consumeToast() = mutableState.update { it.copy(toast = null) }
+
+    private fun operation(errorMessage: String, action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                writes.withLock { action() }
+            } catch (error: Exception) {
+                reportFailure(errorMessage, error)
+            }
+        }
+    }
+
+    private fun reportFailure(message: String, error: Exception) {
+        if (error is CancellationException) throw error
+        notify(message)
+    }
+
+    private suspend fun <T> io(action: () -> T): T = withContext(Dispatchers.IO) { action() }
+
+    override fun onCleared() {
+        scans.close()
+        clearSleepTimer()
+        playback.close()
+        super.onCleared()
+    }
+}

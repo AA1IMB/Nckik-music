@@ -157,9 +157,9 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     return { status: 410, err: 'upstream ' + lastStatus };
   }
 
-  async function openUpstreamBil(bvid, cid, range, signal) {
+  async function openUpstreamBil(bvid, cid, quality, range, signal) {
     let info;
-    try { info = await bil.playUrl(bvid, cid); }
+    try { info = await bil.playUrl(bvid, cid, quality); }
     catch (e) { return { status: 404, err: String((e && e.message) || e) }; }
 
     let last = 0;
@@ -183,7 +183,8 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
         handle.abort();
         continue;
       }
-      return { ok: true, handle, extHint: info.fallback ? '.mp4' : '.m4a', fallbackVideo: !!info.fallback };
+      const extHint = info.fallback ? '.mp4' : extFromUrlOrMime(target, info.mime, '.m4a');
+      return { ok: true, handle, extHint, fallbackVideo: !!info.fallback };
     }
     return { status: last ? 502 : 504, err: 'bilibili upstream ' + last };
   }
@@ -248,6 +249,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     let neId = 0;
     let bilBvid = '';
     let bilCid = 0;
+    let bilQuality;
     let upProvider = '';
     let upId = '';
     let cacheKey = '';
@@ -263,7 +265,8 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
       const parts = decoded.split(':');
       bilBvid = parts[0] || '';
       bilCid = Number(parts[1]) || 0;
-      cacheKey = 'bil:' + bilBvid + ':' + bilCid;
+      bilQuality = u.searchParams.get('q') || undefined;
+      cacheKey = 'bil:' + bilBvid + ':' + bilCid + ':' + (bilQuality || '');
     } else if ((m = /^\/up\/(qqapp|kugou)\/(.+)$/.exec(noExt))) {
       kind = 'up';
       upProvider = m[1];
@@ -299,7 +302,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     const wantRange = req.method === 'HEAD' ? 'bytes=0-0' : (req.headers.range || '');
     let opened;
     if (kind === 'ne') opened = await openUpstreamNe(neId, wantRange, reqAbort.signal, revision);
-    else if (kind === 'bil') opened = await openUpstreamBil(bilBvid, bilCid, wantRange, reqAbort.signal);
+    else if (kind === 'bil') opened = await openUpstreamBil(bilBvid, bilCid, bilQuality, wantRange, reqAbort.signal);
     else opened = await openUpstreamUp(upProvider, upId, wantRange, reqAbort.signal, revision);
 
     if (!opened || !opened.ok) {
@@ -407,7 +410,8 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     if (/^bil:BV[0-9A-Za-z]{10}(?::\d+)?$/.test(s)) {
       const rest = s.slice(4);
       const [bvid, cid] = rest.split(':');
-      return { ok: true, source: 'bilibili', url: `http://127.0.0.1:${p}/bil/${encodeURIComponent(bvid)}:${Number(cid) || 0}.m4a?t=${token}` };
+      const quality = encodeURIComponent(bil.getQuality());
+      return { ok: true, source: 'bilibili', url: `http://127.0.0.1:${p}/bil/${encodeURIComponent(bvid)}:${Number(cid) || 0}.m4a?t=${token}&q=${quality}` };
     }
     if (/^qq:[0-9A-Za-z]{8,24}$/.test(s)) {
       const id = s.slice(3);

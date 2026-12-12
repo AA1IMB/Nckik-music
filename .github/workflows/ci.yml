@@ -56,3 +56,39 @@ jobs:
 
       - name: 检查本地 CUE 分轨与目录同步
         run: node tools/test-cue.mjs
+
+      - name: 检查桌面端 GitHub 更新器（跳过纯 APK 发布）
+        run: node tools/test-updater.mjs
+
+  android-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: 赋予 gradlew 执行权限
+        run: chmod +x gradlew
+
+      - name: 运行 core-algo 黄金向量与核心单元测试
+        run: ./gradlew :core-algo:test --no-daemon
+
+      - name: 构建 arm64-v8a Release APK 并检查体积门禁
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon
+          APK=$(find app/build/outputs/apk/release -name '*arm64-v8a*release*.apk' | head -n 1)
+          test -n "$APK"
+          SIZE=$(stat -c%s "$APK")
+          MAX_BYTES=$((10 * 1024 * 1024))
+          echo "APK: $APK (${SIZE} bytes)"
+          test "$SIZE" -le "$MAX_BYTES"

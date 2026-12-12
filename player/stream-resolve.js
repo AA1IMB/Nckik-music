@@ -92,6 +92,10 @@ const KG_QUALITY = [
   { key: '320', label: '320k' },
   { key: '128', label: '128k' }
 ];
+const KG_GATEWAY_LOSSLESS = [
+  { key: 'hires', quality: 'Hi-Res', codec: 'FLAC', level: 'hires', lossless: true },
+  { key: 'flac', quality: 'FLAC', codec: 'FLAC', level: 'lossless', lossless: true }
+];
 
 async function kgPlayInfo(hash, qualityKey, { fetch }) {
   const url = `https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=${encodeURIComponent(hash)}&album_id=0&album_audio_id=0`;
@@ -132,6 +136,13 @@ async function kgResolve(hash, prefer, cred, upstreamBase, upstreamCookie, overr
   const deps = { ...defaultDeps, ...overrides };
   const h = String(hash || '').toUpperCase();
   if (!/^[0-9A-F]{32}$/.test(h)) throw fail('E_BAD_TRACK', '酷狗曲目 id 不正确');
+  if (upstreamBase && (prefer === 'hires' || prefer === 'lossless' || prefer === 'flac')) {
+    const gatewayOrder = prefer === 'hires' ? KG_GATEWAY_LOSSLESS : KG_GATEWAY_LOSSLESS.slice(1);
+    for (const { key, ...tier } of gatewayOrder) {
+      const url = await kgUpstreamResolve(upstreamBase, h, key, upstreamCookie, deps).catch(() => null);
+      if (url) return { url, ...tier, headers: { 'User-Agent': KG_UA } };
+    }
+  }
   const order = prefer === 'standard' ? [...KG_QUALITY].reverse() : KG_QUALITY;
   let lastErr = null;
   for (const q of order) {
@@ -161,6 +172,7 @@ async function kgResolve(hash, prefer, cred, upstreamBase, upstreamCookie, overr
 /* ---------- QQ 音乐 ---------- */
 
 const QQ_TIERS = {
+  hires:    { prefix: 'RS01', ext: '.flac', quality: 'Hi-Res', codec: 'FLAC', bitrate: 1800000, lossless: true, level: 'hires', maxTunes: 2 },
   lossless: { prefix: 'F000', ext: '.flac', quality: 'FLAC', codec: 'FLAC', bitrate: 900000, lossless: true, level: 'lossless', maxTunes: 2 },
   exhigh:   { prefix: 'M800', ext: '.mp3',  quality: '320k', codec: 'MP3',  bitrate: 320000, lossless: false, level: 'exhigh' },
   standard: { prefix: 'M500', ext: '.mp3',  quality: '128k', codec: 'MP3',  bitrate: 128000, lossless: false, level: 'standard' }
@@ -168,6 +180,7 @@ const QQ_TIERS = {
 
 function qqFilesForQuality(prefer) {
   const q = String(prefer || 'exhigh').toLowerCase();
+  if (q === 'hires') return [QQ_TIERS.hires, QQ_TIERS.lossless, QQ_TIERS.exhigh, QQ_TIERS.standard];
   if (q === 'lossless') return [QQ_TIERS.lossless, QQ_TIERS.exhigh, QQ_TIERS.standard];
   if (q === 'standard') return [QQ_TIERS.standard];
   // higher / exhigh / high：优先 320k MP3，无权限自动回退 128k MP3
@@ -233,7 +246,7 @@ async function qqResolveDetails(mid, cred, prefer = 'exhigh', overrides) {
   const m = String(mid || '').trim();
   if (!/^[0-9A-Za-z]{10,20}$/.test(m)) throw fail('E_BAD_TRACK', 'QQ 曲目 id 不正确');
   if (!cred || !cred.musickey) throw fail('E_AUTH_REQUIRED', 'QQ 音乐还没有登录');
-  const reqQ = ['standard', 'higher', 'exhigh', 'lossless'].includes(String(prefer || '').toLowerCase())
+  const reqQ = ['standard', 'higher', 'exhigh', 'lossless', 'hires'].includes(String(prefer || '').toLowerCase())
     ? String(prefer).toLowerCase()
     : 'exhigh';
   const files = qqFilesForQuality(reqQ);
@@ -270,7 +283,8 @@ async function qqResolveDetails(mid, cred, prefer = 'exhigh', overrides) {
         console.log('[qqvkey] ok', JSON.stringify(t), f.prefix, purl.slice(0, 40));
         /* CDN 对未带登录 cookie 的请求会 403/302 到空内容，带上 uin + keyst 最稳 */
         const cookie = `uin=${cred.uin}; qm_keyst=${cred.musickey}; qqmusic_key=${cred.musickey}`;
-        const downgraded = (reqQ === 'lossless' && !f.lossless)
+        const downgraded = (reqQ === 'hires' && f.level !== 'hires')
+          || (reqQ === 'lossless' && !f.lossless)
           || ((reqQ === 'exhigh' || reqQ === 'higher') && f.level === 'standard');
         return {
           info,

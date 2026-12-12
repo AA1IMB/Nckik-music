@@ -464,17 +464,16 @@ function createSourcesIpc(ctx) {
 
     /* 播放前预检：顺便把 cid 补齐（搜索结果里没有 cid）。
      * 返回里带 cid，渲染层要把它写回曲目的 path，否则 media:url 拿不到正确地址。 */
-    ipcMain.handle('bil:url', (_e, bvid, cid) =>
+    ipcMain.handle('bil:url', (_e, bvid, cid, quality) =>
       bilCall(async () => {
-        const { cid: useCid, raw: info } = await sourceRegistry.resolveStream('bilibili', bvid, { cid });
+        const q = quality ? ctx.protocols.setGlobalQuality(quality) : undefined;
+        const { cid: useCid, codec, bitrate, duration, trial, lossless, raw } =
+          await sourceRegistry.resolveStream('bilibili', bvid, { cid, legacyQuality: q });
         return {
           cid: useCid,
-          codec: 'AAC',
-          bitrate: info.br,
-          trackId: info.trackId,
-          duration: info.duration,
-          ...trialInfo({ durationMs: Number(info.duration) * 1000 }),
-          lossless: false
+          codec, level: raw.level || 'exhigh', bitrate, duration, lossless,
+          trackId: raw.trackId,
+          ...trial
         };
       }));
 

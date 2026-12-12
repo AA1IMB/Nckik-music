@@ -2,7 +2,7 @@
 
 const { createBilibiliApi } = require('../bilibili');
 const { createDefaultDeps } = require('./contract');
-const { createProvider, trackOf, playlistOf, streamOf, sessionApi } = require('./provider');
+const { createProvider, trackOf, playlistOf, requestedQuality, streamOf, sessionApi } = require('./provider');
 
 function createBilibiliSource(overrides = {}) {
   const id = 'bilibili';
@@ -33,10 +33,10 @@ function createBilibiliSource(overrides = {}) {
         cid = view.pages?.[0]?.cid || 0;
         if (!cid) throw Object.assign(new Error('这个视频没有可用分 P'), { code: 'BIL_NO_PAGE' });
       }
-      const raw = await client.playUrl(bvid, cid);
+      const raw = await client.playUrl(bvid, cid, requestedQuality(opts));
       const duration = Number(raw.duration) || 0;
       const stream = streamOf(raw, opts, {
-        cid, urls: raw.urls, codec: 'AAC', level: 'exhigh', bitrate: Number(raw.br) * 1000 || 0,
+        cid, urls: raw.urls, codec: raw.codec || 'AAC', level: raw.level || 'exhigh', bitrate: Number(raw.br) * 1000 || 0,
         duration, expiresAt: (raw.at ?? deps.now()) + 100 * 60_000
       });
       stream.trial = {

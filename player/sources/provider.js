@@ -73,7 +73,7 @@ function requestedQuality(opts) {
 function streamOf(raw, opts, fields) {
   const { level, urls = [raw.url], bitrate = 0, tried = [], ...rest } = fields;
   const requested = opts.quality || QUALITY_TO_ACCOUNT[opts.legacyQuality];
-  const quality = QUALITY_TO_ACCOUNT[level] || (level === 'hires' ? 'hires' : 'high');
+  const quality = QUALITY_TO_ACCOUNT[level] || 'high';
   const trial = trialInfo(raw.trial || raw);
   return {
     raw, url: urls[0] || '', urls, headers: raw.headers, ext: raw.ext,

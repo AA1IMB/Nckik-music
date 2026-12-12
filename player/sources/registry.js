@@ -1,13 +1,13 @@
 'use strict';
 
-const { SOURCE_LABELS, assertProviderContract, legacyErrorCode } = require('./contract');
+const { SOURCE_LABELS, QUALITY_TO_ACCOUNT, assertProviderContract, legacyErrorCode } = require('./contract');
 const { textField, durationSeconds, isRecord, normalizeFallbackCandidates, excludedFallbackSources } = require('../core/playlist-codec');
 const { rankFallbackCandidates, trialInfo } = require('../core/queue');
 const {
   cleanBilibiliLyricQuery, isBilibiliDurationAutoEligible, scoreBilibiliLyricCandidate, parseLRC, parseYRC
 } = require('../core/lyrics');
 
-const LEGACY_QUALITIES = new Set(['standard', 'higher', 'exhigh', 'lossless']);
+const LEGACY_QUALITIES = new Set(['standard', 'higher', 'exhigh', 'lossless', 'hires']);
 const LYRIC_MATCH_LABELS = { netease: '网易云', qqapp: 'QQ 音乐', kugou: '酷狗' };
 const BIL_LYRIC_SOURCES = ['netease', 'qqapp'];
 const qualityOf = quality => {
@@ -42,25 +42,19 @@ function withTimeout(search, delay) {
 function legacyQualityResult(source, quality, stream) {
   const raw = stream.raw || stream;
   const trial = stream.trial || trialInfo(raw);
-  const lossless = !!raw.lossless;
-  if (source === 'netease') {
-    return {
-      codec: raw.codec || 'MP3', bitrate: raw.br || raw.bitrate || 0, lossless,
-      level: raw.level || quality, requested: raw.requested || quality, downgraded: !!raw.downgraded, ...trial
-    };
-  }
-  const bitrate = raw.bitrate || (lossless && source === 'qqapp' ? 900000 : (raw.quality === '320k' ? 320000 : 128000));
-  if (source === 'qqapp') {
-    return {
-      codec: raw.codec || (lossless ? 'FLAC' : 'MP3'), bitrate, lossless,
-      level: raw.level || (lossless ? 'lossless' : (raw.quality === '320k' ? 'exhigh' : 'standard')),
-      requested: raw.requested || quality, downgraded: !!raw.downgraded, ...trial
-    };
-  }
-  const level = bitrate >= 300000 ? 'exhigh' : 'standard';
+  const lossless = !!(stream.lossless || raw.lossless);
+  const bitrate = stream.bitrate ?? raw.br ?? raw.bitrate ?? (source === 'netease' ? 0
+    : lossless ? (source === 'qqapp' ? 900000 : 0) : (raw.quality === '320k' ? 320000 : 128000));
+  const level = stream.level || raw.level || (source === 'netease' ? quality
+    : lossless ? 'lossless' : (bitrate >= 300000 ? 'exhigh' : 'standard'));
+  const requested = raw.requested || quality;
+  const downgraded = !!(stream.downgraded || raw.downgraded)
+    || (requested === 'hires' && QUALITY_TO_ACCOUNT[level] !== 'hires')
+    || (source === 'kugou' && ((requested === 'lossless' && !lossless)
+      || ((requested === 'exhigh' || requested === 'higher') && level === 'standard')));
   return {
-    codec: raw.codec || 'MP3', bitrate, lossless, level, requested: quality,
-    downgraded: quality === 'lossless' || ((quality === 'exhigh' || quality === 'higher') && level === 'standard'), ...trial
+    codec: stream.codec || raw.codec || (lossless ? 'FLAC' : 'MP3'),
+    bitrate, lossless, level, requested, downgraded, ...trial
   };
 }
 

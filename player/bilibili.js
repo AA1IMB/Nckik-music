@@ -5,7 +5,7 @@
  * 三条链路：
  *   搜索  GET /x/web-interface/wbi/search/type   —— 必须 WBI 签名（裸调 -403）
  *   详情  GET /x/web-interface/view?bvid=        —— 取 cid（playurl 必须要）
- *   取流  GET /x/player/wbi/playurl?fnval=16     —— dash.audio[]，多 CDN 备份地址
+ *   取流  GET /x/player/wbi/playurl?fnval=4048   —— DASH 音轨（含 FLAC），多 CDN 备份地址
  *
  * 为什么不直接给渲染层 CDN 地址：地址约 2 小时过期、绑定 Referer 与 IP，
  * 且主 CDN 有时是 mcdn（P2P 节点，实测在部分网络直接超时）—— 所以统一走
@@ -391,8 +391,14 @@ function createBilibiliApi(deps = {}) {
   }
 
   /* ---------------- 取流 ---------------- */
-  const urlCache = new Map();     // "bvid:cid" -> { info, at }
+  const urlCache = new Map();     // "bvid:cid:flac" 或 "bvid:cid:aac" -> { info, at }
   let urlRevision = 0;
+  let quality = 'exhigh';
+  const getQuality = () => quality;
+
+  function setQuality(next) {
+    quality = next;
+  }
 
   /* mcdn 是 P2P 节点：同一份文件在部分网络会连不上（实测 20 秒超时），
    * 备份地址反而是常规 CDN。这里把 mcdn 排到最后，主进程再按顺序重试。 */
@@ -407,30 +413,42 @@ function createBilibiliApi(deps = {}) {
     return [...new Set(urls.filter(Boolean))].sort((a, b) => hostRank(a) - hostRank(b));
   }
 
-  async function playUrl(bvid, cid) {
-    const key = String(bvid) + ':' + String(cid);
+  function audioUrls(track) {
+    if (!track) return [];
+    return sortUrls([track.base_url || track.baseUrl, ...(track.backup_url || track.backupUrl || [])]);
+  }
+
+  async function playUrl(bvid, cid, want = quality) {
+    const preferFlac = want === 'lossless' || want === 'hires';
+    const key = `${bvid}:${cid}:${preferFlac ? 'flac' : 'aac'}`;
     const hit = urlCache.get(key);
     if (hit && now() - hit.at < URL_TTL) return hit.info;
 
     const revision = urlRevision;
     const { json } = await signedGet('/x/player/wbi/playurl', {
-      bvid, cid, fnval: 16, fnver: 0, fourk: 1
+      bvid, cid, fnval: 4048, fnver: 0, fourk: 1
     });
     if (json.code !== 0) throw new BilError(String(json.message || '取不到播放地址'), 'BIL_PLAYURL');
     const d = json.data || {};
     const dash = d.dash || {};
     const audios = (dash.audio || []).slice().sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
+    const flac = dash.flac?.audio;
+    const flacUrls = preferFlac ? audioUrls(flac) : [];
+    const lossless = flacUrls.length > 0;
+    const best = lossless ? flac : audios[0];
 
     let info = null;
-    if (audios.length) {
-      const best = audios[0];
-      const urls = sortUrls([best.base_url || best.baseUrl, ...(best.backup_url || best.backupUrl || [])]);
+    if (best) {
+      const urls = lossless ? flacUrls : audioUrls(best);
       if (!urls.length) throw new BilError('音轨没有可用地址', 'BIL_NO_AUDIO');
       info = {
         urls,
         br: Math.round((best.bandwidth || 0) / 1000),
-        mime: best.mime_type || 'audio/mp4',
+        mime: best.mime_type || best.mimeType || 'audio/mp4',
         codecs: String(best.codecs || ''),
+        codec: lossless ? 'FLAC' : 'AAC',
+        lossless,
+        level: lossless ? 'hires' : 'exhigh',
         trackId: Number(best.id) || 0,
         duration: Number(dash.duration) || 0,
         at: now()
@@ -452,7 +470,8 @@ function createBilibiliApi(deps = {}) {
   }
 
   function invalidateUrl(bvid, cid) {
-    urlCache.delete(String(bvid) + ':' + String(cid));
+    urlCache.delete(`${bvid}:${cid}:aac`);
+    urlCache.delete(`${bvid}:${cid}:flac`);
   }
 
   /* ---------------- 封面 ---------------- */
@@ -636,7 +655,7 @@ function createBilibiliApi(deps = {}) {
   return {
     sessdataShape,
     BilError, request, getJSON,
-    searchVideos, viewInfo, playUrl, invalidateUrl, coverData, clearCoverCache,
+    searchVideos, viewInfo, playUrl, getQuality, setQuality, invalidateUrl, coverData, clearCoverCache,
     sortPinned, isPinnedUp, favFolders, favList, mapFavItem,
     applyAuth, authInfo, status, verify, logout, loggedIn, parseCookiePairs, cookieHeader,
     mapVideo, parseCookie, httpsify

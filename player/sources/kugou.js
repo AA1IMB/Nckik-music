@@ -69,10 +69,10 @@ function createKugouSource(overrides = {}) {
       if (opts.requireCredential && !cred) throw authError('还没有登录该音源');
       const { baseUrl, cookie } = upstream();
       const quality = requestedQuality(opts);
-      const raw = await kgResolve(songId, quality === 'standard' ? 'standard' : 'high', cred, baseUrl, cookie, deps);
-      const bitrate = raw.quality === '320k' ? 320000 : 128000;
+      const raw = await kgResolve(songId, quality, cred, baseUrl, cookie, deps);
+      const bitrate = raw.lossless ? 0 : (raw.quality === '320k' ? 320000 : 128000);
       return streamOf(raw, opts, {
-        bitrate, codec: 'MP3', level: bitrate === 320000 ? 'exhigh' : 'standard',
+        bitrate, codec: raw.codec || 'MP3', level: raw.level || (bitrate === 320000 ? 'exhigh' : 'standard'),
         expiresAt: deps.now() + 90_000
       });
     },
