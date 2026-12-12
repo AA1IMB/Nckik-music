@@ -26,9 +26,23 @@ import kotlinx.serialization.json.put
 
 typealias UserLists = JsonObject
 
+// 跨端编解码器会过滤白名单外的设置，仅在 Android 端补回经过校验的材质字段。
+private fun JsonObject.withGlassStyle(settings: JsonObject): JsonObject {
+    val style = settings["glassStyle"] as? JsonPrimitive ?: return this
+    if (!style.isString || (style.content != "liquid" && style.content != "frosted")) return this
+    val common = getValue("settings") as JsonObject
+    return JsonObject(this + ("settings" to JsonObject(common + ("glassStyle" to style))))
+}
+
+internal fun decodeAndroidBackup(text: String): JsonObject {
+    val backup = PlaylistCodec.decodeBackup(text)
+    val raw = Json.parseToJsonElement(text.removePrefix("\uFEFF")) as JsonObject
+    return backup.withGlassStyle(raw.getValue("settings") as JsonObject)
+}
+
 /** 读写包含阻塞 I/O，请在后台线程调用。 */
-class AppPreferencesStore(context: Context) {
-    private val directory = context.filesDir
+class AppPreferencesStore internal constructor(private val directory: File) {
+    constructor(context: Context) : this(context.filesDir)
 
     fun loadSettings(): AppSettingsState = synchronized(lock) {
         read(SETTINGS, AppSettingsState.serializer()) ?: AppSettingsState()
@@ -155,11 +169,11 @@ class AppPreferencesStore(context: Context) {
             settings = settings,
             userLists = loadUserLists(),
             library = backupLibrary(tracks),
-        ).toString()
+        ).withGlassStyle(settings).toString()
     }
 
     fun importBackupJson(rawJson: String, tracks: List<LocalTrack>): JsonObject = synchronized(lock) {
-        val backup = PlaylistCodec.decodeBackup(rawJson)
+        val backup = decodeAndroidBackup(rawJson)
         val incomingLists = bindLocalTracks(backup.getValue("userLists") as JsonObject, tracks)
         val current = loadSettings()
         val incomingSettings = backup.getValue("settings") as JsonObject
@@ -183,6 +197,7 @@ class AppPreferencesStore(context: Context) {
 
     private fun toBackupSettings(settings: AppSettingsState): JsonObject = buildJsonObject {
         put("theme", settings.themeMode)
+        put("glassStyle", settings.glassStyle)
         put("lat", settings.autoLat)
         put("lon", settings.autoLon)
         put("customTheme", json.encodeToJsonElement(CustomTheme.serializer(), settings.customTheme))
@@ -210,6 +225,7 @@ class AppPreferencesStore(context: Context) {
         }
         return current.copy(
             themeMode = value("theme")?.content ?: current.themeMode,
+            glassStyle = value("glassStyle")?.content ?: current.glassStyle,
             autoLat = value("lat")?.doubleOrNull ?: current.autoLat,
             autoLon = value("lon")?.doubleOrNull ?: current.autoLon,
             customTheme = (raw["customTheme"] as? JsonObject)?.let { Theme.normalizeCustomTheme(it) }

@@ -36,12 +36,13 @@ fun PlayerBackdrop(
     lowMotion: Boolean,
     ambientAccent: Color,
     coverCenterY: Dp,
+    modifier: Modifier = Modifier,
 ) {
     val tokens = LocalNckikTheme.current
     val shade = if (dark) Color.Black else Color.White
     val base = remember(tokens.base, dark) { readableBackdropColor(tokens.base, shade, dark) }
     val accent = remember(tokens.ac, dark) { readableBackdropColor(tokens.ac, shade, dark) }
-    Box(Modifier.fillMaxSize().clipToBounds().background(base)) {
+    Box(modifier.fillMaxSize().clipToBounds().background(base)) {
         Crossfade(cover, animationSpec = tween(if (lowMotion) 0 else 270), label = "封面背景") { artwork ->
             if (artwork != null) {
                 val image = remember(artwork) {

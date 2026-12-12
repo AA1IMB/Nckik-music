@@ -4,6 +4,7 @@
 
 | 组件 | 用途 | 许可证 |
 | --- | --- | --- |
+| [Kyant0/AndroidLiquidGlass (Backdrop)](https://github.com/Kyant0/AndroidLiquidGlass) | Android 端 `LiquidGlass.kt` 参考并改写了圆角距离场、镜头折射、七段色散和镜面高光算法。Copyright 2025 Kyant | [Apache License 2.0](android/app/src/main/assets/licenses/AndroidLiquidGlass.txt) |
 | `electron` | Electron 33 桌面运行时，在 `devDependencies` 中声明，打包时随应用提供 | MIT |
 | Chromium | 随 Electron 提供的浏览器引擎 | BSD-3-Clause。所含第三方组件适用各自的许可证。 |
 | `music-metadata` | 读取本地音频的元数据 | MIT |

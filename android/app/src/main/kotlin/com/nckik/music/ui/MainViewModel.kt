@@ -18,6 +18,7 @@ import com.nckik.music.core.PlaylistCodec
 import com.nckik.music.core.Lyrics
 import com.nckik.music.core.Theme
 import com.nckik.music.data.AppPreferencesStore
+import com.nckik.music.data.decodeAndroidBackup
 import com.nckik.music.data.AppSettingsState
 import com.nckik.music.data.AppUpdater
 import com.nckik.music.data.LanKind
@@ -1071,7 +1072,7 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     }
 
     private fun describeLanBackup(json: String, tracks: List<LocalTrack>): String {
-        val backup = PlaylistCodec.decodeBackup(json)
+        val backup = decodeAndroidBackup(json)
         val summary = PlaylistCodec.backupSummary(backup)
         val lists = backup.getValue("userLists") as JsonObject
         val bound = if (tracks.isEmpty()) 0 else {

@@ -125,4 +125,5 @@ data class AppSettingsState(
     val streamQuality: String = "high",
     val lowLatencyAudio: Boolean = false,
     val liveUpdatesEnabled: Boolean = true,
+    val glassStyle: String = "frosted",
 )

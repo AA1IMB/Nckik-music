@@ -101,7 +101,7 @@ private val NckikUiTokens.edge: Brush
     get() = Brush.verticalGradient(listOf(glassBorderTop, glassBorderBottom))
 
 private fun NckikUiTokens.surfaceFill(color: Color): Color {
-    if (!lowMotion) return color
+    if (!lowMotion || isLiquidGlass) return color
     val extra = if (color == glassSheet) .12f else .035f
     return color.copy(alpha = (color.alpha + extra).coerceAtMost(1f))
 }
@@ -112,8 +112,16 @@ internal fun Modifier.glassSurface(
     fill: Color,
     borderWidth: Dp = .8.dp,
     elevated: Boolean = false,
+    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
+    refractionHeight: Dp = 14.dp,
+    refractionAmount: Dp = 10.dp,
+    chromaticAberration: Float = .65f,
 ): Modifier {
     val tokens = LocalNckikTheme.current
+    if (tokens.isLiquidGlass) {
+        return liquidSurface(shape, fill, borderWidth, elevated, backdrop,
+            refractionHeight, refractionAmount, chromaticAberration)
+    }
     val highlight = tokens.glassBorderTop.copy(alpha = tokens.glassBorderTop.alpha * if (elevated) .23f else .13f)
     return clip(shape)
         .background(tokens.surfaceFill(fill))
@@ -140,7 +148,7 @@ internal fun ApplyDialogWindowBlur(blurRadiusPx: Int) {
                 val attrs = window.attributes
                 attrs.blurBehindRadius = blurRadiusPx
                 window.attributes = attrs
-                window.setBackgroundBlurRadius(36)
+                window.setBackgroundBlurRadius(minOf(36, blurRadiusPx))
             }.onFailure { clearBlur() }
         }
         onDispose { clearBlur() }
@@ -239,13 +247,13 @@ internal fun GlassModalSheet(
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
-        ApplyDialogWindowBlur(52)
+        ApplyDialogWindowBlur(if (tokens.isLiquidGlass) 30 else 52)
         // 让玻璃延伸至导航栏下方，仅对内容应用安全边距。
         Column(
             Modifier.fillMaxWidth().then(
                 if (handleDragOnly) Modifier.onSizeChanged { height = it.height }
                     .graphicsLayer { translationY = offset.value } else Modifier,
-            ).glassSurface(shape, tokens.glassSheet, elevated = true)
+            ).glassSurface(shape, tokens.glassSheet, elevated = true, backdrop = null)
                 .windowInsetsPadding(BottomSheetDefaults.windowInsets),
         ) {
             Box(
@@ -287,10 +295,10 @@ internal fun GlassDialog(
 ) {
     val tokens = LocalNckikTheme.current
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
-        ApplyDialogWindowBlur(44)
+        ApplyDialogWindowBlur(if (tokens.isLiquidGlass) 28 else 44)
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.setDimAmount(tokens.glassScrim.alpha) }
-        CompositionLocalProvider(LocalContentColor provides tokens.fg) {
+        CompositionLocalProvider(LocalContentColor provides tokens.fg, LocalLiquidBackdrop provides null) {
             Column(
                 Modifier.fillMaxWidth().glassSurface(
                     RoundedCornerShape(tokens.sheetRadiusDp), tokens.glassSheet, elevated = true,
@@ -333,12 +341,17 @@ internal fun GlassDropdownMenu(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
+    val shape = RoundedCornerShape(tokens.controlRadiusDp)
+    val liquid = tokens.isLiquidGlass
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        shape = RoundedCornerShape(tokens.controlRadiusDp),
-        containerColor = tokens.panel.copy(alpha = if (tokens.lowMotion) 1f else .96f),
-        border = BorderStroke(1.dp, tokens.edge),
+        modifier = if (liquid) Modifier.glassSurface(
+            shape, tokens.panel.copy(alpha = if (tokens.lowMotion) .94f else .84f), elevated = true, backdrop = null,
+        ) else Modifier,
+        shape = shape,
+        containerColor = if (liquid) Color.Transparent else tokens.panel.copy(alpha = if (tokens.lowMotion) 1f else .96f),
+        border = if (liquid) null else BorderStroke(1.dp, tokens.edge),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         content = content,
@@ -406,7 +419,9 @@ internal fun GlassSection(
 internal fun Modifier.glassOption(selected: Boolean): Modifier {
     val tokens = LocalNckikTheme.current
     val shape = RoundedCornerShape(tokens.controlRadiusDp)
-    return if (selected) {
+    return if (selected && tokens.isLiquidGlass) {
+        glassSurface(shape, tokens.acInk.copy(alpha = .18f), borderWidth = 1.dp)
+    } else if (selected) {
         glassSurface(shape, tokens.acInk.copy(alpha = .13f))
             .border(1.dp, tokens.acInk.copy(alpha = .45f), shape)
     } else glassSurface(shape, tokens.glassCard)
@@ -487,10 +502,15 @@ internal fun GlassButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
-    Button(onClick = onClick, modifier = modifier, enabled = enabled, shape = RoundedCornerShape(tokens.controlRadiusDp),
+    val shape = RoundedCornerShape(tokens.controlRadiusDp)
+    val liquid = tokens.isLiquidGlass
+    Button(onClick = onClick, modifier = if (liquid) modifier.glassSurface(
+        shape, if (enabled) tokens.acInk.copy(alpha = .88f) else Color.Transparent, elevated = enabled,
+    ) else modifier, enabled = enabled, shape = shape,
         elevation = null,
-        colors = ButtonDefaults.buttonColors(containerColor = tokens.surfaceFill(tokens.acInk.copy(alpha = .94f)),
-            contentColor = tokens.base), border = BorderStroke(.8.dp, tokens.edge), content = content)
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (liquid) Color.Transparent else tokens.surfaceFill(tokens.acInk.copy(alpha = .94f)),
+            contentColor = tokens.base), border = if (liquid) null else BorderStroke(.8.dp, tokens.edge), content = content)
 }
 
 @Composable
@@ -500,9 +520,13 @@ internal fun GlassOutlinedButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
-    OutlinedButton(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(tokens.controlRadiusDp),
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = tokens.surfaceFill(tokens.glassCard)),
-        border = BorderStroke(.8.dp, tokens.acInk.copy(alpha = .45f)), content = content)
+    val shape = RoundedCornerShape(tokens.controlRadiusDp)
+    val liquid = tokens.isLiquidGlass
+    OutlinedButton(onClick = onClick, enabled = enabled, shape = shape,
+        modifier = if (liquid) Modifier.glassSurface(shape, tokens.glassCard) else Modifier,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (liquid) Color.Transparent else tokens.surfaceFill(tokens.glassCard)),
+        border = if (liquid) null else BorderStroke(.8.dp, tokens.acInk.copy(alpha = .45f)), content = content)
 }
 
 @Composable
@@ -520,7 +544,7 @@ internal fun GlassTextButton(
 internal fun GlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val tokens = LocalNckikTheme.current
     Box(contentAlignment = Alignment.Center) {
-        // 仅替换轨道，保留系统开关的滑动、点击及无障碍语义。
+        // 保留系统开关的滑动、点击及无障碍语义。
         Spacer(
             Modifier.size(52.dp, 32.dp).glassSurface(
                 RoundedCornerShape(tokens.controlRadiusDp),
@@ -529,13 +553,17 @@ internal fun GlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, m
         )
         Switch(
             checked = checked, onCheckedChange = onCheckedChange, modifier = modifier,
+            thumbContent = if (tokens.isLiquidGlass) {
+                { Spacer(Modifier.size(24.dp).glassSurface(CircleShape,
+                    if (checked) tokens.base else tokens.ctl, borderWidth = 1.2.dp)) }
+            } else null,
             colors = SwitchDefaults.colors(
                 checkedTrackColor = Color.Transparent,
                 uncheckedTrackColor = Color.Transparent,
                 checkedBorderColor = Color.Transparent,
                 uncheckedBorderColor = Color.Transparent,
-                checkedThumbColor = tokens.base,
-                uncheckedThumbColor = tokens.ctl,
+                checkedThumbColor = if (tokens.isLiquidGlass) Color.Transparent else tokens.base,
+                uncheckedThumbColor = if (tokens.isLiquidGlass) Color.Transparent else tokens.ctl,
             ),
         )
     }
@@ -558,7 +586,11 @@ internal fun GlassSlider(
     Slider(
         value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled,
         onValueChangeFinished = onValueChangeFinished, steps = steps, valueRange = valueRange,
-        thumb = { Spacer(Modifier.size(18.dp).glassSurface(shape, accent, elevated = true)) },
+        thumb = {
+            val thumb = if (tokens.isLiquidGlass) Modifier.size(20.dp).glassSurface(CircleShape, accent, 1.2.dp, true)
+                else Modifier.size(18.dp).glassSurface(shape, accent, elevated = true)
+            Spacer(thumb)
+        },
         track = { state ->
             val fraction = (state.value - valueRange.start) / (valueRange.endInclusive - valueRange.start)
             Box(Modifier.fillMaxWidth().height(6.dp).clip(shape).background(tokens.fg.copy(alpha = .12f))) {

@@ -80,6 +80,7 @@ import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.streamQualityOptions
+import com.nckik.music.ui.theme.GlassStyle
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
 import java.util.Locale
@@ -234,6 +235,16 @@ private fun AppearanceSettings(
     GlassSection("主题与配色") {
         GlassChoiceRow("主题模式", settings.themeMode, listOf("dark" to "夜间", "light" to "日间", "auto" to "自动")) { mode ->
             onUpdate { it.copy(themeMode = mode) }
+        }
+        val material = GlassStyle.fromId(settings.glassStyle)
+        GlassChoiceRow("玻璃材质", material.id, GlassStyle.entries.map { it.id to it.label }) { id ->
+            onUpdate { it.copy(glassStyle = id) }
+        }
+        if (material == GlassStyle.Liquid && (Build.VERSION.SDK_INT < 33 || settings.lowMotion)) {
+            Text(
+                "当前环境以晶透高光模式呈现，Android 13+ 非省电模式下启用实时镜头折射",
+                style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl,
+            )
         }
         GlassChoiceRow(
             "预设", theme.preset,

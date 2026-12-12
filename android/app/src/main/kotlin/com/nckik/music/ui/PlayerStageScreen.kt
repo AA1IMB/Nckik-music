@@ -111,10 +111,13 @@ import com.nckik.music.ui.components.GlassDropdownMenu
 import com.nckik.music.ui.components.GlassDropdownMenuItem
 import com.nckik.music.ui.components.GlassOutlinedButton
 import com.nckik.music.ui.components.LyricsStream
+import com.nckik.music.ui.components.LiquidBackdrop
 import com.nckik.music.ui.components.PlayerBackdrop
 import com.nckik.music.ui.components.PlayerTimeline
 import com.nckik.music.ui.components.RhythmCoverHalo
 import com.nckik.music.ui.components.glassSurface
+import com.nckik.music.ui.components.liquidBackdropSource
+import com.nckik.music.ui.components.rememberLiquidBackdrop
 import com.nckik.music.ui.sheets.AddToPlaylistDialog
 import com.nckik.music.ui.sheets.AppUpdateActions
 import com.nckik.music.ui.sheets.LanTransferSheet
@@ -521,6 +524,7 @@ private fun MorphingStage(
         trackId?.let { id -> { readLyricPositionSec(id) } }
     }
     val lowMotion = state.settings.lowMotion
+    val stageBackdrop = rememberLiquidBackdrop()
     val ambientAccent = remember(playback.coverAccent, tokens.ac) {
         playback.coverAccent?.let { hex ->
             runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
@@ -576,6 +580,7 @@ private fun MorphingStage(
                 playback.cover, darkBackdrop, rhythmFrame, playback.isPlaying, lowMotion,
                 ambientAccent = ambientAccent,
                 coverCenterY = safeTop + verticalPadding + coverAreaHeight / 2,
+                modifier = Modifier.liquidBackdropSource(stageBackdrop),
             )
             Row(
                 Modifier.fillMaxSize()
@@ -612,6 +617,7 @@ private fun MorphingStage(
                     BottomUtilityBar(
                         state.accounts, state.sleepTimer, externalAudioConnected, ink, tokens.ac,
                         Modifier.widthIn(max = 420.dp).fillMaxWidth().height(utilityHeight),
+                        stageBackdrop,
                         onOutput, onSourceAccount, onSleepTimer,
                     )
                 }
@@ -714,6 +720,7 @@ private fun MorphingStage(
             playback.cover, darkBackdrop, rhythmFrame, playback.isPlaying, lowMotion,
             ambientAccent = ambientAccent,
             coverCenterY = safeTop + coverTop + mainSize / 2,
+            modifier = Modifier.liquidBackdropSource(stageBackdrop),
         )
         // 分页器负责手势和歌词内容，共享元素由外层舞台独立定位。
         HorizontalPager(
@@ -855,6 +862,7 @@ private fun MorphingStage(
                     ink = ink,
                     accent = tokens.ac,
                     modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth().height(utilityHeight),
+                    backdrop = stageBackdrop,
                     onOutput = onOutput,
                     onSourceAccount = onSourceAccount,
                     onSleepTimer = onSleepTimer,
@@ -872,6 +880,7 @@ private fun BottomUtilityBar(
     ink: Color,
     accent: Color,
     modifier: Modifier,
+    backdrop: LiquidBackdrop?,
     onOutput: () -> Unit,
     onSourceAccount: () -> Unit,
     onSleepTimer: () -> Unit,
@@ -880,7 +889,12 @@ private fun BottomUtilityBar(
     val profile = accounts.profiles[source.id]
     val nickname = profile?.takeIf { it.loggedIn }?.nickname.orEmpty()
     val accountDescription = listOf("音源与账号", source.label, nickname).filter { it.isNotBlank() }.joinToString("，")
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    val tokens = LocalNckikTheme.current
+    val bar = if (tokens.isLiquidGlass) modifier.glassSurface(
+        CircleShape, tokens.glassCard, borderWidth = 1.dp, elevated = true, backdrop = backdrop,
+        refractionHeight = 12.dp, refractionAmount = 8.dp,
+    ) else modifier
+    Row(bar, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             IconButton(onClick = onOutput) {
                 Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {

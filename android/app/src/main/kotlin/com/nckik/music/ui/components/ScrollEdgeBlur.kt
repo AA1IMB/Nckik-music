@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.nckik.music.ui.theme.LocalNckikTheme
@@ -51,11 +52,12 @@ internal fun ScrollEdgeBlur(
     state: LazyListState,
     modifier: Modifier,
     veil: Color? = null,
+    backdrop: LiquidBackdrop? = null,
     bottom: @Composable BoxScope.(GraphicsLayer?) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
-    val layer = if (Build.VERSION.SDK_INT >= 31 && !tokens.lowMotion) rememberGraphicsLayer() else null
+    val layer = backdrop?.layer ?: if (Build.VERSION.SDK_INT >= 31 && !tokens.lowMotion) rememberGraphicsLayer() else null
     val distance = with(LocalDensity.current) { 24.dp.toPx() }
     // 仅在绘制时读取滚动位置，列表无需随每个像素重组。
     fun progress() = scrollEdgeProgress(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, distance)
@@ -63,6 +65,7 @@ internal fun ScrollEdgeBlur(
     Box(modifier) {
         // 只录制一次原始内容，上下两端的模糊均在录制区域之外绘制。
         Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .then(if (backdrop == null) Modifier else Modifier.onGloballyPositioned(backdrop::place))
             .drawWithCache {
                 val fade = 22.dp.toPx() * progress()
                 val mask = if (fade > 0f) Brush.verticalGradient(listOf(Color.Transparent, Color.Black), endY = fade) else null

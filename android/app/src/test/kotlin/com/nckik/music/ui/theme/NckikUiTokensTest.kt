@@ -20,6 +20,45 @@ class NckikUiTokensTest {
     }
 
     @Test
+    fun unknownMaterialUsesFrosted() {
+        for (id in listOf(null, "", "unknown", "frosted")) assertEquals(GlassStyle.Frosted, GlassStyle.fromId(id))
+        assertEquals(GlassStyle.Liquid, GlassStyle.fromId("liquid"))
+        assertEquals(GlassStyle.Frosted, theme.glassStyle)
+    }
+
+    @Test
+    fun materialPalettesKeepFrostedValuesAndIncreaseLiquidContrastInLowMotion() {
+        for (dark in listOf(true, false)) {
+            val normal = if (dark) theme else theme.copy(isDark = false, fg = Color.Black, panel = Color.White)
+            for (lowMotion in listOf(true, false)) {
+                val frost = normal.copy(lowMotion = lowMotion)
+                assertEquals(frost.panel.copy(alpha = if (dark) .78f else .84f), frost.glassSheet)
+                assertEquals(Color.White.copy(alpha = if (dark) .075f else .58f), frost.glassCard)
+                assertEquals(Color.White.copy(alpha = if (dark) .12f else .76f), frost.glassCardStrong)
+                assertEquals(Color.White.copy(alpha = if (dark) .18f else .82f), frost.glassBorderTop)
+                assertEquals(frost.fg.copy(alpha = if (dark) .05f else .10f), frost.glassBorderBottom)
+                assertEquals(Color.Black.copy(alpha = if (dark) .42f else .24f), frost.glassScrim)
+
+                val liquid = frost.copy(glassStyle = GlassStyle.Liquid)
+                assertTrue(liquid.isLiquidGlass)
+                assertTrue(liquid.glassBorderTop.alpha > frost.glassBorderTop.alpha)
+                assertTrue(liquid.glassCard.alpha < liquid.glassCardStrong.alpha)
+                assertTrue(liquid.glassSheet.alpha < frost.glassSheet.alpha)
+                if (lowMotion) {
+                    val moving = liquid.copy(lowMotion = false)
+                    assertTrue(liquid.glassSheet.alpha > moving.glassSheet.alpha)
+                    assertTrue(liquid.glassCard.alpha > moving.glassCard.alpha)
+                    assertTrue(liquid.glassCardStrong.alpha > moving.glassCardStrong.alpha)
+                } else {
+                    assertEquals(liquid.panel.copy(alpha = if (dark) .58f else .66f), liquid.glassSheet)
+                    assertEquals(Color.White.copy(alpha = if (dark) .06f else .40f), liquid.glassCard)
+                    assertEquals(Color.White.copy(alpha = if (dark) .11f else .56f), liquid.glassCardStrong)
+                }
+            }
+        }
+    }
+
+    @Test
     fun radiusLimitsAndDefault() {
         assertEquals(listOf(4.dp, 6.dp, 8.dp, 10.dp, 18.dp), radii(6f))
         assertEquals(listOf(8.dp, 14.dp, 20.dp, 24.dp, 30.dp), radii(22f))

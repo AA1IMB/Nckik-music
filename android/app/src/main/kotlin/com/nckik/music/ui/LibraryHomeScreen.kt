@@ -101,10 +101,12 @@ import com.nckik.music.sources.coverKey
 import com.nckik.music.sources.localRecommendationCards
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.components.LiquidBackdrop
 import com.nckik.music.ui.components.RemoteCoverThumbnail
 import com.nckik.music.ui.components.ScrollEdgeBlur
 import com.nckik.music.ui.components.glassOption
 import com.nckik.music.ui.components.glassSurface
+import com.nckik.music.ui.components.rememberLiquidBackdrop
 import com.nckik.music.ui.sheets.AddToPlaylistDialog
 import com.nckik.music.ui.sheets.LibraryTrackRow
 import com.nckik.music.ui.sheets.PlayAllButton
@@ -176,6 +178,7 @@ internal fun LibraryHomeScreen(
     val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else searchStates[pager.currentPage]
     val navigationBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val bottomPadding = navigationBottom + miniPlayerHeight + miniPlayerBottom + 32.dp
+    val listBackdrop = rememberLiquidBackdrop()
 
     Box(Modifier.fillMaxSize().background(tokens.base).drawWithCache {
         val strength = if (tokens.isDark) .38f else .3f
@@ -234,7 +237,10 @@ internal fun LibraryHomeScreen(
             }
             ScrollEdgeBlur(
                 activeList, Modifier.weight(1f).fillMaxWidth(), veil = tokens.base,
-                bottom = { MiniPlayerFrost(it, navigationBottom, Modifier.align(Alignment.BottomCenter)) },
+                backdrop = listBackdrop,
+                bottom = {
+                    if (!tokens.isLiquidGlass) MiniPlayerFrost(it, navigationBottom, Modifier.align(Alignment.BottomCenter))
+                },
             ) {
                 HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { librarySources[it].id }) { page ->
                     val source = librarySources[page]
@@ -281,6 +287,7 @@ internal fun LibraryHomeScreen(
         }
         FloatingMiniPlayer(
             playback = state.playback,
+            backdrop = listBackdrop,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = miniPlayerBottom),
             onExpand = { focus.clearFocus(); onExpand() },
@@ -625,6 +632,7 @@ private fun MiniPlayerFrost(layer: GraphicsLayer?, navigationBottom: Dp, modifie
 @Composable
 private fun FloatingMiniPlayer(
     playback: PlaybackUiState,
+    backdrop: LiquidBackdrop?,
     modifier: Modifier,
     onExpand: () -> Unit,
     onPlayPause: () -> Unit,
@@ -639,8 +647,9 @@ private fun FloatingMiniPlayer(
         (playback.positionSec / playback.durationSec).toFloat().coerceIn(0f, 1f)
     } else 0f
     Box(
-        modifier.fillMaxWidth().height(miniPlayerHeight).shadow(8.dp, shape, clip = false)
-            .glassSurface(shape, tokens.glassSheet, elevated = true)
+        modifier.fillMaxWidth().height(miniPlayerHeight)
+            .then(if (tokens.isLiquidGlass) Modifier else Modifier.shadow(8.dp, shape, clip = false))
+            .glassSurface(shape, tokens.glassSheet, elevated = true, backdrop = backdrop)
             .pointerInput(Unit) {
                 val distanceThreshold = 36.dp.toPx()
                 val flingThreshold = 680.dp.toPx()

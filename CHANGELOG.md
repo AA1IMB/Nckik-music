@@ -2,6 +2,14 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [android-v1.9.0-beta.4] - 2026-12-12
+
+### Added（新增）
+
+- **液态玻璃与毛玻璃双材质主题自由切换**：在「设置 → 外观 → 主题与配色」新增「玻璃材质」选项（默认保留既有「毛玻璃」，可一键切换「液态玻璃」并支持 `210ms` 平滑材质过渡、设置持久化与备份兼容）。
+- **原生 AGSL 液态玻璃光学引擎（参考 `Kyant0/AndroidLiquidGlass`）**：新增 `LiquidGlass.kt`，在 Android 13+ 非省电模式下通过 `RuntimeShader` 与链式 `RenderEffect` 实现圆角 SDF 凸透镜折射、ROYGCBP 七段边角色散、45° 方向性 SDF 镜面高光描边、鲜活度（Vibrancy）增强与轻度光学模糊；在 Android 12、Android 8–11 与省电低动效模式下自动分级降级。
+- **核心场景实时背景折射与全组件适配**：全局卡片、弹窗、底部面板、下拉菜单、按钮、开关、滑块、搜索框与音源选项均随材质切换；液态模式下曲库底部悬浮迷你播放器复用列表图层实时折射滚动封面，播放舞台横竖屏底栏升级为悬浮液态玻璃胶囊；同步更新 `THIRD_PARTY_NOTICES.md` 与 Apache-2.0 致谢声明，全量单测增至 71 项（`:core-algo` 18 项 + `:app` 53 项）全部通过。
+
 ## [android-v1.9.0-beta.3] - 2026-12-12
 
 ### Added（新增）
