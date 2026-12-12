@@ -62,10 +62,11 @@ function createQqSource(overrides = {}) {
         throw error;
       }
     },
-    async getPlaylists() {
-      const raw = await library.qqPlaylists(libraryCredential(), deps);
+    async getPlaylists(options) {
+      const raw = await library.qqPlaylists(libraryCredential(), deps, options);
       return { items: playlistsOf(raw), raw };
     },
+    addTrackToPlaylist: (playlist, mid) => library.qqAddTrackToPlaylist(libraryCredential(), playlist, mid, deps),
     async getPlaylistTracks(playlistId, { dirId } = {}) {
       const raw = await library.qqPlaylistTracks(libraryCredential(), playlistId, dirId, deps);
       return { items: tracks(raw), raw };

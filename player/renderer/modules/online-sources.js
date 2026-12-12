@@ -1139,6 +1139,7 @@ async function neOpenColl(kind, id, name, origin) {
 
   const tracks = r.tracks || [];
   S.ne.coll.tracks = tracks;
+  S.ne.coll.coverUrl = r.coverUrl || '';
   S.ne.coll.status = 'ready';
   if (kind === 'playlist') {
     S.ne.coll.name = r.name || S.ne.coll.name;

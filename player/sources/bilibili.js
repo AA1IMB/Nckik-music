@@ -21,6 +21,7 @@ function createBilibiliSource(overrides = {}) {
       const raw = await api().favFolders();
       return { items: raw.items.map(row => playlistOf(id, row)), raw };
     },
+    addTrackToPlaylist: (playlist, bvid) => api().addTrackToPlaylist(playlist, bvid),
     async getPlaylistTracks(playlistId, { page = 1, size } = {}) {
       const raw = await api().favList(playlistId, { page, size });
       return { ...raw, items: tracks(raw.items), raw };

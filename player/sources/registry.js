@@ -156,6 +156,41 @@ function createSourceRegistry({ providers = [], defaultTimeoutMs = 12_000 } = {}
     return { ok: true, items: rankFallbackCandidates(normalizeFallbackCandidates(rows), orig) };
   }
 
+  async function addTrackToAccountPlaylist(sourceId, playlist, track, isCurrent = () => true) {
+    const provider = byId.get(sourceId);
+    const failure = (code, message) => ({ ok: false, error: { code, message } });
+    if (!provider?.addTrackToPlaylist || !isRecord(playlist) || (playlist.source && playlist.source !== sourceId)
+        || !isRecord(track)) return failure('E_BAD_ARGS', '歌单或音源无效');
+    const id = textField(track.path || track.id);
+    if (!id.trim() || id.length > 32768 || /[\x00-\x1f]/.test(id)) return failure('E_BAD_ARGS', '曲目标识无效');
+    let target = provider.parseKey(id);
+    const match = !target;
+    try {
+      if (match) {
+        if (id.startsWith(provider.prefix)) return failure('E_BAD_ARGS', '曲目标识无效');
+        const title = textField(track.title).trim().slice(0, 120);
+        const artist = textField(track.artist).trim().slice(0, 80);
+        const query = [title, artist === '未知艺人' ? '' : artist].filter(Boolean).join(' ');
+        const miss = () => failure('E_NO_MATCH', `在${provider.label}未找到匹配曲目，可改添加到本地歌单`);
+        if (!title || title === '未知曲目') return miss();
+        const { items } = await withTimeout(
+          () => provider.search(query, { page: 1, limit: 6, purpose: 'fallback' }), defaultTimeoutMs);
+        const candidates = items.filter(row => provider.matchKey(row.key))
+          .map(row => ({ ...row, id: row.key, path: row.key }));
+        const [best] = rankFallbackCandidates(normalizeFallbackCandidates(candidates),
+          { id, title, artist, duration: durationSeconds(track.duration) });
+        if (!best || best.score < 45) return miss();
+        target = provider.parseKey(best.targetId);
+      }
+      if (!isCurrent()) return failure('E_ACCOUNT_CHANGED', '账号已切换，请重新选择歌单');
+      const result = await provider.addTrackToPlaylist(playlist, target.id);
+      const message = match && !result.duplicate ? `已自动匹配并添加到「${playlist.name}」` : result.message;
+      return { ok: true, message };
+    } catch (err) {
+      return failure(err.code || 'E_UPSTREAM', err.message || '添加失败，请稍后重试');
+    }
+  }
+
   async function searchLyrics(arg, { sources } = {}) {
     const title = textField(arg?.title).trim();
     const artist = textField(arg?.artist).trim().replace(/^未知艺人$/, '');
@@ -258,7 +293,7 @@ function createSourceRegistry({ providers = [], defaultTimeoutMs = 12_000 } = {}
 
   providers.forEach(register);
   return { register, get, list, matchKey, registerQualityProvider, resolveQuality, resolveStream, searchFallback,
-    searchLyrics, fetchLyricCandidate, matchBilibiliLyric };
+    addTrackToAccountPlaylist, searchLyrics, fetchLyricCandidate, matchBilibiliLyric };
 }
 
 module.exports = { createSourceRegistry };

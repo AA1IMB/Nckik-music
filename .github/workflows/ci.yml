@@ -60,6 +60,12 @@ jobs:
       - name: 检查桌面端 GitHub 更新器（跳过纯 APK 发布）
         run: node tools/test-updater.mjs
 
+      - name: 检查桌面端切歌与账号歌单写入
+        run: |
+          node tools/test-playback-step.mjs
+          node tools/test-account-playlist.mjs
+          node tools/test-picker-ui.mjs
+
   android-build:
     runs-on: ubuntu-latest
     defaults:

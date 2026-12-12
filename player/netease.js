@@ -18,6 +18,7 @@
  */
 const https = require('node:https');
 const http = require('node:http');
+const { createCipheriv, randomBytes } = require('node:crypto');
 const { fetchBuffered } = require('./sources/transport');
 const qrcode = require('qrcode-generator');
 
@@ -36,7 +37,27 @@ class NeError extends Error {
   }
 }
 
+const WEAPI_MODULUS = BigInt('0xe0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152'
+  + 'b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6'
+  + 'c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7');
+
+function weapiForm(payload) {
+  const encrypt = (text, key) => {
+    const cipher = createCipheriv('aes-128-cbc', key, '0102030405060708');
+    return Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]).toString('base64');
+  };
+  const secret = randomBytes(8).toString('hex');
+  const params = encrypt(encrypt(JSON.stringify(payload), '0CoJUm6Qyw8W8jud'), secret);
+  // 公钥指数 65537 = 2^16 + 1，协议要求反序密钥和 256 位十六进制文本。
+  const key = BigInt('0x' + Buffer.from(secret).reverse().toString('hex'));
+  let encrypted = key;
+  for (let i = 0; i < 16; i++) encrypted = encrypted * encrypted % WEAPI_MODULUS;
+  const encSecKey = (encrypted * key % WEAPI_MODULUS).toString(16).padStart(256, '0');
+  return new URLSearchParams({ params, encSecKey }).toString();
+}
+
 function createNeteaseApi(deps = {}) {
+  let sessionRevision = 0;
   const { fetch, now = () => Date.now() } = deps;
   const state = { cookie: '', qr: null };
   const baseUrl = () => String(process.env.NE_BASE || 'https://music.163.com').replace(/\/+$/, '');
@@ -99,14 +120,14 @@ function createNeteaseApi(deps = {}) {
     return '网络请求失败：' + ((e && e.message) || e);
   }
 
-  function request(target, { method = 'GET', headers, timeout = REQ_TIMEOUT, maxBytes = JSON_MAX } = {}) {
+  function request(target, { method = 'GET', headers, body, timeout = REQ_TIMEOUT, maxBytes = JSON_MAX } = {}) {
     return new Promise((resolve, reject) => {
       let u;
       try { u = new URL(target, baseUrl() + '/'); } catch { return reject(new NeError('链接格式不对', 'NE_BAD_URL')); }
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return reject(new NeError('只支持 http/https', 'NE_BAD_URL'));
       if (fetch) {
         return resolve(fetchBuffered(fetch, u, {
-          method, headers: baseHeaders(headers), timeout, maxBytes,
+          method, headers: baseHeaders(headers), body, timeout, maxBytes,
           tooBig: () => new NeError('返回内容过大', 'NE_TOO_BIG'),
           timedOut: () => new NeError('请求超时（' + Math.round(timeout / 1000) + 's）', 'NE_TIMEOUT'),
           networkError: e => new NeError(netMessage(e.cause || e), 'NE_NET')
@@ -127,7 +148,7 @@ function createNeteaseApi(deps = {}) {
       });
       req.on('timeout', () => req.destroy(new NeError('请求超时（' + Math.round(timeout / 1000) + 's）', 'NE_TIMEOUT')));
       req.on('error', e => reject(e instanceof NeError ? e : new NeError(netMessage(e), 'NE_NET')));
-      req.end();
+      req.end(body);
     });
   }
 
@@ -830,6 +851,7 @@ function createNeteaseApi(deps = {}) {
 
   /** 当前账号「创建」的歌单（含我喜欢的音乐）；同时回报被隐藏的收藏数量 */
   async function myPlaylists() {
+    const cache = mineCache;
     const a = await account();
     if (!a.loggedIn) {
       throw new NeError(hasCookie() ? '登录已过期，请重新扫码' : '登录后才能加载你的歌单', 'NE_LOGIN_REQUIRED');
@@ -878,8 +900,29 @@ function createNeteaseApi(deps = {}) {
       subscribed: hidden,
       at: now()
     };
-    mineCache = { uid, at: now(), value };
+    if (cache === mineCache) mineCache = { uid, at: now(), value };
     return value;
+  }
+
+  async function addTrackToPlaylist(playlist, songId) {
+    if (!/(?:^|;\s*)MUSIC_U=[^;\s]+/.test(state.cookie)) throw new NeError('请先登录网易云音乐', 'NE_LOGIN_REQUIRED');
+    const csrf = /(?:^|;\s*)__csrf=([^;]*)/.exec(state.cookie)?.[1] || '';
+    const pid = Number(playlist.id);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !/^[1-9]\d*$/.test(songId)) throw new NeError('歌单或歌曲编号无效', 'NE_BAD_ID');
+    const body = weapiForm({ op: 'add', pid, trackIds: '[' + songId + ']', imme: 'true', csrf_token: csrf });
+    const { json, status } = await rawJSON('/weapi/playlist/manipulate/tracks?csrf_token=' + encodeURIComponent(csrf), {
+      method: 'POST', body, headers: { Origin: baseUrl(), 'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(body) }
+    });
+    const code = status >= 400 ? status : Number(json.code);
+    if (code === 200 || code === 502) {
+      mineCache = { uid: 0, at: 0, value: null };
+      return code === 502 ? { duplicate: true, message: `该歌曲已在「${playlist.name}」中` }
+        : { message: `已添加到「${playlist.name}」` };
+    }
+    if ([301, 401, -462].includes(code)) throw new NeError('网易云音乐登录已失效，请重新登录', 'NE_LOGIN_REQUIRED');
+    if ([400, 403].includes(code)) throw new NeError('没有权限将这首歌曲添加到该歌单', 'NE_FORBIDDEN');
+    throw new NeError('网易云音乐歌单写入失败，请稍后重试', 'NE_WRITE_FAILED');
   }
 
   /** 推荐歌单（公开接口，未登录也有）：给「登录/加载失败」时留一点可看的内容 */
@@ -986,6 +1029,7 @@ function createNeteaseApi(deps = {}) {
 
   /* ---------------- 凭证 ---------------- */
   function setCookie(cookie) {
+    sessionRevision++;
     state.cookie = String(cookie || '').trim();
     state.qr = null;
     uidWarm = null;
@@ -1000,7 +1044,7 @@ function createNeteaseApi(deps = {}) {
 
   return {
     NeError,
-    setCookie, hasCookie,
+    setCookie, hasCookie, sessionRevision: () => sessionRevision, addTrackToPlaylist,
     searchSongs, songDetail, playlistDetail, albumDetail, lyric,
     songUrl, invalidateUrl, coverData, clearCoverCache,
     QUALITY, setQuality, getQuality,

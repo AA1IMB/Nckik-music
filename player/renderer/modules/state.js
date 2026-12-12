@@ -310,6 +310,7 @@ function rebuildQueue(keep) {
   const lookup = batchTrackLookup();
   S.q = plItems().map(item => ({ id: item.id, item, t: lookup(item.id) }));
   indexQueue();
+  relocatePendingQueue();
   const at = cur ? queueIndexOf(cur.path) : -1;
   if (at >= 0) {
     S.i = at;
@@ -428,28 +429,35 @@ const curItem = () => (S.i >= 0 && S.q[S.i] ? S.q[S.i].item : null);
  * 这样重排/删除/失效之后池也不会指错歌。
  * soft=true：列表只是增删/重排，本轮已播的记录要留着 —— 否则 rebuildQueue 一调用，
  * 播过的歌就会重新进池，用户就会听到「随机又切回刚才那首」。 */
-function resetShufPool(soft) {
+function resetShufPool(soft, base = S.i) {
   if (!soft || !S.shufDone) S.shufDone = new Set();
-  S.shufPool = buildShufflePool(S.qIndex.keys(), S.shufDone, curTrack()?.path);
+  S.shufPool = buildShufflePool(S.qIndex.keys(), S.shufDone, S.q[base]?.id);
 }
 
-function shufNext() {
+function shufNext(base = S.i) {
+  S.shufPool.delete(S.q[base]?.id);
   if (!S.shufPool.size) {                 // 一轮播完 → 开新一轮（清空已播记录再洗）
     S.shufFail = new Map();               // 新一轮给坏歌一次机会
-    resetShufPool(false);
+    resetShufPool(false, base);
   }
   if (!S.shufPool.size) return -1;        // 只有一首且就是当前曲
   const lookup = batchTrackLookup();
-  const pick = pickShuffleId(S.shufPool, S.shufFail, id => {
-    const qi = queueIndexOf(id);
-    return qi >= 0 && !!qTrack(qi, lookup);
-  });
-  S.shufPool.delete(pick);
-  S.shufDone.add(pick);
-  const qi = queueIndexOf(pick);
-  if (qi < 0) return -1;
-  if (S.i >= 0) { S.hist.push(S.i); if (S.hist.length > 500) S.hist.shift(); }
-  return qi;
+  while (S.shufPool.size) {
+    const pick = pickShuffleId(S.shufPool, S.shufFail, id => {
+      const qi = queueIndexOf(id);
+      return qi >= 0 && !!qTrack(qi, lookup);
+    });
+    S.shufPool.delete(pick);
+    const qi = queueIndexOf(pick);
+    if (qi < 0) continue;
+    S.shufDone.add(pick);
+    if (base >= 0 && base < S.q.length) {
+      S.hist.push(base);
+      if (S.hist.length > 500) S.hist.shift();
+    }
+    return qi;
+  }
+  return -1;
 }
 
 /* 随机模式下「放不出来」记账：同一首连失两次就暂时踢出本轮候选。 */
@@ -459,11 +467,14 @@ function markShufFail(path) {
   S.shufFail.set(path, n);
 }
 
-function shufBack() {
-  const at = findShuffleHistoryPosition(S.hist, S.q.length);
-  const qi = at >= 0 ? S.hist[at] : -1;
-  S.hist.length = Math.max(0, at);
-  return qi;
+function shufBack(base = S.i) {
+  while (S.hist.length) {
+    const at = findShuffleHistoryPosition(S.hist, S.q.length);
+    const qi = at >= 0 ? S.hist[at] : -1;
+    S.hist.length = Math.max(0, at);
+    if (qi !== base) return qi;
+  }
+  return -1;
 }
 
 /* 无封面 / 取色失败时的中性色（方案 3.1：低饱和或黑白封面降级为中性灰，不引入第二种彩色） */

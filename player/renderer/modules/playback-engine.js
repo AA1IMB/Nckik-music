@@ -7,6 +7,24 @@
  * 被当成"无法播放"弹出来（连点下一首时必现）。
  */
 let loadSeq = 0;
+let pendingQueueIndex = -1;
+let pendingQueueId = '';
+let switchingStream = false;  // 提交游标后，旧音频仍可能在新地址返回前发出结束或错误事件
+
+function clearPendingQueue() {
+  pendingQueueIndex = -1;
+  pendingQueueId = '';
+}
+
+function relocatePendingQueue() {
+  if (pendingQueueIndex < 0 || S.q[pendingQueueIndex]?.id === pendingQueueId) return;
+  pendingQueueIndex = queueIndexOf(pendingQueueId);
+  if (pendingQueueIndex < 0) {
+    ++loadSeq;
+    clearPendingQueue();
+    switchingStream = false;
+  }
+}
 let errStreak = 0;    // 连续解码失败计数：坏文件跳过去，连续 3 次才停
 
 const HISTORY_PLAY_SECONDS = 15;
@@ -280,13 +298,11 @@ function bindFmtFallback() {
  * 给它一个上限，超时按「加载失败」处理，走和 media error 一样的「跳过并提示」。 */
 const PLAY_TIMEOUT = 15000;
 
-function playGuarded(ms = PLAY_TIMEOUT) {
-  const p = audio.play();
-  p.catch(() => {});          // 超时之后它仍可能 reject（被 pause 打断），先挂个空处理
+function withPlaybackTimeout(p, ms = PLAY_TIMEOUT) {
   let timer = 0;
   const timeout = new Promise((_, rej) => {
     timer = setTimeout(() => {
-      const e = new Error('play timeout');
+      const e = new Error('加载超时');
       e.name = 'TimeoutError';   // 和真错误区分开，调用方据此走「跳过」而不是「换格式」
       rej(e);
     }, ms);
@@ -296,10 +312,12 @@ function playGuarded(ms = PLAY_TIMEOUT) {
 
 async function resolvePlaybackInfo(track) {
   try {
-    if (isNet(track)) return await window.api.neUrl(netIdOf(track), curQuality());
-    if (isBil(track)) return await window.api.bilUrl(bilBvidOf(track), bilCidOf(track), curQuality());
-    return await window.api.resolveQuality(track.path, curQuality());
+    const request = isNet(track) ? window.api.neUrl(netIdOf(track), curQuality())
+      : isBil(track) ? window.api.bilUrl(bilBvidOf(track), bilCidOf(track), curQuality())
+      : window.api.resolveQuality(track.path, curQuality());
+    return await withPlaybackTimeout(request);
   } catch (e) {
+    if (e?.name === 'TimeoutError') return { ok: false, error: { code: 'PLAY_TIMEOUT', message: '网络超时' } };
     return { ok: false, error: { message: e?.message || '暂时无法播放' } };
   }
 }
@@ -344,7 +362,7 @@ function rememberFallback(origId, track) {
 
 async function matchPlaybackFallback(track, id, failedTargetId, seq) {
   let result;
-  try { result = await findTrackFallbacks(track, id); }
+  try { result = await withPlaybackTimeout(findTrackFallbacks(track, id)); }
   catch { return null; }
   if (seq !== loadSeq || !result?.ok) return null;
   const candidates = result.items.filter(item => item.targetId !== failedTargetId && item.score >= 35).slice(0, 2);
@@ -387,10 +405,27 @@ function recoverFallbackStream(track) {
  * 队列行可能没有曲目对象（列表里的歌已从曲库删掉），这种行直接跳过，
  * 不打断正在播的音频 —— 见 skipDead()。 */
 async function playAt(qi, opts = {}) {
-  if (qi < 0 || qi >= S.q.length) return;
+  if (!Number.isInteger(qi) || qi < 0 || qi >= S.q.length) return;
+  const seq = ++loadSeq;
+  pendingQueueIndex = qi;
+  pendingQueueId = S.q[qi].id;
+  switchingStream = true;
+  try {
+    if (S.excl.queuedKey) clearGaplessQueue();
+    await loadQueueTrack(qi, opts, seq);
+  } catch (error) {
+    if (seq === loadSeq) toast('无法播放：' + (error?.message || '加载失败，请稍后重试'));
+  } finally {
+    if (seq === loadSeq) {
+      clearPendingQueue();
+      switchingStream = false;
+    }
+  }
+}
+
+async function loadQueueTrack(qi, opts, seq) {
   const k = qTrack(qi);
   if (!k) return skipDead(qi, opts);
-  const seq = ++loadSeq;
   const autoplay = opts.autoplay !== false;
   const originalPath = k.path;
   const origId = favoriteId(originalPath);
@@ -425,13 +460,10 @@ async function playAt(qi, opts = {}) {
   if (!fallback && isLocalFile(k) && (isCue || needsRgDetail(k))) {
     localDetail = await getTrackDetail(k);
     if (seq !== loadSeq) return;
+    qi = pendingQueueIndex;
     if (isCue && !mergeCueDetail(k, localDetail)) {
       toast(`无法播放：${k.title}（CUE 分轨或关联音频不可用）`);
-      if (S.q.length > 1 && errStreak < 3) {
-        errStreak++;
-        const ni = stepIndex(1, qi);
-        if (ni >= 0 && ni !== qi) void playAt(ni);
-      }
+      skipFailedPreflight(qi, opts);
       return;
     }
     mergeTrackRg(k, localDetail);
@@ -444,16 +476,13 @@ async function playAt(qi, opts = {}) {
     const reason = code === 'NE_UNAVAILABLE' ? (k.fee === 1 || k.fee === 4 ? '需会员' : '无版权')
       : code === 'BIL_NO_AUDIO' ? '没有可用音轨'
       : code === 'BIL_403' ? '接口被风控'
-      : code === 'NE_TIMEOUT' || code === 'BIL_TIMEOUT' ? '网络超时'
+      : code === 'NE_TIMEOUT' || code === 'BIL_TIMEOUT' || code === 'PLAY_TIMEOUT' ? '网络超时'
       : !isNet(k) && !isBil(k) && info?.error?.message || '暂时无法播放';
     k.unavailable = code === 'E_AUTH_REQUIRED' ? '需重新登录' : reason;
     if (S.settings.playMode === 'shuffle') markShufFail(k.path);
     toast(`无法播放：${k.title}（${opts._fbMemoryFailed ? '已记住的换源失效，原源' : ''}${reason}）`, 3600);
-    if (code !== 'E_AUTH_REQUIRED' && S.q.length > 1 && errStreak < 3) {
-      errStreak++;
-      const ni = stepIndex(1, qi);
-      if (ni >= 0) void playAt(ni);
-    } else if (S.i === qi) paintMeta();
+    if (S.i === qi) paintMeta();
+    if (code !== 'E_AUTH_REQUIRED') skipFailedPreflight(qi, opts);
     return;
   }
 
@@ -481,10 +510,10 @@ async function playAt(qi, opts = {}) {
     audio.load();
   }
   sharedCue = null;
-  if (S.excl.queuedKey) clearGaplessQueue();
   prepareHistoryPlayback(k);
   finishLyricMatch(false);
   S.i = qi;
+  clearPendingQueue();
   S.activeFallback = fallback ? { origId, targetId: playbackPath, track: playbackTrack, auto, seq, autoplay } : null;
   if (info?.ok) {
     applyStreamInfo(playbackTrack, info);
@@ -552,6 +581,7 @@ async function playAt(qi, opts = {}) {
     }
     if (seq !== loadSeq) return;
     if (er && er.ok) {
+      switchingStream = false;
       usedExcl = true;
       S.excl.active = true;
       S.excl.playing = !!autoplay;
@@ -605,6 +635,7 @@ async function playAt(qi, opts = {}) {
     armHistoryPlayback(false, 0);
     audio.src = url;
     audio.load();
+    switchingStream = false;
     prevPct = -1;
     prevSec = -1;
     prevDurSec = -1;
@@ -632,7 +663,7 @@ async function playAt(qi, opts = {}) {
       S.playing = false;
       syncPlayIcon();
     } else try {
-      await playGuarded();
+      await withPlaybackTimeout(audio.play());
       if (seq !== loadSeq) return;
     } catch (e) {
       if (seq !== loadSeq) return;
@@ -888,7 +919,7 @@ function clearGaplessQueue() {
 }
 
 async function maybeQueueGaplessNext(force = false) {
-  if (!S.excl?.active || exclusiveLoads || !S.settings?.usbExclusive || !S.settings.gapless) return false;
+  if (switchingStream || !S.excl?.active || exclusiveLoads || !S.settings?.usbExclusive || !S.settings.gapless) return false;
   if (!window.api || !window.api.exclQueueNext) return false;
   if (window.P2 && window.P2.state && window.P2.state.sleepMode === 'track') {
     if (S.excl.queuedKey) clearGaplessQueue();
@@ -960,7 +991,7 @@ async function maybeQueueGaplessNext(force = false) {
 }
 
 async function handleGaplessAdvanced(ev) {
-  if (!S.excl?.active || exclusiveLoads || !S.excl.queuedKey) return;
+  if (switchingStream || !S.excl?.active || exclusiveLoads || !S.excl.queuedKey) return;
   let ni = S.excl.queuedIndex;
   const tid = String((ev && ev.trackId) || '');
   if (tid && tid !== S.excl.queuedKey) return;
@@ -1220,7 +1251,7 @@ function stepIndex(dir = 1, from = S.i) {
   const n = S.q.length;
   if (!n) return -1;
   const mode = S.settings.playMode;
-  const shuffleIndex = mode === 'shuffle' ? (dir < 0 ? shufBack() : shufNext()) : -1;
+  const shuffleIndex = mode === 'shuffle' ? (dir < 0 ? shufBack(from) : shufNext(from)) : -1;
   return computeStepIndex(n, from, dir, mode, { shuffleIndex });
 }
 
@@ -1230,6 +1261,18 @@ function stepIndex(dir = 1, from = S.i) {
  * 最多绕一圈；都找不到就停下并说明，不要静默卡住。 */
 async function skipDead(qi, opts) {
   const n = S.q.length;
+  if (opts.manualDir) {
+    const visited = new Set([qi]);
+    let base = qi;
+    while (visited.size < n) {
+      base = manualTarget(opts.manualDir, base);
+      if (base < 0 || base === S.i || visited.has(base)) break;
+      if (qTrack(base)) return playAt(base, opts);
+      visited.add(base);
+    }
+    toast('该方向没有可播放的曲目');
+    return;
+  }
   if (S.settings.playMode === 'shuffle') {
     for (let i = 0; i < n; i++) {
       const ni = shufNext();
@@ -1277,18 +1320,36 @@ function plInsertAfterCurrent(t) {
   return queueIndexOf(item.id);
 }
 
-function next() {
-  const i = stepIndex(1);
-  if (i >= 0) playAt(i);
-  else if (S.settings.playMode === 'seq' && S.q.length) toast('已经是最后一首');
+function manualTarget(dir, base) {
+  const i = stepIndex(dir, base);
+  if (i >= 0) return i;
+  const mode = S.settings.playMode;
+  if (mode === 'one' || mode === 'shuffle') {
+    const start = base >= 0 ? base : (dir > 0 ? -1 : 0);
+    return (start + dir + S.q.length) % S.q.length;
+  }
+  return -1;
 }
-function prev() {
+
+// 预检失败时保持用户的方向，避免上一首无版权时又向前跳回原曲重播。
+function skipFailedPreflight(qi, { manualDir }) {
+  if (S.q.length < 2 || errStreak >= 3) return;
+  const ni = manualDir ? manualTarget(manualDir, qi) : stepIndex(1, qi);
+  if (ni < 0 || ni === qi || (manualDir && ni === S.i)) return;
+  errStreak++;
+  void playAt(ni, { manualDir });
+}
+
+function manualStep(dir) {
+  errStreak = 0;
   if (!S.q.length) { toast('播放列表是空的'); return; }
-  if (S.i >= 0 && pbTime() > 3) { pbSeek(0); return; }
-  const i = stepIndex(-1);
-  if (i >= 0) playAt(i);
-  else if (S.settings.playMode === 'seq') toast('已经是第一首');
+  const base = pendingQueueIndex >= 0 && pendingQueueIndex < S.q.length ? pendingQueueIndex : S.i;
+  const i = manualTarget(dir, base);
+  if (i >= 0) return playAt(i, { manualDir: dir });
+  toast(dir > 0 ? '已经是最后一首' : '已经是第一首');
 }
+function next() { return manualStep(1); }
+function prev() { return manualStep(-1); }
 
 /* 播放模式：三态一键循环 seq → one → shuffle → seq。
  * 切模式只改偏好，不碰 audio.src / 不 seek / 不动 S.i，所以不会打断播放。 */
@@ -1364,6 +1425,8 @@ function seek(delta) {
  * 但不能只 pause —— src 还指着旧文件，点播放会又响起来。 */
 function stopPlayback() {
   ++loadSeq;                              // 丢掉还在路上的加载
+  clearPendingQueue();
+  switchingStream = false;
   cancelAudioFade();
   finishLyricMatch(false);
   sampleCurrentPlaybackHistory();

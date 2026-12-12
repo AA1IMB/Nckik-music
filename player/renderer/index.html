@@ -215,7 +215,7 @@
 <div class="pop wide" id="popDev">
   <div class="pop-head">输出设备 · 实测</div>
   <div id="devList"></div>
-  <div class="pop-note" id="devNote"></div>
+  <div class="pop-note" id="devNote" hidden></div>
 </div>
 
 <!-- 播放列表 -->
@@ -236,9 +236,20 @@
 <div class="pop pl-picker" id="popPlPicker" role="dialog" aria-labelledby="plPickerTitle">
   <div class="pop-head" id="plPickerTitle">加入歌单</div>
   <div class="pl-picker-track" id="plPickerTrack"></div>
+  <div class="pl-picker-head">
+    <label for="plPickerSource">当前账号歌单</label>
+    <select id="plPickerSource" aria-label="选择目标平台">
+      <option value="netease">网易云</option>
+      <option value="qqapp">QQ 音乐</option>
+      <option value="bilibili">哔哩哔哩</option>
+    </select>
+  </div>
+  <div id="plPickerHint" class="pl-picker-note" hidden>跨音源添加时，会自动匹配同名曲目</div>
+  <div class="pl-picker-list" id="plAccountList" aria-live="polite"></div>
+  <div class="pl-picker-head">本地自建歌单</div>
   <div class="pl-picker-list" id="plPickerList"></div>
   <form class="pl-name-form" id="plPickerForm">
-    <input class="lin" id="plPickerName" placeholder="新建歌单并加入" aria-label="新建歌单并加入" maxlength="60" autocomplete="off" required>
+    <input class="lin" id="plPickerName" placeholder="新建本地歌单并加入" aria-label="新建本地歌单并加入" maxlength="60" autocomplete="off" required>
     <button type="submit" class="ghost lib-action">创建</button>
   </form>
 </div>

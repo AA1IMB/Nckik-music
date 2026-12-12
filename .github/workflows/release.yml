@@ -154,6 +154,9 @@ jobs:
           node tools/test-lan-transfer.mjs
           node tools/test-cue.mjs
           node tools/test-updater.mjs
+          node tools/test-playback-step.mjs
+          node tools/test-account-playlist.mjs
+          node tools/test-picker-ui.mjs
 
       - name: 打包 Windows Setup 与 Portable
         env:

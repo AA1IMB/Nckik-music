@@ -71,6 +71,9 @@ contextBridge.exposeInMainWorld('api', {
   accMeta: (key, albumMid) => ipcRenderer.invoke('acc:meta', key, albumMid || ''),
   accVip: () => ipcRenderer.invoke('acc:vip'),
   accPlaylists: (provider) => ipcRenderer.invoke('acc:playlists', { provider }),
+  accPlaylistsForPicker: source => ipcRenderer.invoke('acc:playlistsForPicker', source),
+  addToAccountPlaylist: (source, revision, playlistId, track) =>
+    ipcRenderer.invoke('acc:addToPlaylist', { source, revision, playlistId, track }),
   accRecommend: (provider) => ipcRenderer.invoke('acc:recommend', { provider }),
   accTracks: (provider, id, dirId) => ipcRenderer.invoke('acc:tracks', { provider, id, dirId }),
   accSearch: (provider, keyword, page) => ipcRenderer.invoke('acc:search', { provider, keyword, page }),

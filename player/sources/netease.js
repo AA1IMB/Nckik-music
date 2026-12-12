@@ -21,6 +21,7 @@ function createNeteaseSource(overrides = {}) {
       const raw = await (recommended ? api().pickedPlaylists(limit) : api().myPlaylists());
       return { items: raw.list.map(row => playlistOf(id, row)), raw };
     },
+    addTrackToPlaylist: (playlist, songId) => api().addTrackToPlaylist(playlist, songId),
     async getPlaylistTracks(playlistId) {
       const raw = await api().playlistDetail(playlistId);
       return { items: tracks(raw.tracks), total: raw.count, raw };

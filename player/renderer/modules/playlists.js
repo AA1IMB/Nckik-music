@@ -156,6 +156,7 @@ function renderPlRows() {
     if (plRendered?.length === 0) return;
     body.innerHTML = '<div class="pl-empty">播放列表是空的'
       + '<small>「选择歌单」整单载入 · 「插入歌曲」逐首添加</small></div>';
+    fillThumbs(body, body);
     plRendered = { length: 0 };
     return;
   }
@@ -169,10 +170,12 @@ function renderPlRows() {
       && plRendered.items === items && plRendered.length === items.length && plRendered.version === plVersion) return;
 
   const parts = ['<div class="pl-pad" style="height:' + (first * PL_ROW_H) + 'px"></div>'];
+  const lookup = batchTrackLookup();
   for (let i = first; i < last; i++) {
     const x = items[i];
     const on = x.id === curId;
     parts.push('<div class="pl-row' + (on ? ' on' : '') + '" data-i="' + i + '" title="播放">'
+      + thumbHTML(x.title, trackArt(x, lookup) || trackArt(qTrack(i, lookup)))
       + '<div class="pl-main"><div class="pl-t">' + esc(x.title) + '</div>'
       + '<div class="pl-a">' + esc(x.artist || '未知艺人') + '</div></div>'
       + '<span class="pl-dur">' + (x.duration ? fmt(x.duration) : '—') + '</span>'
@@ -184,6 +187,7 @@ function renderPlRows() {
   }
   parts.push('<div class="pl-pad" style="height:' + Math.max(0, (items.length - last) * PL_ROW_H) + 'px"></div>');
   body.innerHTML = parts.join('');
+  fillThumbs(body, body);
   plRendered = { first, last, curId, items, length: items.length, version: plVersion };
 }
 
@@ -205,23 +209,33 @@ function plSources() {
    * 切到酷狗/QQ 音乐时，把网易云歌单塞进来只会让人点进去报错，
    * 所以这里按 S.idn.current 过滤；本地曲库任何账号下都在。 */
   const cur = (S.idn && S.idn.current) || '';
+  const lookup = batchTrackLookup();
+  function firstArt(tracks) {
+    for (const t of tracks) {
+      const art = trackArt(t, lookup);
+      if (art) return art;
+    }
+    return null;
+  }
   const local = S.tracks.filter(t => !isNet(t));
-  const out = [{ key: 'local', name: '本地曲库', sub: local.length + ' 首 · 本机文件', tracks: local }];
+  const out = [{ key: 'local', name: '本地曲库', sub: local.length + ' 首 · 本机文件', tracks: local, art: firstArt(local) }];
   for (const mode of ['fav', 'recent']) {
     const tracks = userListEntries(mode);
     if (tracks.length) {
-      out.push({ key: mode, name: USER_LIST_NAMES[mode], sub: tracks.length + ' 首 · 跨源歌单', tracks });
+      out.push({ key: mode, name: USER_LIST_NAMES[mode], sub: tracks.length + ' 首 · 跨源歌单', tracks, art: firstArt(tracks) });
     }
   }
   for (const playlist of S.playlists) {
     out.push({ key: 'custom', id: playlist.id, name: playlist.name,
-      sub: playlist.tracks.length + ' 首 · 自建歌单', tracks: playlist.tracks });
+      sub: playlist.tracks.length + ' 首 · 自建歌单', tracks: playlist.tracks, art: firstArt(playlist.tracks) });
   }
   if (!cur || cur === 'ne') {
     const coll = S.ne.coll;
     if (coll && coll.status === 'ready' && coll.tracks && coll.tracks.length) {
+      const cover = coll.coverUrl || coll.tracks.find(t => t.coverUrl)?.coverUrl;
       out.push({
         key: 'coll', name: coll.name || '当前歌单',
+        art: cover ? { kind: 'ne', key: cover } : firstArt(coll.tracks),
         sub: coll.tracks.length + ' 首 · 网易云', tracks: coll.tracks
       });
     }
@@ -232,6 +246,7 @@ function plSources() {
         if (!p || !p.id) continue;
         out.push({
           key: 'ne', id: p.id, name: p.name || '网易云歌单',
+          art: { kind: 'ne', key: p.coverUrl },
           sub: (p.count || 0) + ' 首 · 网易云（打开时读取）'
         });
       }
@@ -245,6 +260,7 @@ function plSources() {
       for (const p of st.items) {
         out.push({
           key: cur, kind: 'up', provider: cur, id: p.id, dirId: p.dirId || 0,
+          art: upArt(p.cover),
           name: p.name, sub: (p.count ? p.count + ' 首 · ' : '') + label + '（打开时读取）'
         });
       }
@@ -262,6 +278,7 @@ function plSources() {
         /* 收藏夹条目的字段是 name / sub（不是 title/count），与曲库抽屉里的行同源 */
         out.push({
           key: 'bil', kind: 'bil', id: it.id, name: it.name || '收藏夹',
+          art: { kind: 'bil', key: it.coverUrl },
           sub: (it.sub ? it.sub + ' · ' : '') + '哔哩哔哩（打开时读取）'
         });
       }
@@ -281,10 +298,11 @@ function renderPlPick(body) {
     return;
   }
   body.innerHTML = head + src.map((s, i) =>
-    '<div class="pl-row" data-src="' + i + '"><div class="pl-main">'
+    '<div class="pl-row" data-src="' + i + '">' + thumbHTML(s.name, s.art) + '<div class="pl-main">'
     + '<div class="pl-t">' + esc(s.name) + '</div>'
     + '<div class="pl-a">' + esc(s.sub) + '</div></div><span class="pl-plus">' + PL_IC_CHEVRON + '</span></div>'
   ).join('');
+  fillThumbs(body, body);
 }
 
 /* ---- 挑歌：当前歌单 / 本地曲库 / 当前搜索结果 ---- */
@@ -320,6 +338,7 @@ function renderPlAdd(body) {
     return;
   }
   const curIds = new Set(plItems().map(x => x.id));
+  const lookup = batchTrackLookup();
   const parts = [back, '<div class="pl-sec">挑一首歌加入末尾 · 已在列表里的会标出来</div>'];
   for (const g of groups) {
     parts.push('<div class="pl-sec">' + esc(g.title) + '</div>');
@@ -327,7 +346,8 @@ function renderPlAdd(body) {
       const item = plToItem(t);
       const dup = curIds.has(item.id);
       const idx = PL.cands.push(t) - 1;
-      parts.push('<div class="pl-row" data-add="' + idx + '"><div class="pl-main">'
+      parts.push('<div class="pl-row" data-add="' + idx + '">'
+        + thumbHTML(item.title, trackArt(t, lookup)) + '<div class="pl-main">'
         + '<div class="pl-t">' + esc(item.title) + '</div>'
         + '<div class="pl-a">' + esc(item.artist || '未知艺人') + (dup ? ' · 已在列表' : '') + '</div></div>'
         + favoriteButton(item.id)
@@ -336,6 +356,7 @@ function renderPlAdd(body) {
     }
   }
   body.innerHTML = parts.join('');
+  fillThumbs(body, body);
 }
 
 /* ---- 选择：整单覆盖（先确认） ---- */
@@ -756,7 +777,132 @@ function createCustomPlaylist(value, item) {
   return id;
 }
 
-const playlistPicker = { item: null, owner: null };
+const PICKER_SOURCES = { net: 'netease', ne: 'netease', bil: 'bilibili', qqapp: 'qqapp' };
+const PICKER_LABELS = { netease: '网易云', qqapp: 'QQ 音乐', bilibili: '哔哩哔哩' };
+const playlistPicker = { item: null, owner: null, account: null, recent: '' };
+
+function defaultPickerSource() {
+  const selected = PICKER_SOURCES[S.srcMode];
+  if (selected) return selected;
+  const current = PICKER_SOURCES[S.idn.current];
+  const loggedIn = S.idn.providers.filter(p => p.activeId).map(p => PICKER_SOURCES[p.id]);
+  if (S.ne.loggedIn) loggedIn.push('netease');
+  if (S.bil.status?.loggedIn && !S.bil.status.expired) loggedIn.push('bilibili');
+  return [playlistPicker.recent, current, ...loggedIn].find(id => id && loggedIn.includes(id))
+    || playlistPicker.recent || current || 'netease';
+}
+
+function pickerAccountMessage(message, action = '') {
+  $('#plAccountList').innerHTML = '<div class="pl-picker-message">' + esc(message)
+    + (action ? '<button type="button" class="ghost lib-action" data-picker-action="' + action + '">'
+      + (action === 'login' ? '去登录' : '重试') + '</button>' : '') + '</div>';
+}
+
+async function loadPickerAccount(source) {
+  const item = playlistPicker.item;
+  // 每次换平台、关闭或重开都换掉对象，迟到的响应不能覆盖另一个账号的列表。
+  const account = playlistPicker.account = { source, busy: false };
+  const select = $('#plPickerSource');
+  select.disabled = false;
+  select.value = source || defaultPickerSource();
+  for (const option of select.options) option.textContent = PICKER_LABELS[option.value];
+  $('#plPickerHint').hidden = true;
+  pickerAccountMessage('正在读取歌单…');
+  placePop($('#popPlPicker'));
+  if (!source && !PICKER_SOURCES[S.srcMode]) {
+    await idnLoad(false);
+    if (playlistPicker.account !== account) return;
+  }
+  source ||= defaultPickerSource();
+  account.source = select.value = source;
+  const label = PICKER_LABELS[source];
+  let result;
+  try { result = await window.api.accPlaylistsForPicker(source); }
+  catch { result = null; }
+  if (playlistPicker.account !== account) return;
+  if (result?.error?.code === 'E_AUTH_REQUIRED') {
+    pickerAccountMessage('登录' + label + '后可添加到账号歌单', 'login');
+  } else if (!result?.ok) {
+    pickerAccountMessage(result?.error?.message || '歌单读取失败', 'retry');
+  } else {
+    account.revision = result.revision;
+    if (result.nickname) select.selectedOptions[0].textContent = label + ' · ' + result.nickname;
+    const list = $('#plAccountList');
+    $('#plPickerHint').hidden = !result.items.length || sourceOf(item.id) === source;
+    if (!result.items.length) pickerAccountMessage(source === 'bilibili' ? '暂无收藏夹' : '暂无自建歌单');
+    else list.innerHTML = result.items.map(p =>
+      `<button type="button" class="pl-picker-option" data-account-pl="${esc(p.id)}" title="加入「${esc(p.name)}」">
+        <span>${esc(p.name)}</span><small>${Number(p.count) || 0} ${source === 'bilibili' ? '个视频' : '首'}</small>
+      </button>`).join('');
+    list.scrollTop = 0;
+  }
+  placePop($('#popPlPicker'));
+}
+
+function openPickerLogin(source) {
+  closePops();
+  if (source === 'netease') return neGotoLogin();
+  openDrawer($('#dSet'), 'secAcc');
+  if (source === 'bilibili') {
+    if (!$('#bilQrWrap').classList.contains('show')) void bilQrStart();
+    $('#bilQrWrap').scrollIntoView({ block: 'nearest' });
+  } else {
+    const card = $('.acccard[data-p="qqapp"]');
+    card?.querySelector('.authrow button')?.click();
+    card?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function refreshAccountPlaylist(source, id) {
+  if (source === 'netease') {
+    const coll = S.ne.coll;
+    if (coll?.kind === 'playlist' && String(coll.id) === id) {
+      if (S.ne.view === 'coll') void neOpenColl('playlist', id, coll.name, 'mine');
+      else { S.ne.collSeq++; S.ne.coll = null; }
+    }
+    void neEnsureHome(true);
+  } else if (source === 'qqapp') {
+    const st = S.up.qqapp;
+    if (st.view === 'tracks' && String(st.id) === id) void upOpen(source, st.id, st.name, true);
+    void upEnsure(source, true);
+  } else {
+    const fav = S.bil.fav;
+    if (fav.id === id) {
+      S.bil.fav = { ...fav, page: 0, items: [], hasMore: false };
+      void bilFavPage(1);
+    }
+    void bilEnsureFavs(true);
+  }
+}
+
+async function writePickerAccount(button) {
+  const { account, item } = playlistPicker;
+  if (!item || !account?.revision || account.busy) return;
+  account.busy = true;
+  const { source, revision } = account;
+  const id = button.dataset.accountPl;
+  const count = button.querySelector('small');
+  const before = count.textContent;
+  count.textContent = '添加中…';
+  $('#plPickerSource').disabled = true;
+  for (const row of $$('#plAccountList button')) row.disabled = true;
+  let result;
+  try {
+    const { id: trackId, title, artist, duration } = item;
+    result = await window.api.addToAccountPlaylist(source, revision, id, { id: trackId, title, artist, duration });
+  } catch { result = null; }
+  if (playlistPicker.account === account) {
+    account.busy = false;
+    $('#plPickerSource').disabled = false;
+    for (const row of $$('#plAccountList button')) row.disabled = false;
+    count.textContent = before;
+    if (result?.ok) closePlaylistPicker(true);
+    else if (result?.error?.code === 'E_AUTH_REQUIRED') pickerAccountMessage('登录已失效，请重新登录', 'login');
+    else if (['E_ACCOUNT_CHANGED', 'E_BAD_ARGS'].includes(result?.error?.code)) void loadPickerAccount(source);
+  }
+  toast(result?.message || result?.error?.message || '添加失败，请稍后重试');
+  if (result?.ok) refreshAccountPlaylist(source, id);
+}
 
 function closePlaylistPicker(restoreFocus = false) {
   const pop = $('#popPlPicker');
@@ -768,6 +914,7 @@ function closePlaylistPicker(restoreFocus = false) {
   pop.classList.remove('show');
   playlistPicker.item = null;
   playlistPicker.owner = null;
+  playlistPicker.account = null;
 }
 
 function renderPlaylistPicker(focusedId = '') {
@@ -786,7 +933,7 @@ function renderPlaylistPicker(focusedId = '') {
   }).join('');
   list.scrollTop = top;
   if (focusedId) list.querySelector('[data-pl-pick="' + CSS.escape(focusedId) + '"]')?.focus({ preventScroll: true });
-  if (!pop._anchor?.isConnected) {
+  if (owner && !pop._anchor?.isConnected) {
     pop._anchor = [...owner.querySelectorAll('[data-addpl]')].find(button => favoriteId(button.dataset.addpl) === item.id) || null;
   }
   pop._anchor?.setAttribute('aria-expanded', 'true');
@@ -806,7 +953,8 @@ function openPlaylistPicker(anchor, track) {
   $('#plPickerForm').reset();
   pop.classList.add('show');
   renderPlaylistPicker();
-  ($('#plPickerList input') || $('#plPickerName')).focus({ preventScroll: true });
+  void loadPickerAccount();
+  $('#plPickerSource').focus({ preventScroll: true });
 }
 
 function updateCustomPlaylistTracks(playlist, tracks) {
@@ -817,6 +965,18 @@ function updateCustomPlaylistTracks(playlist, tracks) {
 }
 
 function bindCustomPlaylists(cancelSearch) {
+  $('#plPickerSource').onchange = e => {
+    playlistPicker.recent = e.target.value;
+    void loadPickerAccount(e.target.value);
+  };
+  $('#plAccountList').onclick = e => {
+    const button = e.target.closest('button');
+    const account = playlistPicker.account;
+    if (!button || !account || account.busy) return;
+    if (button.dataset.pickerAction === 'login') openPickerLogin(account.source);
+    else if (button.dataset.pickerAction === 'retry') void loadPickerAccount(account.source);
+    else if (button.dataset.accountPl) void writePickerAccount(button);
+  };
   const form = $('#plCreateForm');
   const toggleCreate = show => {
     form.hidden = !show;
@@ -1021,6 +1181,7 @@ function renderUserList() {
   const name = playlist?.name || USER_LIST_NAMES[mode];
   const q = ($('#q').value || '').trim().toLowerCase();
   const rows = q ? items.filter(item => [item.title, item.artist, item.album].join(' ').toLowerCase().includes(q)) : items;
+  const lookup = batchTrackLookup();
   const list = $('#libList');
   const disabled = items.length ? '' : ' disabled';
   $('#libCount').textContent = (q ? rows.length + ' / ' : '') + items.length + ' 首';
@@ -1041,12 +1202,14 @@ function renderUserList() {
       + '<button type="button" class="ghost lib-action" id="btnConfirmDeletePl">确认删除</button>'
       + '<button type="button" class="ghost lib-action" id="btnCancelDeletePl">取消</button></div>' : '')
     + (rows.length ? rows.map((item, i) => `<div class="item" data-qitem="${i}" data-user-id="${esc(item.id)}">
+        ${thumbHTML(item.title, trackArt(item, lookup))}
         <div class="ii"><div class="n">${esc(item.title)}<span class="tag">${USER_LIST_SOURCES[item.source] || '本地'}</span></div>
         <div class="d">${esc(item.artist || '未知艺人')}</div></div>
         <div class="r">${esc(durationText(item))}</div>${itemActions(item.id, !!playlist)}
       </div>`).join('') : emptyRow(q ? '没有匹配的曲目' : (mode === 'fav'
       ? '点曲目旁的红心，收藏的歌曲会出现在这里。'
       : playlist ? '点曲目旁的「加入歌单」收录歌曲。' : '播放过的曲目会出现在这里。')));
+  fillThumbs(list);
   if (playlist) bindCustomPlaylistActions(playlist);
   list.onclick = e => {
     if (e.target.closest('[data-act="userlistsload"]')) {

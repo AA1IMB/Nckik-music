@@ -73,18 +73,19 @@ async function kgPrivilege(cred, hash, albumAudioId, quality, appidIn, overrides
 }
 const MUSICU = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 
-function qqComm(uid, musickey) {
+function qqComm(uid, musickey, loginType) {
   return {
     ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic',
-    tmeLoginType: 2, qq: String(uid || ''), authst: String(musickey || '')
+    tmeLoginType: Number(loginType) || 2, qq: String(uid || ''), authst: String(musickey || '')
   };
 }
 
-async function musicu(comm, module, method, param, { fetch }) {
+async function musicu(comm, module, method, param, { fetch }, { strict = false, cookie } = {}) {
   const body = { comm, req_0: { module, method, param } };
   const r = await fetch(MUSICU, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'User-Agent': UA },
+    headers: { 'Content-Type': 'application/json', 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) },
+    signal: AbortSignal.timeout(15000),
     body: JSON.stringify(body)
   });
   if (!r.ok) throw fail('E_UPSTREAM_HTTP', `QQ 音乐接口返回 ${r.status}`);
@@ -92,10 +93,21 @@ async function musicu(comm, module, method, param, { fetch }) {
   const code = (j.req_0 && j.req_0.code) || j.code || 0;
   if (code !== 0) {
     const msg = (j.req_0 && j.req_0.message) || j.message || '';
-    if (code === 1000 || code === 104400) {
+    if ([1000, 10006, 104400].includes(Number(code))) {
       throw fail('E_AUTH_REQUIRED', `QQ 音乐登录已过期（${code}），请前往「设置 → 播放账号」重新扫码登录`);
     }
     throw fail('E_UPSTREAM_CODE', `QQ 音乐接口返回 ${code}${msg ? '：' + msg : ''}`);
+  }
+  if (strict) {
+    const result = j.req_0;
+    if (!result || result.code !== 0 || ('code' in j && j.code !== 0)
+        || !result.data || typeof result.data !== 'object' || Array.isArray(result.data)) {
+      throw fail('E_UPSTREAM_CODE', 'QQ 音乐接口响应无效');
+    }
+    if (('retCode' in result && result.retCode !== 0)
+        || ((method === 'AddSonglist' || 'retCode' in result.data) && result.data.retCode !== 0)) {
+      throw fail('E_UPSTREAM_CODE', 'QQ 音乐拒绝将这首歌曲添加到歌单');
+    }
   }
   return (j.req_0 && j.req_0.data) || {};
 }
@@ -121,26 +133,55 @@ function albumMidOf(id) {
 }
 
 /* 歌单列表：自建清单（GetPlaylistByUin）。收藏的歌单需要 encryptUin，本版本不接。 */
-async function qqPlaylists(cred, overrides = defaultDeps) {
+async function qqPlaylists(cred, overrides = defaultDeps, { picker = false } = {}) {
   const deps = { ...defaultDeps, ...overrides };
   const uid = cred.uin || cred.musicid || '';
   const musickey = cred.musickey || '';
   if (!uid || !musickey) throw fail('E_AUTH_REQUIRED', 'QQ 音乐还没有登录');
-  const data = await musicu(qqComm(uid, musickey), 'music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin: String(uid) }, deps);
+  const data = await musicu(qqComm(uid, musickey, cred.loginType), 'music.musicasset.PlaylistBaseRead',
+    'GetPlaylistByUin', { uin: String(uid) }, deps, { cookie: cred.cookie });
   const list = Array.isArray(data.v_playlist) ? data.v_playlist : [];
   const mapped = list
     .filter(p => p && (p.dirType === undefined || p.dirType === 0))
-    .map(p => ({
-      id: String(p.tid || p.dirId || ''),
-      dirId: Number(p.dirId || 0),
-      /* QQ 的字段名和别处不一样：dirName / songNum / picUrl（大写 N） */
-      name: String(p.dirName || p.name || p.dissname || p.title || '歌单'),
-      count: Number(p.songNum || p.songnum || p.song_count || 0),
-      /* QQ 有些封面是 http://，渲染层 CSP 只放行 https，统一升级成 https */
-      cover: String(p.picUrl || p.bigpicUrl || p.cover || p.logo || '').replace(/^http:/i, 'https:')
-    }))
-    .filter(p => p.id);
-  return qqFillCovers(cred, mapped, deps);
+    .map(p => {
+      const dirId = /^\d+$/.test(p.dirId) && Number.isSafeInteger(Number(p.dirId)) ? Number(p.dirId) : undefined;
+      return {
+        id: /^[1-9]\d*$/.test(p.tid) ? String(p.tid) : dirId == null ? '' : 'dir:' + dirId,
+        dirId,
+        name: String(p.dirName || p.name || p.dissname || p.title || '歌单'),
+        count: Number(p.songNum || p.songnum || p.song_count || 0),
+        cover: String(p.picUrl || p.bigpicUrl || p.cover || p.logo || '').replace(/^http:/i, 'https:')
+      };
+    })
+    .filter(p => p.id && (!picker || p.dirId != null));
+  return picker ? mapped : qqFillCovers(cred, mapped, deps);
+}
+
+async function qqAddTrackToPlaylist(cred, playlist, mid, deps) {
+  const uid = cred.uin || cred.musicid;
+  if (!uid || !cred.musickey) throw fail('E_AUTH_REQUIRED', '请先登录 QQ 音乐');
+  const directory = /^dir:(\d+)$/.exec(playlist.id);
+  const tid = directory ? 0 : Number(playlist.id);
+  const dirId = directory ? Number(directory[1]) : playlist.dirId;
+  if (!Number.isSafeInteger(dirId) || dirId < 0 || !Number.isSafeInteger(tid) || (!directory && tid <= 0)) {
+    throw fail('E_BAD_ARGS', '找不到 QQ 音乐歌单目录');
+  }
+  if (!/^[0-9A-Za-z]{8,24}$/.test(mid)) throw fail('E_BAD_ARGS', '歌曲标识无效');
+  const comm = qqComm(uid, cred.musickey, cred.loginType);
+  const options = { strict: true, cookie: cred.cookie };
+  const { track_info: info } = await musicu(comm, 'music.pf_song_detail_svr', 'get_song_detail_yqq',
+    { song_mid: mid }, deps, options);
+  const songId = Number(info?.id);
+  if (!/^[1-9]\d*$/.test(info?.id) || !Number.isSafeInteger(songId)) throw fail('E_BAD_ARGS', '找不到 QQ 音乐歌曲编号');
+  const active = deps.getCredential('qqapp')?.extra;
+  if ((active?.uin || active?.musicid) !== uid || active?.musickey !== cred.musickey) {
+    throw fail('E_AUTH_REQUIRED', 'QQ 音乐账号已切换，请重新选择歌单');
+  }
+  const songType = Number.isSafeInteger(Number(info.type)) ? Number(info.type) : 0;
+  await musicu(comm, 'music.musicasset.PlaylistDetailWrite', 'AddSonglist', {
+    dirId, tid, bFmtUtf8: true, dirName: playlist.name, v_songInfo: [{ songId, songType }]
+  }, deps, options);
+  return { message: `已添加到「${playlist.name}」` };
 }
 
 /* QQ 的歌单封面经常是空的（自建歌单尤其常见）。用户要求：没封面就用歌单里第一首歌的专辑封面。
@@ -603,4 +644,4 @@ function kgResolveLazy() {
 
 module.exports = {
   kgVip, kgPrivilege, albumMidOf, qqPlaylists, qqPlaylistTracks, kgPlaylists, kgPlaylistTracks,
-  kgSearch, qqSearch, qqDaily, qqRecommend };
+  kgSearch, qqSearch, qqDaily, qqRecommend, qqAddTrackToPlaylist };

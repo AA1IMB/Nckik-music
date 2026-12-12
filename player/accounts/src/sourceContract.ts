@@ -77,6 +77,7 @@ export interface SourceSearchOptions {
 }
 
 export interface SourcePlaylistOptions {
+  picker?: boolean;
   page?: number;
   size?: number;
   limit?: number;
@@ -142,6 +143,7 @@ export interface SourceProvider {
   canSearch?(options?: SourceSearchOptions): boolean;
   search(query: string, options?: SourceSearchOptions): Promise<SourcePage<SourceTrack>>;
   getPlaylists(options?: SourcePlaylistOptions): Promise<SourcePage<SourcePlaylist>>;
+  addTrackToPlaylist?(playlist: SourcePlaylist, id: string): Promise<{ message: string; duplicate?: boolean }>;
   getPlaylistTracks(id: string, options?: SourcePlaylistOptions): Promise<SourcePage<SourceTrack>>;
   resolveStream(id: string, options?: SourceStreamOptions): Promise<SourceStreamResult>;
   getLyric?(id: string, options?: SourceMetaOptions): Promise<SourceLyricResult>;

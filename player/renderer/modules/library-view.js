@@ -172,19 +172,11 @@ function itemHTML(t, i) {
       ? `<span class="tag${t.pinned ? ' vv' : ''}">${t.pinned ? 'VV' : (t.vip ? 'UP' : 'B')}</span>`
       : '';
   const idx = i == null ? '' : ` data-i="${i}"`;
-  /* 封面：本地走 trackCover（主进程读内嵌图/同目录图，缩到 96px 再回传），
-   * 网易云走 neCover，哔哩哔哩走 bilCover（都按 URL 取小图）。没封面地址就不挂
-   * data-art，直接留「首字磁贴」占位，不会去请求一个注定失败的地址。 */
-  const art = isNet(t)
-    ? (t.coverUrl ? ` data-art="ne" data-key="${esc(t.coverUrl)}"` : '')
-    : isBil(t)
-      ? (t.coverUrl ? ` data-art="bil" data-key="${esc(t.coverUrl)}"` : '')
-      : (t.path ? ` data-art="file" data-key="${esc(t.path)}"` : '');
   const neKey = isNet(t) ? t.netId : '';
   const bilKey = isBil(t) ? bilBvidOf(t) : '';
   const cid = bilKey ? ` data-bil-cid="${bilCidOf(t)}"` : '';
   return `<div class="item"${idx} data-ne="${neKey}" data-bil="${esc(bilKey)}"${cid}>
-      <div class="th"${art}><span>${esc((t.title || '?').slice(0, 1))}</span></div>
+      ${thumbHTML(t.title, trackArt(t))}
       <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${tag}</div>
       <div class="d">${esc(subOf(t))}</div></div>
       <div class="r"${i == null ? '' : ` data-dur="${i}"`}>${esc(durationText(t))}</div>
@@ -199,15 +191,58 @@ const emptyRow = html => `<div class="empty-row">${html}</div>`;
  * 做法：先全部画成「首字磁贴」占位，再由 IntersectionObserver 只给进入视口
  * 的行取图，并发上限 4；结果按 key 缓存，滚动来回不重复请求。
  */
+/* QQ / 酷狗直接用图床，协议相对地址在 file: 页面也要显式补成 https:。 */
+function upArt(cover, albumMid) {
+  const url = typeof cover === 'string' ? cover.replace(/^(?:https?:)?\/\//i, 'https://') : '';
+  const key = url.startsWith('https://') ? url
+    : albumMid ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + albumMid + '.jpg' : '';
+  return key ? { kind: 'url', key } : null;
+}
+
+function trackArt(t, lookup) {
+  if (!t) return null;
+  const extra = !t.coverUrl && !t.albumMid ? lookup?.(t.path || t.id) : null;
+  const path = t.path || extra?.path || t.id;
+  const source = sourceOf(path);
+  const key = t.coverUrl || extra?.coverUrl;
+  if (source === 'netease' || isNet(t)) return key ? { kind: 'ne', key } : null;
+  if (source === 'bilibili' || isBil(t)) return key ? { kind: 'bil', key } : null;
+  if (source === 'qqapp') return upArt(key, t.albumMid || extra?.albumMid);
+  if (source === 'kugou') return upArt(key);
+  return path && /^(?:[a-z]:)?[\\/]/i.test(path) ? { kind: 'file', key: path } : null;
+}
+
+function thumbHTML(title, art) {
+  const direct = art?.kind === 'url';
+  const attr = art?.key && !direct ? ` data-art="${art.kind}" data-key="${esc(art.key)}"` : '';
+  const img = direct ? `<img src="${esc(art.key)}" alt="" loading="lazy">` : '';
+  return `<div class="th"${attr}><span>${esc((title || '?').slice(0, 1))}</span>${img}</div>`;
+}
+
 const thumbUrl = new Map();          // key -> data URL（只缓存成功的：失败不能写死）
 const thumbMiss = new Map();         // key -> 失败时刻：只短暂记住失败，避免滚动时每帧重请求
-const thumbRetry = new Set();        // 正在等自动重试的 key（每个 key 只挂一个定时器）
 const THUMB_MISS_TTL = 5000;
 const THUMB_RETRY_DELAY = 8000;      // 失败后自动补一次，用户不用手动刷新
 const THUMB_CACHE_MAX = 320;
-const thumbQ = [];
+const thumbQ = new Set();
+const thumbPending = new Map();      // 排队、请求和重试期间，同一张图只取一次
+const thumbIO = new WeakMap();       // 曲库和播放列表各自重绘，互不打断
 let thumbRun = 0;
-let thumbIO = null;
+
+function bindThumb(img) {
+  const el = img.parentNode;
+  img.onload = () => el.classList.add('art');
+  img.onerror = () => {
+    const src = img.getAttribute('src') || '';
+    if (src.includes('T002R300x300M000')) {
+      img.src = src.replace('T002R300x300M000', 'T002R500x500M000');
+      return;
+    }
+    el.classList.remove('art');
+    img.remove();
+  };
+  if (img.complete && img.naturalWidth) el.classList.add('art');
+}
 
 function applyThumb(el, url) {
   if (!el.isConnected || !url) return;
@@ -218,21 +253,24 @@ function applyThumb(el, url) {
     img.decoding = 'async';
     el.appendChild(img);
   }
-  img.onload = () => el.classList.add('art');
   img.src = url;
-  if (img.complete) el.classList.add('art');     // 缓存命中的 data URL 不会触发 load
+  bindThumb(img);
 }
 
 function thumbEnqueue(el) {
+  if (!el.isConnected) return;
   const key = el.dataset.key;
   const kind = el.dataset.art;
   if (!key || !kind) return;
   const hit = thumbUrl.get(key);
   if (hit !== undefined) { applyThumb(el, hit); return; }
+  const job = thumbPending.get(key);
+  if (job) { job.nodes.add(el); return; }
   // 刚刚失败过就先不重复打（失败原因通常是文件被占用 / 网络抖动，TTL 后自然重试）
   const miss = thumbMiss.get(key);
   if (miss && Date.now() - miss < THUMB_MISS_TTL) return;
-  thumbQ.push([el, kind, key]);
+  thumbPending.set(key, { kind, nodes: new Set([el]), retried: false });
+  thumbQ.add(key);
 }
 
 async function fetchThumb(kind, key) {
@@ -248,48 +286,62 @@ async function fetchThumb(kind, key) {
     thumbMiss.delete(key);
   } else {
     thumbMiss.set(key, Date.now());     // 只记失败时间，不把「没封面」写死到会话结束
+    if (thumbMiss.size > THUMB_CACHE_MAX) thumbMiss.delete(thumbMiss.keys().next().value);
   }
   while (thumbUrl.size > THUMB_CACHE_MAX) thumbUrl.delete(thumbUrl.keys().next().value);
   return url;
 }
 
 function pumpThumbs() {
-  while (thumbRun < 4 && thumbQ.length) {
-    const [el, kind, key] = thumbQ.shift();
-    if (!el.isConnected) continue;        // 行已经被重绘替换掉，不必请求
+  while (thumbRun < 4 && thumbQ.size) {
+    const key = thumbQ.values().next().value;
+    thumbQ.delete(key);
+    const job = thumbPending.get(key);
+    const { kind, nodes } = job;
+    if (![...nodes].some(el => el.isConnected)) { thumbPending.delete(key); continue; }
     thumbRun++;
     fetchThumb(kind, key)
       .then(url => {
-        if (url) applyThumb(el, url);
-        // 失败不留白也不摆烂：只要这行还在文档里，稍后自动补一次
-        else if (el.isConnected && !thumbRetry.has(key)) {
-          thumbRetry.add(key);
+        if (!url && !job.retried && nodes.size) {
+          job.retried = true;
           setTimeout(() => {
-            thumbRetry.delete(key);
-            thumbMiss.delete(key);
-            if (el.isConnected) { thumbQ.push([el, kind, key]); pumpThumbs(); }
+            thumbQ.add(key);
+            pumpThumbs();
           }, THUMB_RETRY_DELAY);
+          return;
         }
+        thumbPending.delete(key);
+        if (url) for (const el of nodes) applyThumb(el, url);
       })
       .catch(() => {})
       .then(() => { thumbRun--; pumpThumbs(); });
   }
 }
 
-function fillThumbs(root) {
-  if (thumbIO) thumbIO.disconnect();       // 上一批的行已经不在文档里了
-  thumbMiss.clear();                       // 列表重画 = 用户想再看一次，之前失败的也重新试
-  const rows = $$('.item .th[data-art]', root);
+function fillThumbs(root, scroller = null) {
+  thumbIO.get(root)?.disconnect();
+  // 虚拟列表会整批替换节点，清掉失效的等待者，保留其他容器仍在用的请求。
+  for (const [key, { nodes }] of thumbPending) {
+    for (const el of nodes) if (!el.isConnected) nodes.delete(el);
+    if (!nodes.size && thumbQ.delete(key)) thumbPending.delete(key);
+  }
+  $$('.th img', root).forEach(bindThumb);
+  const rows = $$('.th[data-art]', root);
   if (!rows.length) return;
-  thumbIO = new IntersectionObserver(entries => {
+  const io = new IntersectionObserver(entries => {
     for (const e of entries) {
       if (!e.isIntersecting) continue;
-      thumbIO.unobserve(e.target);
+      io.unobserve(e.target);
       thumbEnqueue(e.target);
     }
     pumpThumbs();
-  }, { rootMargin: '160px 0px' });         // 提前一屏取，滚动时不会看到一片空磁贴
-  for (const el of rows) thumbIO.observe(el);
+  }, { root: scroller, rootMargin: '160px 0px' });
+  thumbIO.set(root, io);
+  for (const el of rows) {
+    const hit = thumbUrl.get(el.dataset.key);
+    if (hit) applyThumb(el, hit);
+    else io.observe(el);
+  }
 }
 
 /* 列表用事件委托 + 预计算下标：原来 items.map 里 indexOf 是 O(n²)，
@@ -307,9 +359,10 @@ async function upEnsure(provider, force) {
   const st = S.up[provider] || (S.up[provider] = { status: 'idle', err: '', items: [], view: 'list', tracks: [], name: '', id: 0 });
   /* 卡在 loading 超过 20 秒就允许重来：上游偶尔会长时间不回应，
    * 不放行的话「选择歌单」会永远停在「正在读取…」。 */
-  if (st.status === 'loading' && Date.now() - (st.at || 0) < 20000) return;
+  if (!force && st.status === 'loading' && Date.now() - (st.at || 0) < 20000) return;
   if (!force && (st.status === 'ready' || st.status === 'error')) return;
   st.status = 'loading'; st.err = ''; st.at = Date.now();
+  const request = st.listRequest = (st.listRequest || 0) + 1;
   if (S.srcMode === provider) renderUp(provider);
   let r;
   try {
@@ -319,6 +372,7 @@ async function upEnsure(provider, force) {
       new Promise(res => setTimeout(() => res({ ok: false, error: { message: '上游 30 秒没有回应，稍后重试' } }), 30000))
     ]);
   } catch (e) { r = { ok: false, error: { message: String((e && e.message) || e) } }; }
+  if (request !== st.listRequest) return;
   if (!r || !r.ok) {
     st.status = 'error';
     st.err = (r && r.error && r.error.message) || '歌单读取失败';
@@ -340,14 +394,17 @@ async function upEnsure(provider, force) {
   if (PL.view === 'pick') renderPl();
 }
 
-async function upOpen(provider, id, name) {
+async function upOpen(provider, id, name, silent = false) {
   const st = S.up[provider] || (S.up[provider] = {});
+  const request = st.trackRequest = (st.trackRequest || 0) + 1;
   st.view = 'tracks'; st.id = id; st.name = name || ''; st.tracks = []; st.trackErr = '';
-  renderUp(provider);
-  toast('正在读取「' + (name || '歌单') + '」…', 0);
+  if (S.srcMode === provider) renderUp(provider);
+  if (!silent) toast('正在读取「' + (name || '歌单') + '」…', 0);
   let r;
-  try { r = await window.api.accTracks(provider, id); }
+  const dirId = st.items?.find(p => p.id === id)?.dirId;
+  try { r = await window.api.accTracks(provider, id, dirId); }
   catch (e) { r = { ok: false, error: { message: String((e && e.message) || e) } }; }
+  if (request !== st.trackRequest || st.id !== id) return;
   if (!r || !r.ok) {
     st.trackErr = (r && r.error && r.error.message) || '曲目读取失败';
     st.tracks = [];
@@ -355,6 +412,7 @@ async function upOpen(provider, id, name) {
     st.tracks = (r.items || []).map(t => normalizeUpTrack(provider, t));
   }
   if (S.srcMode === provider) renderUp(provider);
+  if (silent) return;
   if (r && r.ok) toast('「' + (name || '歌单') + '」共 ' + st.tracks.length + ' 首');
   else toast(st.trackErr || '曲目读取失败');
 }
@@ -463,11 +521,12 @@ function renderUp(provider) {
     $('#libCount').textContent = items.length ? '搜索「' + sr.q + '」· ' + items.length + ' 首' : '搜索「' + sr.q + '」· 没有结果';
     list.innerHTML = items.length
       ? items.map((t, i) => `<div class="item" data-ups="${i}" data-up-id="${esc(t.path)}">
-          <div class="th"><span>${esc((t.title || '?').slice(0, 1))}</span></div>
+          ${thumbHTML(t.title, upArt(t.coverUrl, t.albumMid))}
           <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${t.vip ? '<span class="tag">VIP</span>' : ''}</div>
           <div class="d">${esc(t.artist || '未知歌手')}</div></div>
             <div class="r">${esc(fmt(Number(t.duration) || 0))}</div>${itemActions(t.path)}</div>`).join('')
       : emptyRow('没有找到「' + sr.q + '」');
+    fillThumbs(list);
     list.onclick = e => {
       const row = e.target.closest('[data-ups]');
       if (!row) return;
@@ -500,7 +559,7 @@ function renderUp(provider) {
     const daily = (rec && rec.daily) || [];
     const recPls = (rec && rec.playlists) || [];
     const rowHTML = (p, attr) => `<div class="item" ${attr}>
-          <div class="th${p.cover ? ' art' : ''}" data-ch="${esc((p.name || '歌').slice(0, 1))}">${p.cover ? `<img src="${esc(String(p.cover).replace(/^http:/i, 'https:'))}" alt="">` : `<span>${esc((p.name || '歌').slice(0, 1))}</span>`}</div>
+          ${thumbHTML(p.name || '歌', upArt(p.cover))}
           <div class="ii"><div class="n">${esc(p.name || '未命名歌单')}</div>
           <div class="d">${esc(p.count ? (p.count + ' 首') : (p.sub || ''))}</div></div>
           <div class="r">›</div></div>`;
@@ -519,17 +578,7 @@ function renderUp(provider) {
       : emptyRow(label + '账号下还没有自建歌单');
     $('#libCount').textContent = items.length ? items.length + ' 个自建歌单' : '';
     list.innerHTML = html;
-    /* 上游给的封面 URL 偶尔 404（尤其自建歌单第一首的专辑图）；
-     * 先试 500x500，再退回首字磁贴，别留一个碎图标。 */
-    list.querySelectorAll('.th.art img').forEach(im => {
-      im.onerror = () => {
-        const th = im.parentNode;
-        const src = im.getAttribute('src') || '';
-        if (src.includes('T002R300x300M000')) { im.src = src.replace('T002R300x300M000', 'T002R500x500M000'); return; }
-        th.classList.remove('art');
-        th.innerHTML = `<span>${esc(th.dataset.ch || '歌')}</span>`;
-      };
-    });
+    fillThumbs(list);
     list.onclick = e => {
       if (e.target.closest('[data-daily]')) { upOpenDaily(provider); return; }
       const row = e.target.closest('[data-pl],[data-recpl]');
@@ -546,11 +595,8 @@ function renderUp(provider) {
     }
     /* 与网易云那段保持一致：首字磁贴 + 标题/副标题 + 右侧时长 */
     const sub = [t.artist, t.album].filter(Boolean).join(' · ');
-    /* QQ 的曲目行也带封面：专辑 mid 由歌单/日推接口一起返回，直接拼官方图床，
-     * 不再只显示首字磁贴（网易云那一栏本来就有封面，两栏观感要一致）。 */
-    const cover = t.albumMid ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000' + t.albumMid + '.jpg' : '';
     rows.push(`<div class="item" data-up="${i}" data-up-id="${esc(t.path)}">
-      <div class="th${cover ? ' art' : ''}" data-ch="${esc((t.title || '?').slice(0, 1))}">${cover ? `<img src="${esc(cover)}" alt="">` : `<span>${esc((t.title || '?').slice(0, 1))}</span>`}</div>
+      ${thumbHTML(t.title, upArt(t.coverUrl, t.albumMid))}
       <div class="ii"><div class="n">${esc(t.title || '未知曲目')}</div>
       <div class="d">${esc(sub || '未知歌手')}</div></div>
       <div class="r">${esc(fmt(Number(t.duration) || 0))}</div>
@@ -560,19 +606,9 @@ function renderUp(provider) {
   $('#libCount').textContent = st.trackErr ? st.trackErr : (rows.length ? rows.length + ' 首 · ' + (st.name || '') : '0 首');
   list.innerHTML = backBtn('返回歌单', 'upback')
     + (st.trackErr ? emptyRow(st.trackErr) : (rows.join('') || emptyRow('这个歌单是空的')));
-  list.querySelectorAll('.th.art img').forEach(im => {
-    im.onerror = () => {
-      const th = im.parentNode;
-      const src = im.getAttribute('src') || '';
-      if (src.includes('T002R300x300M000')) { im.src = src.replace('T002R300x300M000', 'T002R500x500M000'); return; }
-      th.classList.remove('art');
-      th.innerHTML = `<span>${esc(th.dataset.ch || '?')}</span>`;
-    };
-  });
+  fillThumbs(list);
   list.onclick = e => {
     if (e.target.closest('[data-act="upback"]')) { st.view = 'list'; renderUp(provider); return; }
-    const badImg = e.target.closest('.th.art img');
-    if (badImg) { /* 图床偶发 404：退回首字磁贴，别留碎图标 */ }
     const row = e.target.closest('[data-up]');
     if (!row) return;
     const i = Number(row.dataset.up);
@@ -609,7 +645,7 @@ function renderLibVirtRows(force = false) {
   }
   parts.push(`<div class="lib-pad" style="height:${Math.max(0, (items.length - last) * LIB_ROW_H)}px"></div>`);
   list.innerHTML = parts.join('');
-  fillThumbs(list);
+  fillThumbs(list, scroller);
   markedEl = null;
   markCurrent();
 }
@@ -698,6 +734,7 @@ function updateRowDuration(t) {
  */
 function setSource(mode, playlistId = '') {
   closePlaylistPicker();
+  if (PICKER_SOURCES[mode]) playlistPicker.recent = PICKER_SOURCES[mode];
   if (S.srcMode === 'bil' || mode === 'bil') {
     S.bil.seq++;
     S.bil.busy = false;

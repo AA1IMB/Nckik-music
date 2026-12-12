@@ -42,9 +42,11 @@ async function loadDevices() {
         };
       });
     }
-    $('#devNote').textContent = devs.length
+    const devNote = $('#devNote');
+    devNote.textContent = devs.length
       ? 'USB 独占模式直接枚举 Windows WASAPI 硬件端点，按曲目原生采样率直通；独占期间其他应用无法通过该设备发声。'
       : '未发现可用的 WASAPI 音频端点。';
+    devNote.hidden = !devNote.textContent;
     const curDev = devs.find(d => d.id === curId) || devs.find(d => d.isDefault);
     S.excl.deviceName = curDev ? curDev.name : '默认音频端点';
     $('#setDev').textContent = S.excl.deviceName;
@@ -78,9 +80,9 @@ async function loadDevices() {
       };
     });
   }
-  $('#devNote').textContent = S.devices.length
-    ? '设备列表与切换由 Chromium 的 setSinkId 完成，是真实路由；采样率与独占模式可在设置中开启「USB 独占」接管。'
-    : '系统未暴露输出设备。';
+  const devNote = $('#devNote');
+  devNote.textContent = S.devices.length ? '' : '系统未暴露输出设备。';
+  devNote.hidden = !devNote.textContent;
   const cur = S.devices.find(d => d.deviceId === S.settings.sinkId);
   $('#setDev').textContent = cur ? cur.label : '系统默认';
 }
@@ -866,8 +868,8 @@ function onSharedTrackEnded() {
     if (cueEndedSeq === seq) return;
     cueEndedSeq = seq;
     audio.pause();
-    if (seq !== loadSeq) return;
   }
+  if (switchingStream) return;
   stopRhythm();
   finishHistoryPlayback(false, pbTime(), pbDuration());
   if (window.P2 && window.P2.onTrackEnded()) return;
@@ -1243,7 +1245,7 @@ function bind() {
         }
         else { stopFrame(); renderFrameOnce(); }
       } else if (ev.ev === 'ended') {
-        if (!S.excl.active) return;
+        if (!S.excl.active || switchingStream) return;
         S.excl.playing = false;
         stopRhythm();
         S.excl.pos = S.excl.dur || S.excl.pos;
@@ -1283,7 +1285,7 @@ function bind() {
         persistPos(true);
         toast(ev.message || 'USB 音频设备已断开，已暂停播放', 4000);
       } else if (ev.ev === 'error') {
-        if (!S.excl.active) return;
+        if (!S.excl.active || switchingStream) return;
         const at = Number.isFinite(Number(ev.pos)) ? Number(ev.pos) : clockNow(performance.now());
         const wasPlaying = S.playing;
         deactivateExclusive(false);
@@ -1326,7 +1328,7 @@ function bind() {
   audio.addEventListener('pause', () => persistPos(true));
   /* 坏文件不能把整条播放链掐断：跳过去继续放，连续失败 3 次才停 */
   audio.addEventListener('error', () => {
-    if (!audio.src) return;
+    if (!audio.src || switchingStream || S.excl.active) return;
     stopRhythm();
     const k = curTrack();
     if (recoverFallbackStream(k)) return;
@@ -1343,7 +1345,9 @@ function bind() {
     if (S.q.length > 1 && errStreak < 3) {
       errStreak++;
       toast(isNet(k) ? `跳过：${name}（网易云加载失败）` : `跳过无法播放的曲目：${name}`);
-      next();
+      const ni = stepIndex(1);
+      if (ni >= 0) void playAt(ni);
+      else { S.playing = false; syncPlayIcon(); stopFrame(); }
     } else {
       errStreak = 0;
       S.playing = false; syncPlayIcon(); stopFrame();
@@ -1378,7 +1382,7 @@ function bind() {
       return;
     }
     if (e.code === 'Space' && e.target.closest?.(
-      '[data-fav], [data-next], [data-addpl], [data-qsrc], #libCustomBar button, .lib-action, #plImport, #plExport, #btnLyrMatch, #btnLyrEmptyMatch, #popLyrMatch button, #dSet button'
+      '[data-fav], [data-next], [data-addpl], [data-qsrc], #popPlPicker button, #libCustomBar button, .lib-action, #plImport, #plExport, #btnLyrMatch, #btnLyrEmptyMatch, #popLyrMatch button, #dSet button'
     )) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     else if (e.code === 'ArrowRight') seek(5);

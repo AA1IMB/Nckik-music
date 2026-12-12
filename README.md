@@ -1,26 +1,32 @@
-# Nckik′s music（v1.7.3）
+# Nckik′s music（Windows v1.7.5 · Android v1.9.0-beta.1）
 
-这是一个基于 **Electron 33 + 原生 C++20 WASAPI 引擎** 的 Windows 单界面桌面音乐播放器：左侧封面 + 右侧逐字歌词 + 单个统一播放列表，同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 四个在线来源。
+这是一个面向 **Windows（Electron 33 + 原生 C++20 WASAPI 引擎）** 与 **Android（Kotlin + Jetpack Compose + Media3）** 的双端单仓库音乐播放器项目：同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 在线音源，并通过零依赖跨平台共享核心与 7 份语言无关黄金向量保持双端算法行为一致。
 
 - **开源治理与规划文档**：[更新日志](CHANGELOG.md) · [v1.6–v2.0 升级路线](docs/v2.0-roadmap.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [第三方组件与字体许可](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
-- **安装包下载**：前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases) 下载 `NckiksMusic-Setup-<version>.exe`（安装版）或 `NckiksMusic-Portable-<version>.exe`（免安装版）。
-- **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明v173)。
+- **安装包下载**：前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
+  - Windows：`NckiksMusic-Setup-1.7.5.exe`（安装版）或 `NckiksMusic-Portable-1.7.5.exe`（免安装版）
+  - Android：`NckiksMusic-Android-1.9.0-beta.1-arm64-v8a.apk`（正式签名，约 `2.44 MB`）
+- **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明windows-v175)。
 
 ---
 
-## 核心特性（截至 v1.7.3）
+## 核心特性
 
-- **二级分栏设置、跨端自定义主题、本机导入字体与 3D 封面动效**：点击设置打开居中宽幅二级界面（左端竖排 5 分类、右端独立滚动，QQ 音乐与酷狗音乐独立白色圆角卡片）；「外观」内置 5 档预设、主色策略（封面/固定/灰阶）、圆角/光晕/模糊/字号缩放、系统字体栈与本机 `.ttf/.otf/.woff2/.woff` 字体导入、本机背景图、悬停触发的 **3D 封面倾斜与动态高光**及 `.nckik-theme.json` 导入导出（自动双边对比度护栏、禁止 raw CSS 注入）。
-- **全链路自由组合音乐律动（混音 + WASAPI 独占双通路）**：支持「氛围呼吸（整屏双光晕 + 封面后方呼吸光团 + 鼓点快起慢落包络）」「极简频谱（居中紧凑 / 与窗口等宽的控件下层背景通栏双模式，支持 `50%–200%` 大小/高度与 `10%–100%` 频谱不透明度调节）」「封面微光环」三特效自由多选叠加；混音按需走原生 Web Audio `AnalyserNode`，WASAPI 独占走 `nckik-audio.exe` 只读零分配 16 段遥测（严守 100% 位完美直通），暂停、窗口隐藏与低动效模式自动休眠。
-- **统一播放列表与跨源自定义歌单（S1）**：本地音频与四大在线平台混排进同一队列；支持跨源红心收藏、最近播放（200 首）、自定义歌单增删改查、拖拽排序、「下一首播放」插队，以及 `.nckik-pl.json` / `.m3u8` / `.m3u` 导入导出。
-- **灰歌与短时试听跨源匹配（S2）**：支持设置开启自动跨源匹配（当网易云曲目不可播或仅 30 秒试听时自动验证并切换至其他可用音源完整流），也支持在音质浮窗内手动搜索换源与一键还原原源，并保留原曲收藏、历史、歌词偏移与 WASAPI 独占衔接。
-- **脱敏备份与局域网二维码互传**。在「设置 → 存储 → 数据备份与迁移」可通过文件或一次性二维码传输 `.nckik-backup.json` 与 `.nckik-theme.json`。导出自动剥离账号凭据和本机素材路径，接收端先预览，再确认合并、覆盖或应用主题。本地曲目可通过内容元数据指纹跨机重绑。
-- **本地无损整轨 CUE 分轨**。将 `.cue` 和关联音频放在同一目录后导入，曲库会展开分轨并隐藏重复的裸整轨。支持 UTF-8、GB18030、专辑与分轨 ReplayGain、逐轨收藏和备份。混音与 WASAPI 独占按分轨区间播放和定位。
-- **WASAPI USB 独占直通 + 原生双缓冲 Gapless**。内置 C++20 原生引擎 `nckik-audio.exe`（`1.7.3`，`397.5 KB`），支持本地无损和认证回环代理在线流。100% 音量下自动实现 Bit-Perfect 位完美直通，同规格曲目支持零间隙无缝衔接。
-- **ReplayGain 响度均衡与音质管理**：支持 Vorbis / ID3v2 ReplayGain 标签解析、单曲 / 专辑模式、预增益与峰值防削波（独占 100% 音量时自动旁路以保位完美）；支持跨源统一音质切换（含网易云与 QQ 音乐 `F000` FLAC 无损）。
-- **歌词与多形态交互**：支持 LRC / YRC 逐字高亮与外文双语翻译、本地曲目一键在线配词写旁挂 `.lrc`、哔哩哔哩曲目在线自动配词（网易云优先、QQ 音乐匿名补位，支持手动换词/绑定与清除）、置顶桌面悬浮歌词（穿透锁、配色/字号/双行预览、长句按进度横向滚动、最小化或托盘后台时钟续播）、迷你模式（`M`）、自定义全局快捷键、Windows 文件关联、监控目录增量同步及 GitHub 应用内自动检查更新。
-- **桌面模块化与四音源契约**。主进程与渲染进程按职责拆分。四个在线音源统一使用 `SourceProvider` 契约与依赖注入，复用搜索、歌单、取流和歌词接口。
-- **零依赖跨平台共享核心与黄金向量**。歌词解析、ReplayGain、歌单与备份编解码、队列与换源、NOAA 日出日落、Palette 取色、CUE 分轨和 `ThemeSchema v1` 均位于无宿主依赖的 [`player/core/`](player/core/)（UMD / CommonJS 双兼容），并配套 7 份语言无关黄金测试向量与 GitHub Actions CI。 [黄金测试向量](player/core/fixtures/)
+### Windows 桌面端（`player/` · v1.7.5）
+
+- **二级分栏设置、跨端自定义主题、本机导入字体与 3D 封面动效**：居中宽幅二级设置页（左端竖排 5 分类、右端独立滚动）；「外观」内置 5 档预设、主色策略（封面/固定/灰阶）、圆角/光晕/模糊/字号缩放、系统字体栈与本机 `.ttf/.otf/.woff2/.woff` 字体导入、本机背景图、悬停触发的 **3D 封面倾斜与动态高光**及 `.nckik-theme.json` 导入导出（自动双边对比度护栏、禁止 raw CSS 注入）。
+- **全链路自由组合音乐律动（混音 + WASAPI 独占双通路）**：支持「氛围呼吸」「极简频谱（居中紧凑 / 整窗等宽背景通栏，可调 `50%–200%` 大小与 `10%–100%` 不透明度）」「封面微光环」三特效自由多选叠加；混音走原生 Web Audio `AnalyserNode`，WASAPI 独占走 `nckik-audio.exe` 只读零分配 16 段遥测（严守 100% 位完美直通），暂停、窗口隐藏与低动效模式自动休眠。
+- **统一播放列表、封面展示与账号/本地双歌单写入**：本地音频与四大在线平台混排进同一虚拟滚动队列；播放列表队列、插入歌曲、选择歌单与曲库用户列表均完整展示真实专辑/歌单封面；支持跨源红心收藏、最近播放（200 首）、本地自建歌单与 **直接添加到当前在线账号歌单（网易云 / QQ 音乐 / 哔哩哔哩，同源直写 + 跨源自动高置信度匹配）**、拖拽排序、「下一首播放」插队及 `.nckik-pl.json` / `.m3u8` / `.m3u` 导入导出；切歌支持连点不卡顿、上一首直接回退且带预检超时保护。
+- **Hi-Res 无损音质与灰歌跨源匹配**：支持标准 / 较高 / 极高 / 无损（FLAC）/ **Hi-Res（24-bit FLAC）** 跨源统一音质切换（网易云 `hires → lossless → exhigh`、QQ 音乐 `RS01 → F000 → M800 → M500`、哔哩哔哩 `fnval=4048` 优先 Hi-Res FLAC、酷狗可选网关）；支持灰歌与 30 秒试听自动/手动跨源匹配完整流并可一键还原原源。
+- **WASAPI USB 独占直通 + 原生双缓冲 Gapless**：内置 C++20 原生引擎 `nckik-audio.exe`（`1.7.3`），支持本地无损（含整轨 `.cue` 分轨精确裁剪）与认证回环代理在线流；100% 音量下自动实现 Bit-Perfect 位完美直通（自动旁路 ReplayGain），同规格曲目支持零间隙无缝衔接。
+- **脱敏备份与局域网二维码互传**：在「设置 → 存储 → 数据备份与迁移」可通过文件或一次性二维码与同局域网设备（含 Android 端）互传 `.nckik-backup.json` 与 `.nckik-theme.json`，自动剥离凭据与本机路径，接收端先预览摘要再确认应用。
+- **歌词与轻量桌面交互**：支持 LRC / YRC 逐字高亮与外文双语翻译、本地曲目一键在线配词、哔哩哔哩曲目自动/手动在线配词、置顶桌面悬浮歌词（穿透锁、长句横向滚动、后台时钟续播）、迷你模式（`M`）、自定义全局快捷键、监控目录增量同步及 GitHub 应用内检查更新（严格筛选 `.exe` 资产，自动跳过纯 APK 发布）。
+
+### Android 原生端（`android/` · v1.9.0-beta.1）
+
+- **轻量现代架构**：基于 Kotlin + Jetpack Compose + Media3，开启 R8 混淆与 ABI 拆分后正式签名 `arm64-v8a` APK 体积仅 **`2.44 MB`**；纯 Kotlin 模块 `:core-algo` 100% 通过与桌面共享的 7 组跨端黄金向量。
+- **曲库首页与连续形变播放/歌词舞台**：首页按时段问候语、搜索栏、横排自建歌单与双列推荐歌单，左右滑动切换网易云 / QQ 音乐 / 哔哩哔哩 / 本地曲库；底栏迷你播放器上滑进入播放舞台、左滑进入歌词页（带封面位移动画、高斯模糊层过渡、10 秒无操作渐隐控播栏及与桌面一致的 `>3s` 间奏 `…` 呼吸动效）。
+- **官方扫码登录、在线歌单写入与 Hi-Res 音质**：支持网易云音乐、QQ 音乐、哔哩哔哩官方扫码登录与账号切换；支持将曲目直接加入当前在线账号歌单；输出设备浮层内置媒体音量滑条与四档在线音质（含 Hi-Res FLAC）无缝热切，并支持睡眠定时、媒体通知栏封面、局域网二维码备份互传与 GitHub 应用内自动更新（API 优先 + Atom 回退 + APK/SHA-256 校验）。
 
 ---
 
@@ -29,8 +35,9 @@
 | 依赖 | 版本要求 | 说明 |
 | --- | --- | --- |
 | Windows | 10 / 11 x64 | 桌面端运行时与原生 WASAPI 引擎仅在 Windows 验证（`player/core/` 与 `accounts/` 单测跨平台可跑） |
-| Node.js | **20 LTS 或 22+**（推荐 22.12+） | 安装依赖、编译 TypeScript 账号模块、运行测试与打包 |
-| Python | 3.8+ | **仅**在重新生成应用图标时需要（`player/tools/make-ico.py`） |
+| Node.js | **20 LTS 或 22+**（推荐 22.12+） | 安装依赖、编译 TypeScript 账号模块、运行桌面测试与打包 |
+| JDK + Android SDK | **JDK 21** + API 35（可选） | **仅**在本地编译或调试 `android/` 原生客户端时需要 |
+| Python | 3.8+（含 Pillow） | **仅**在重新生成应用图标时需要（`player/tools/make-ico.py`） |
 | Visual Studio / MSVC | C++20 x64 工具链（可选） | **仅**在修改 `player/native-audio/nckik_audio.cpp` 时需要；仓库已附带编译好的 `player/bin/nckik-audio.exe` |
 
 不需要全局安装 Electron：依赖装在 `player/node_modules/` 中。
@@ -38,6 +45,8 @@
 ---
 
 ## 2. 快速运行
+
+### 2.1 Windows 桌面端
 
 ```powershell
 git clone https://github.com/AA1IMB/Nckik-music.git
@@ -55,24 +64,38 @@ npm start
 
 > 在 Windows 本机也可直接在仓库根目录右键运行 `启动开发版.ps1`（自动清理 `ELECTRON_RUN_AS_NODE` 并注入 `--no-sandbox` 与隔离临时目录）。
 
+### 2.2 Android 客户端
+
+```powershell
+cd Nckik-music/android
+
+# 运行跨端黄金向量与更新器单元测试
+./gradlew :core-algo:test :app:testDebugUnitTest
+
+# 构建 Debug APK 或 Release APK（正式签名读取环境变量或被 gitignore 的 keystore.properties）
+./gradlew :app:assembleDebug
+```
+
 ---
 
 ## 3. 测试与回归验证
 
-### 3.1 纯 Node 测试（无需桌面窗口）
+### 3.1 桌面端纯 Node 测试（无需桌面窗口）
 
 ```powershell
 cd player
 npx tsc -p tsconfig.accounts.json --noEmit
 npx tsc -p tsconfig.accounts.json
-node tools/test-core.mjs       # 共享核心零依赖边界与黄金向量 410 项单测
-node tools/test-accounts.mjs   # 账号抽象与凭据存储 76 项单测
-node tools/test-sources.mjs    # 四音源契约与依赖注入
-node tools/test-lan-transfer.mjs # 一次性二维码协议、脱敏和确认导入
-node tools/test-cue.mjs        # CUE 解码、分轨、计时与目录同步
+node tools/test-core.mjs                                                              # 共享核心零依赖边界与黄金向量（450 项）
+node tools/test-accounts.mjs                                                          # 账号抽象与凭据存储（76 项）
+node tools/test-sources.mjs                                                           # 四音源契约、Hi-Res 与依赖注入（23 项）
+node tools/test-lan-transfer.mjs                                                      # 一次性二维码协议、脱敏和确认导入（11 项）
+node tools/test-cue.mjs                                                               # CUE 解码、分轨、计时与目录同步
+node tools/test-updater.mjs                                                           # GitHub 更新器 .exe 过滤与 Atom 回退（4 项）
+node --test tools/test-playback-step.mjs tools/test-account-playlist.mjs tools/test-picker-ui.mjs  # 切歌游标、账号歌单写入与封面回归（21 项）
 ```
 
-推送到 `main` 或提交面向 `main` 的 PR 时，GitHub Actions 会运行 JavaScript 语法检查、TypeScript 类型检查与上述五套纯 Node 测试。 [CI 配置](.github/workflows/ci.yml)
+推送到 `main` 或提交面向 `main` 的 PR 时，GitHub Actions 会自动运行桌面端 JS 语法检查、TS 类型检查、上述 9 组纯 Node 测试（**585 项计数单测 + CUE 套件**）以及 Android `:core-algo:test` 跨端黄金向量校验。[CI 配置](.github/workflows/ci.yml)
 
 ### 3.2 Electron 桌面端回归探针
 
@@ -102,10 +125,6 @@ node node_modules/electron/cli.js --no-sandbox demo/probe-v16.js
 node node_modules/electron/cli.js --no-sandbox demo/probe-v17.js
 ```
 
-v17 专项探针覆盖渲染模块与界面契约、局域网二维码备份和主题双向传输，以及 CUE 混音播放、分轨收藏和原生 WASAPI 裁剪。WASAPI 裁剪实测需要可用的位完美独占输出设备。
-
-**v1.6.1 回归基线**：`test-core 366/366`、`test-accounts 76/76`、`p0 19/19`、`exclusive 25/25`、`playmode 50/50`、`playlist 53/53`、`lyric 46/46`、`lyric-tr 32/32`、`p1 22/22`、`p2 19/19`、`thumbar 22/22`、`edge 19/19`、`updater 20/20`、`quality-ui 39/39`、`brand 23/23`、`v14-batch-a 48/48`、`v14-batch-b 60/60`、`v15-batch-a 91/91`、`v16 142/142`（合计 **1,172/1,172 PASS**）。
-
 > 运行探针前请确保没有残留的 `electron.exe` / `nckik-audio.exe` 进程，避免单实例锁或音频设备争用导致误报。
 
 ---
@@ -114,8 +133,10 @@ v17 专项探针覆盖渲染模块与界面契约、局域网二维码备份和�
 
 ```text
 Nckik-music/
-├─ .github/workflows/ci.yml        GitHub Actions CI（语法、TS、五套纯 Node 测试）
-├─ player/                         桌面应用本体
+├─ .github/workflows/
+│  ├─ ci.yml                       GitHub Actions CI（桌面语法/TS/9 组纯 Node 测试 + Android :core-algo 黄金向量）
+│  └─ release.yml                  双端 tag 自动打包与 GitHub Release 发布流水线（v* / android-v*）
+├─ player/                         Windows 桌面端应用本体
 │  ├─ core/                        零依赖、跨平台共享核心（UMD / CommonJS）
 │  │  ├─ lyrics.js                 LRC/YRC 解析、翻译对齐、活跃行与逐字进度
 │  │  ├─ replaygain.js             ReplayGain 标签解析与防削波增益计算
@@ -128,10 +149,10 @@ Nckik-music/
 │  │  └─ fixtures/                 7 份语言无关跨端黄金测试向量（不打入 app.asar）
 │  ├─ main.js                      Electron 主进程启动、单实例和模块接线
 │  ├─ main/                        7 个主进程模块，涵盖协议、曲库、窗口、IPC、备份与局域网互传
-│  ├─ sources/                     四音源适配器与 SourceProvider 注册表
+│  ├─ sources/                     四音源适配器与 SourceProvider 注册表（含 Hi-Res 与账号歌单写入）
 │  ├─ preload.js                   contextBridge 白名单接口（window.api）
 │  ├─ storage.js                   配置与进度分离落盘、批量原子写入与缓存目录管理
-│  ├─ updater.js                   GitHub Releases 双通道自动检查更新与安装
+│  ├─ updater.js                   GitHub Releases 双通道自动检查更新（严格过滤 .exe 资产）
 │  ├─ desktop-lyric.js             置顶桌面悬浮歌词独立窗口与后台时钟同步
 │  ├─ thumbar.js / tray.js         Windows 任务栏缩略图控播、进度条与系统托盘菜单
 │  ├─ audio-exclusive.js           WASAPI 独占原生子进程桥接（懒启动 / RPC / 崩溃恢复）
@@ -143,9 +164,12 @@ Nckik-music/
 │  ├─ renderer/                    原生 JS 无框架渲染层（index.html / app.css / app.js / p2.js）
 │  │  └─ modules/                  9 个渲染模块，涵盖状态、主题、歌词、曲库、歌单、音源、播放与设置
 │  ├─ accounts/                    TypeScript 账号模块与 src/sourceContract.ts（src/ -> dist/）
-│  ├─ tools/                       核心、账号、音源、局域网、CUE 测试及图标生成脚本
+│  ├─ tools/                       9 组纯 Node 自动化测试及图标生成脚本
 │  ├─ demo/                        Electron 自动化回归探针（probe-*.js）与 mock 服务
 │  └─ package.json                 依赖清单与 electron-builder 打包配置
+├─ android/                        Android 原生客户端（Kotlin + Jetpack Compose + Media3）
+│  ├─ core-algo/                   纯 Kotlin 跨端算法模块（100% 校验 player/core/fixtures/*.json）
+│  └─ app/                         应用模块（曲库、播放/歌词舞台、音源登录与写歌单、局域网互传、应用内更新）
 ├─ docs/
 │  ├─ v2.0-roadmap.md              v1.6.0 → v2.0.0 双端（Windows + Android Kotlin）升级路线
 │  ├─ manual/                      用户使用说明插图（fig1.jpg – fig6.jpg）
@@ -172,7 +196,17 @@ Nckik-music/
 
 ---
 
-## 6. 构建安装包
+## 6. 构建与自动发布
+
+### 6.1 GitHub Actions 打 tag 自动发布（推荐）
+
+仓库配置了双端自动发布流水线 [`.github/workflows/release.yml`](.github/workflows/release.yml)，推送标签后自动测试、构建、生成 `SHA256SUMS.txt` 并发布 GitHub Release：
+
+- **发布 Windows 桌面端**：更新 `player/package.json` 版本号并推送 `main` 后，打 `v<version>` 标签（例如 `v1.7.5`）。
+- **独立发布 Android 端**：更新 `android/app/build.gradle.kts` 中的 `versionCode` / `versionName` 并推送 `main` 后，打 `android-v<version>` 标签（例如 `android-v1.9.0-beta.2`；版本号含 `-` 时自动标记为 Pre-release）。
+- **双端同步大版本发布**：将 `player/package.json` 与 `android/app/build.gradle.kts` 的版本号对齐并打 `v<version>` 标签，流水线会自动同时产出 `.exe` 与签名 `.apk` 并合并至同一个 Release。
+
+### 6.2 本地手工打包 Windows 安装包
 
 ```powershell
 cd player
@@ -190,11 +224,11 @@ npm run dist
 
 ---
 
-## 7. 运行时数据位置
+## 7. 运行时数据位置（Windows）
 
 | 路径 | 内容 |
 | --- | --- |
-| `%APPDATA%\NckiksMusic\settings.json` | 主题、音量、歌词偏移、全局快捷键、桌面歌词、监控目录、上游网关等设置 |
+| `%APPDATA%\NckiksMusic\settings.json` | 主题、音量、音质、歌词偏移、全局快捷键、桌面歌词、监控目录、上游网关等设置 |
 | `%APPDATA%\NckiksMusic\user-lists.json` | 跨源红心收藏、最近播放历史、跨源自定义歌单与换源映射（v2 结构） |
 | `%APPDATA%\NckiksMusic\playpos.json` | 播放期间高频保存的当前曲目与进度锚点 |
 | `%APPDATA%\NckiksMusic\library.json` | 本地曲库索引 |
@@ -206,33 +240,33 @@ npm run dist
 
 ---
 
-## 附录：用户使用说明（v1.7.3）
+## 附录：用户使用说明（Windows v1.7.5）
 
-> 版本 **1.7.3** | Windows 10 / 11（64 位） | 本地无损整轨分轨 + 四大在线音源 + WASAPI USB 独占直通 + 局域网互传
+> 版本 **1.7.5** | Windows 10 / 11（64 位） | 本地无损整轨分轨 + Hi-Res 多音源 + 账号歌单写入 + WASAPI USB 独占直通 + 局域网互传
 
 ### 1. 软件简介
 
-Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器：
+Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器（同时提供 Android 原生客户端）：
 
-- **本地无损与自动监控**：支持 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS 拖拽导入、关联扩展名双击直接播、自动读取内嵌封面/歌词/ReplayGain 与同目录旁挂 `.lrc`；可配置监控目录实现增量同步与失效曲目清理。
-- **二级分栏设置、自定义主题、3D 封面与多特效音乐律动**：点击设置打开居中分栏界面（左端竖排分类、右端独立展示）；支持 5 档主题预设、主色策略、圆角/光晕/模糊/字号缩放、导入本机字体（`.ttf/.otf/.woff2/.woff`）、本机背景图、悬停触发的 **3D 封面倾斜**与 `.nckik-theme.json` 分享，以及混音与独占均支持的三特效自由组合音乐律动（氛围呼吸 / 居中紧凑或整窗等宽背景通栏极简频谱（可调高度与频谱不透明度） / 封面微光环）。
-- **多音源统一队列与自定义歌单**：集成网易云音乐、QQ 音乐、哔哩哔哩（含多 P 合集）、酷狗音乐；可将本地曲目与各平台曲目混编进同一个播放列表或跨源自定义歌单，支持拖拽排序与 `.nckik-pl.json` / `.m3u8` 导入导出。
-- **灰歌 / 试听自动与手动换源**：设置中开启「灰歌与试听自动跨源匹配」后，遇到平台下架灰歌或 30 秒试听片段会自动匹配其他音源完整版；也可随时在音质浮窗内手动搜源切换或还原原源。
+- **本地无损与自动监控**：支持 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS 与整轨 `.cue` 分轨导入、关联扩展名双击直接播、自动读取内嵌封面/歌词/ReplayGain 与同目录旁挂 `.lrc`；可配置监控目录实现增量同步与失效曲目清理。
+- **二级分栏设置、自定义主题、3D 封面与多特效音乐律动**：居中分栏设置页；支持 5 档主题预设、主色策略、圆角/光晕/模糊/字号缩放、导入本机字体、本机背景图、悬停 **3D 封面倾斜**与 `.nckik-theme.json` 分享，以及混音与独占均支持的三特效自由组合音乐律动。
+- **多音源统一队列与账号/本地双歌单**：集成网易云音乐、QQ 音乐、哔哩哔哩（含多 P 合集）、酷狗音乐；播放列表与歌单列表均完整显示专辑/歌单封面，可将曲目同时加入本地跨源歌单或当前登录的网易云 / QQ 音乐 / 哔哩哔哩账号歌单，支持拖拽排序与 `.nckik-pl.json` / `.m3u8` 导入导出。
+- **Hi-Res 音质与灰歌跨源换源**：支持最高 Hi-Res（24-bit FLAC）档位选择；开启「灰歌与试听自动跨源匹配」后，遇到平台下架灰歌或 30 秒试听片段会自动匹配其他音源完整版，也可在音质浮窗内手动搜源切换或还原原源。
 - **USB 独占与无缝衔接**：开启「WASAPI 独占」后，本地与在线音源均按原始采样率/位深直通 DAC；100% 音量进入 Bit-Perfect 旁路直通，同规格曲目支持原生双缓冲 Gapless 零间隙衔接。
 - **桌面悬浮歌词与轻量交互**：支持独立置顶透明桌面歌词（最小化/托盘后持续推进）、鼠标穿透锁定、紧凑迷你模式（`M`）、全局快捷键自定义、系统托盘与任务栏缩略图三键。
-- **脱敏备份迁移**。在「设置 → 存储 → 数据备份与迁移」选择数据备份或当前主题，点击「局域网发送」或「局域网接收」，再用同一局域网内的设备扫码。接收端先显示摘要，确认后才应用。备份可迁移红心、历史、自建歌单、换源映射和安全的主题与设置字段。
+- **脱敏备份迁移**：在「设置 → 存储 → 数据备份与迁移」选择数据备份或当前主题，点击「局域网发送」或「局域网接收」，与同一局域网内的桌面或 Android 设备扫码互传。
 
 ![图 1 启动后的主界面](docs/manual/fig1.jpg)
 
 ### 2. 安装与卸载
 
 #### 安装版（推荐）
-1. 下载 `NckiksMusic-Setup-1.7.3.exe`。 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
+1. 前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases) 下载 `NckiksMusic-Setup-1.7.5.exe`。
 2. 双击安装（**无需管理员权限**，建议普通权限运行以正常使用任务栏缩略图控制按钮）；若系统提示「SmartScreen 已保护你的电脑」，点击「更多信息 → 仍要运行」即可（安装包未做商业代码签名）。
 3. 可通过 Windows「设置 → 应用 → 已安装的应用」卸载，卸载不删除 `%APPDATA%\NckiksMusic` 中的歌单与曲库数据。
 
 #### 免安装版
-1. 下载 `NckiksMusic-Portable-1.7.3.exe`，放到任意独立目录后双击运行。删除文件即可卸载。
+1. 下载 `NckiksMusic-Portable-1.7.5.exe`，放到任意独立目录后双击运行。删除文件即可卸载。
 
 ![图 2 安装向导与桌面快捷方式](docs/manual/fig2.jpg)
 
@@ -242,9 +276,9 @@ Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器：
 
 - **常用窗口快捷键**：`Space` 播放/暂停、`←/→` 快退/快进 5 秒、`F` 红心收藏、`L` 显隐歌词、`M` 迷你模式、`R` 切换播放模式、`F11` 全屏、`Ctrl + O` 导入本地文件、`Esc` 关闭浮窗或抽屉。
 - **全局快捷键**（可在「设置 → 快捷键」自定义录制）：默认 `Ctrl+Alt+P` 播停、`Ctrl+Alt+←/→` 切歌、`Ctrl+Alt+↑/↓` 音量、`Ctrl+Alt+L` 桌面歌词鼠标穿透锁。
-- **播放列表与跨源歌单**：点击左下角列表按钮打开播放队列，支持拖拽排序与整单载入；打开左侧「曲库抽屉」可管理自建跨源歌单，点击曲目行按钮可快速加入指定歌单。
-- **音质与换源浮窗**：点击底部音质按钮切换在线音质档位（含 QQ 音乐 `F000` FLAC 无损）及硬件直通信息；在线曲目可在此展开「换源匹配」手动检索或还原原源。
-- **设置二级界面分组**。左侧保留外观、账号、播放、存储、更新五类，右侧展示当前板块。「外观」包含主题预设、本机字体、背景图与音乐律动。「存储」包含缓存目录、监控目录、备份文件导入导出和局域网二维码互传。
+- **播放列表与歌单**：点击左下角列表按钮打开带封面显示的播放列表，支持拖拽排序与「选择歌单」整单载入；点击曲目行或播放列表行上的「加入歌单」图标，可直接添加到当前登录的在线账号歌单或本地自建歌单。
+- **音质与输出设备浮窗**：点击底部音质按钮切换标准至 Hi-Res 档位及硬件直通实测信息，或展开「换源匹配」手动检索/还原原源；点击输出设备按钮可即时切换系统输出设备或 WASAPI 独占硬件端点。
+- **设置二级界面分组**：左侧保留外观、账号、播放、存储、更新五类，右侧展示当前板块。「外观」包含主题预设、本机字体、背景图与音乐律动。「存储」包含缓存目录、监控目录、备份文件导入导出和局域网二维码互传。
 
 ![图 4 播放列表面板](docs/manual/fig4.jpg)
 
@@ -256,7 +290,7 @@ Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器：
 
 - **账号权限**：各平台通过官方网页/移动端扫码通道登录，凭据使用 Windows DPAPI 加密保存在本机；VIP / 版权限制由各平台账号权益决定，软件不提供任何绕过或破解。
 - **酷狗上游网关**：如需增强酷狗在线解析，可在「设置 → 播放账号 → 酷狗卡片」配置合规自建上游网关地址。
-- **问题排查与反馈**：提交 Issue 时请附带「设置 → 关于」中的版本号及 `%APPDATA%\NckiksMusic\crash.log`（请勿在公开 Issue 中粘贴任何个人 Cookie 或 Token）。
+- **问题排查与反馈**：提交 Issue 时请附带「设置 → 更新」中的版本号及 `%APPDATA%\NckiksMusic\crash.log`（请勿在公开 Issue 中粘贴任何个人 Cookie 或 Token）。
 
 ### 5. 免责与许可
 

@@ -280,7 +280,7 @@ function createSourcesIpc(ctx) {
   }
 
   /* ---------------- 上游歌单（QQ 音乐 / 酷狗） ----------------
-   * 只读自己的歌单：列表 + 歌单内的曲目。凭证从账号层取（已经在 safeStorage 里），
+   * 凭证从账号层取（已经在 safeStorage 里），
    * 这里不碰 cookie 的保存，失败一律回 { ok:false, error:{code,message} }。 */
   function credOf(provider) {
     try {
@@ -392,7 +392,58 @@ function createSourcesIpc(ctx) {
     });
   }
 
+  function registerPlaylistPickerIpc() {
+    // 只接受主窗口刚列出的自建歌单，目录编号、名称和账号归属均由主进程确定。
+    const sessions = new Map();
+    let revision = 0;
+    const allowed = (event, source) => ['netease', 'qqapp', 'bilibili'].includes(source)
+      && !!ctx.win && event.sender === ctx.win.webContents && event.senderFrame === event.sender.mainFrame;
+    const sessionOf = source => {
+      if (source === 'netease') return ne.sessionRevision();
+      if (source === 'bilibili') return bil.sessionRevision();
+      const extra = credOf('qqapp')?.extra;
+      return extra?.uin || extra?.musicid || '';
+    };
+    const invalid = () => ipcResultError(new Error('歌单选择已失效，请重新打开'), 'E_BAD_ARGS');
+    ipcMain.handle('acc:playlistsForPicker', async (event, source) => {
+      if (!allowed(event, source)) return invalid();
+      const session = { revision: ++revision, account: sessionOf(source), items: new Map() };
+      sessions.set(source, session);
+      try {
+        const { items, raw } = await sourceRegistry.get(source).getPlaylists({ picker: true });
+        if (sessions.get(source) !== session || session.account !== sessionOf(source)) return invalid();
+        const nickname = source === 'netease' ? raw.nickname : source === 'bilibili' ? bil.status().nickname
+          : ctx.accAccounts?.manager.current('qqapp')?.name;
+        for (const item of items) {
+          if (/^[1-9]\d*$/.test(item.id) || (source === 'qqapp' && /^dir:\d+$/.test(item.id))) {
+            session.items.set(item.id, item);
+          }
+        }
+        return { ok: true, revision: session.revision, nickname: nickname || '',
+          items: [...session.items.values()].map(({ id, name, count }) => ({ id, name, count })) };
+      } catch (e) { return ipcResultError(e, 'E_UPSTREAM'); }
+    });
+    const writing = new Set();
+    ipcMain.handle('acc:addToPlaylist', async (event, arg) => {
+      const source = arg?.source;
+      if (!allowed(event, source)) return invalid();
+      const session = sessions.get(source);
+      const playlist = session?.items.get(arg.playlistId);
+      const current = () => session.account === sessionOf(source);
+      if (!playlist || session.revision !== arg.revision || !current()) return invalid();
+      if (writing.has(source)) return ipcResultError(new Error('正在添加，请稍候'), 'E_BUSY');
+      writing.add(source);
+      try {
+        const result = await sourceRegistry.addTrackToAccountPlaylist(source, playlist, arg.track, current);
+        if (result.ok && sessions.get(source) === session) sessions.delete(source);
+        return result;
+      } catch (e) { return ipcResultError(e, 'E_UPSTREAM'); }
+      finally { writing.delete(source); }
+    });
+  }
+
   function registerSourceAccountsIpc() {
+    registerPlaylistPickerIpc();
     ipcMain.handle('ne:status', async () => {
       if (!ne.hasCookie()) return { hasCookie: false, loggedIn: false, uid: 0 };
       try {

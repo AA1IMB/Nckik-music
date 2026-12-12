@@ -45,6 +45,7 @@ class BilError extends Error {
 const MIXIN_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52];
 
 function createBilibiliApi(deps = {}) {
+  let sessionRevision = 0;
   const { fetch, md5 = defaultMd5, now = () => Date.now() } = deps;
   const state = {
     cookie: '',
@@ -247,7 +248,8 @@ function createBilibiliApi(deps = {}) {
   }
 
   async function fetchViewInfo(id) {
-    const { json } = await getJSON(API + '/x/web-interface/view?bvid=' + encodeURIComponent(id));
+    const { json } = await getJSON(API + '/x/web-interface/view?bvid=' + encodeURIComponent(id), { headers: authHeaders() });
+    if ([-101, -111].includes(json.code)) throw new BilError('哔哩哔哩登录已失效，请重新登录', 'BIL_NOT_LOGIN');
     if (json.code !== 0 || !json.data) throw new BilError(String(json.message || '取不到视频详情'), 'BIL_VIEW');
     const d = json.data;
     const pages = (d.pages || []).map(p => ({
@@ -258,6 +260,7 @@ function createBilibiliApi(deps = {}) {
     })).filter(p => p.cid);
     return {
       bvid: id,
+      aid: Number(d.aid) || 0,
       title: stripTags(d.title),
       owner: String((d.owner && d.owner.name) || ''),
       pic: httpsify(d.pic),
@@ -346,6 +349,25 @@ function createBilibiliApi(deps = {}) {
       sub: (Number(f.media_count) || 0) + ' 个内容'
     }));
     return { items, userId: mid };
+  }
+
+  async function addTrackToPlaylist(playlist, bvid) {
+    assertLogin();
+    if (!state.biliJct || state.expired) throw new BilError('哔哩哔哩登录已失效，请重新登录', 'BIL_NOT_LOGIN');
+    if (!/^[1-9]\d*$/.test(playlist.id)) throw new BilError('收藏夹标识无效', 'BIL_BAD_ID');
+    const revision = sessionRevision;
+    const { aid } = await viewInfo(bvid);
+    if (revision !== sessionRevision) throw new BilError('账号已切换，请重新选择收藏夹', 'BIL_NOT_LOGIN');
+    if (!Number.isSafeInteger(aid) || aid <= 0) throw new BilError('找不到视频编号', 'BIL_BAD_ID');
+    const { json, status } = await getJSON(API + '/x/v3/fav/resource/deal', {
+      method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ rid: aid, type: 2, add_media_ids: playlist.id, del_media_ids: '', csrf: state.biliJct }).toString()
+    });
+    const code = String(json?.code);
+    if (status === 200 && code === '0') return { message: `已添加到收藏夹「${playlist.name}」` };
+    if (code === '11201') return { duplicate: true, message: `该视频已在收藏夹「${playlist.name}」中` };
+    if (code === '-101' || code === '-111') throw new BilError('哔哩哔哩登录已失效，请重新登录', 'BIL_NOT_LOGIN');
+    throw new BilError('哔哩哔哩收藏夹写入失败，请稍后重试', 'BIL_WRITE_FAILED');
   }
 
   function mapFavItem(v) {
@@ -544,6 +566,7 @@ function createBilibiliApi(deps = {}) {
   }
 
   function applyAuth(rawCookie) {
+    sessionRevision++;
     const c = parseCookie(rawCookie);
     /* 用保留原名大小写的键值拼请求头（小写名的 cookie 头等于没发，见 parseCookiePairs 注释） */
     state.cookie = parseCookiePairs(rawCookie).map(([k, v]) => k + '=' + v).join('; ');
@@ -658,6 +681,7 @@ function createBilibiliApi(deps = {}) {
     searchVideos, viewInfo, playUrl, getQuality, setQuality, invalidateUrl, coverData, clearCoverCache,
     sortPinned, isPinnedUp, favFolders, favList, mapFavItem,
     applyAuth, authInfo, status, verify, logout, loggedIn, parseCookiePairs, cookieHeader,
+    sessionRevision: () => sessionRevision, addTrackToPlaylist,
     mapVideo, parseCookie, httpsify
   };
 }
