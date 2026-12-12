@@ -5,6 +5,7 @@ import com.nckik.music.core.Lyrics
 import com.nckik.music.core.Queue
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.LyricLine
 import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.storage.AccountProfile
 import com.nckik.music.storage.MusicSourceId
@@ -27,6 +28,41 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal data class StreamSelection(val stream: ResolvedStream, val fallbackSource: MusicSourceId? = null)
+
+internal fun defaultLyricMatchQuery(title: String, artist: String, isBilibili: Boolean): String {
+    val name = title.trim()
+    val singer = artist.trim().takeUnless { it == "未知艺人" }.orEmpty()
+    val query = if (isBilibili) {
+        Lyrics.cleanBilibiliLyricQuery(name, singer).query.ifBlank { name }
+    } else {
+        listOf(name, singer).filter(String::isNotBlank).joinToString(" ")
+    }
+    return query.take(240).trimEnd()
+}
+
+data class LyricSearchCandidate(
+    val track: OnlineTrack,
+    val sourceLabel: String,
+    val score: Double,
+    val confident: Boolean,
+)
+
+internal fun ResolvedLyrics.toLyricLines(offset: Double = 0.0): List<LyricLine> {
+    val lines = Lyrics.buildLyrics(Lyrics.Source(text = lrc, tr = tr, yrc = yrc))
+    if (offset == 0.0) return lines
+    // 分轨播放使用整张专辑的时间轴，逐字定位和行间停顿也要一起平移。
+    return lines.map { line ->
+        line.copy(
+            t = line.t + offset,
+            words = line.words?.map { it.copy(t = it.t + offset) },
+            chars = line.chars?.map { it.copy(t0 = it.t0 + offset, t1 = it.t1 + offset) },
+            nextT = line.nextT?.plus(offset),
+        )
+    }
+}
+
+private fun OnlineTrack.lyricScore(parsed: Lyrics.BilibiliLyricQuery, duration: Double) =
+    Lyrics.scoreBilibiliLyricCandidate(Lyrics.BilibiliLyricCandidate(title, artist, durationSec), parsed, duration)
 
 class SourceRegistry(
     private val credentials: SecureCredentialStore,
@@ -253,6 +289,41 @@ class SourceRegistry(
         }
     }
 
+    suspend fun searchLyricCandidates(
+        query: String, durationSec: Double, isBilibili: Boolean = false,
+    ): SourceResult<List<LyricSearchCandidate>> = coroutineScope {
+        val text = query.trim().take(240)
+        if (text.isBlank()) return@coroutineScope SourceResult(true, emptyList())
+        val parsed = if (isBilibili) Lyrics.cleanBilibiliLyricQuery(text).takeIf { it.query.isNotBlank() } else null
+        val request = parsed ?: Lyrics.BilibiliLyricQuery(text, text)
+        val results = listOf(netease to "网易云", qq to "QQ 音乐").map { (provider, label) ->
+            async {
+                val result = withTimeoutOrNull(8_000) { provider.search(request.query, 12, "lyrics") }
+                    ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "搜索超时，请稍后重试")
+                label to result
+            }
+        }.awaitAll()
+        val candidates = results.flatMap { (label, result) ->
+            result.data.orEmpty().map { track ->
+                val score = track.lyricScore(request, durationSec)
+                LyricSearchCandidate(track, label, score.score, score.confident)
+            }
+        }.sortedByDescending { it.score }.distinctBy { it.track.id }.take(12)
+        val failure = results.firstOrNull { !it.second.ok && it.second.code != SourceErrorCode.NOT_FOUND }?.second
+        if (candidates.isEmpty() && failure != null) {
+            SourceResult(false, code = failure.code, message = failure.message.ifBlank { "搜索暂时不可用，请稍后重试" })
+        } else SourceResult(true, candidates)
+    }
+
+    suspend fun fetchCandidateLyrics(track: OnlineTrack): SourceResult<ResolvedLyrics> =
+        withTimeoutOrNull(12_000) { providerFor(track)?.fetchLyrics(track) ?: unsupported<ResolvedLyrics>() }
+            ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "歌词加载超时，请重试")
+
+    internal suspend fun autoMatchLyrics(track: LocalTrack): SourceResult<ResolvedLyrics> =
+        if (track.toOnlineTrack().sourceId == "bilibili") {
+            matchBilibiliLyric(track.title, track.artist, track.durationSec)
+        } else matchTrackLyric(track)
+
     suspend fun matchBilibiliLyric(title: String, artist: String, durationSec: Double): SourceResult<ResolvedLyrics> {
         val parsed = Lyrics.cleanBilibiliLyricQuery(title, artist)
         if (parsed.query.isBlank() || !Lyrics.isBilibiliDurationAutoEligible(durationSec)) {
@@ -264,7 +335,7 @@ class SourceRegistry(
     suspend fun matchTrackLyric(track: LocalTrack): SourceResult<ResolvedLyrics> {
         val title = track.title.trim()
         val artist = track.artist.trim().takeUnless { it == "未知艺人" }.orEmpty()
-        val query = listOf(title, artist).filter(String::isNotBlank).joinToString(" ").take(240)
+        val query = defaultLyricMatchQuery(title, artist, isBilibili = false)
         if (title.isBlank()) return SourceResult(false, code = SourceErrorCode.NOT_FOUND, message = "缺少曲名")
         return matchLyrics(Lyrics.BilibiliLyricQuery(query, title, artist), track.durationSec, preferYrc = true)
     }
@@ -279,8 +350,7 @@ class SourceRegistry(
                 rateLimited = SourceResult(false, code = search.code, message = search.message)
             }
             val candidates = search.data.orEmpty().map { track ->
-                val candidate = Lyrics.BilibiliLyricCandidate(track.title, track.artist, track.durationSec)
-                track to Lyrics.scoreBilibiliLyricCandidate(candidate, parsed, durationSec)
+                track to track.lyricScore(parsed, durationSec)
             }.filter { it.second.confident }.sortedByDescending { it.second.score }.distinctBy { it.first.id }.take(2)
             var lineLyrics: ResolvedLyrics? = null
             for ((track, _) in candidates) {

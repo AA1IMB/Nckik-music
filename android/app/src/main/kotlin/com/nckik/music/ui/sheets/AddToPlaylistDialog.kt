@@ -8,13 +8,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,6 +27,10 @@ import com.nckik.music.sources.SourceErrorCode
 import com.nckik.music.sources.SourceResult
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.MainViewModel
+import com.nckik.music.ui.components.GlassDialog
+import com.nckik.music.ui.components.GlassDivider
+import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.rows
 import com.nckik.music.ui.text
 import com.nckik.music.ui.theme.LocalNckikTheme
@@ -66,7 +66,7 @@ internal fun AddToPlaylistDialog(
         }
         return
     }
-    AlertDialog(
+    GlassDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(if (enabled) "添加到歌单" else "正在添加到歌单…") },
         text = {
@@ -121,7 +121,7 @@ internal fun AddToPlaylistDialog(
                             }
                         }
                     }
-                    item { HorizontalDivider(Modifier.padding(vertical = 10.dp)) }
+                    item { GlassDivider(Modifier.padding(vertical = 10.dp)) }
                 }
                 item { Text("本地自建歌单", style = MaterialTheme.typography.titleSmall) }
                 if (localLists.isEmpty()) item {
@@ -138,9 +138,9 @@ internal fun AddToPlaylistDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = enabled, onClick = { if (!submitting) creating = true }) { Text("新建本地歌单") }
+            GlassTextButton(enabled = enabled, onClick = { if (!submitting) creating = true }) { Text("新建本地歌单") }
         },
-        dismissButton = { TextButton(enabled = enabled, onClick = { if (!submitting) onDismiss() }) { Text("取消") } },
+        dismissButton = { GlassTextButton(enabled = enabled, onClick = { if (!submitting) onDismiss() }) { Text("取消") } },
     )
 }
 
@@ -153,18 +153,18 @@ private fun AccountPlaylistMessage(message: String, action: String, enabled: Boo
     ) {
         Text(message, Modifier.weight(1f), color = LocalNckikTheme.current.ctl,
             style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = onClick, enabled = enabled) { Text(action) }
+        GlassTextButton(onClick = onClick, enabled = enabled) { Text(action) }
     }
 }
 
 @Composable
 internal fun NewLocalPlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
+    GlassDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建本地歌单") },
         text = {
-            OutlinedTextField(
+            GlassTextField(
                 value = name,
                 onValueChange = { name = it.take(60) },
                 singleLine = true,
@@ -172,8 +172,8 @@ internal fun NewLocalPlaylistDialog(onDismiss: () -> Unit, onCreate: (String) ->
             )
         },
         confirmButton = {
-            TextButton(onClick = { onCreate(name) }, enabled = name.isNotBlank()) { Text("创建") }
+            GlassTextButton(onClick = { onCreate(name) }, enabled = name.isNotBlank()) { Text("创建") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

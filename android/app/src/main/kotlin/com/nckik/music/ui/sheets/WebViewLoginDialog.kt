@@ -21,11 +21,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nckik.music.sources.SourceResult
 import com.nckik.music.sources.WEB_USER_AGENT
@@ -45,11 +41,14 @@ import com.nckik.music.sources.cookieFields
 import com.nckik.music.storage.AccountProfile
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.AccountAvatar
+import com.nckik.music.ui.components.GlassButton
+import com.nckik.music.ui.components.GlassDialog
+import com.nckik.music.ui.components.GlassTextButton
+import kotlin.coroutines.resume
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
 
 internal enum class WebLoginPlatform(
     val source: MusicSourceId,
@@ -190,80 +189,77 @@ internal fun WebViewLoginDialog(
         }
     }
 
-    Dialog(
+    GlassDialog(
         onDismissRequest = { if (!checking) onDismiss() },
         properties = DialogProperties(dismissOnBackPress = !checking, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
     ) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${platform.source.label} · 登录", style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onDismiss, enabled = !checking) { Text("关闭") }
-                }
-                Button(
-                    onClick = { extract.trySend(Unit) },
-                    enabled = ready && !checking && profile == null,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                ) { Text("我已完成登录 · 提取凭据") }
-                val verified = profile
-                if (verified != null) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AccountAvatar(platform.source, verified, MaterialTheme.colorScheme.onSurface)
-                        Text("$status · ${verified.nickname}")
-                    }
-                } else if (status.isNotEmpty()) {
-                    Text(status, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium)
-                }
-                AndroidView(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    factory = { context ->
-                        WebView(context).apply web@{
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                            if (!platform.mobile) {
-                                settings.userAgentString = WEB_USER_AGENT
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                            }
-                            CookieManager.getInstance().apply {
-                                setAcceptCookie(true)
-                                setAcceptThirdPartyCookies(this@web, false)
-                            }
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                    !platform.allows(request.url)
-
-                                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                                    val uri = Uri.parse(url)
-                                    if (visitedUrls.size < 64 && platform.allows(uri)) {
-                                        visitedUrls += uri.buildUpon().clearQuery().fragment(null).build().toString()
-                                    }
-                                }
-
-                                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                                    if (request.isForMainFrame && profile == null && !checking) {
-                                        status = "无法打开登录网页，请检查网络后重试"
-                                    }
-                                }
-                            }
-                            webView = this
-                        }
-                    },
-                    onRelease = { view ->
-                        val url = view.url
-                        view.stopLoading()
-                        view.destroy()
-                        platform.clearCookies(url, visitedUrls)
-                    },
-                )
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("${platform.source.label} · 登录", style = MaterialTheme.typography.titleLarge)
+                GlassTextButton(onClick = onDismiss, enabled = !checking) { Text("关闭") }
             }
+            GlassButton(
+                onClick = { extract.trySend(Unit) },
+                enabled = ready && !checking && profile == null,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            ) { Text("我已完成登录 · 提取凭据") }
+            val verified = profile
+            if (verified != null) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AccountAvatar(platform.source, verified, MaterialTheme.colorScheme.onSurface)
+                    Text("$status · ${verified.nickname}")
+                }
+            } else if (status.isNotEmpty()) {
+                Text(status, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                factory = { context ->
+                    WebView(context).apply web@{
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        if (!platform.mobile) {
+                            settings.userAgentString = WEB_USER_AGENT
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                        }
+                        CookieManager.getInstance().apply {
+                            setAcceptCookie(true)
+                            setAcceptThirdPartyCookies(this@web, false)
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                                !platform.allows(request.url)
+
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                val uri = Uri.parse(url)
+                                if (visitedUrls.size < 64 && platform.allows(uri)) {
+                                    visitedUrls += uri.buildUpon().clearQuery().fragment(null).build().toString()
+                                }
+                            }
+
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                if (request.isForMainFrame && profile == null && !checking) {
+                                    status = "无法打开登录网页，请检查网络后重试"
+                                }
+                            }
+                        }
+                        webView = this
+                    }
+                },
+                onRelease = { view ->
+                    val url = view.url
+                    view.stopLoading()
+                    view.destroy()
+                    platform.clearCookies(url, visitedUrls)
+                },
+            )
         }
     }
 }
-

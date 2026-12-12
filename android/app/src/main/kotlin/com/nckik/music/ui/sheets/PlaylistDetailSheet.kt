@@ -12,16 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,6 +33,10 @@ import com.nckik.music.sources.RecommendationKind
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.PlaylistDetailState
+import com.nckik.music.ui.components.GlassDropdownMenu
+import com.nckik.music.ui.components.GlassDropdownMenuItem
+import com.nckik.music.ui.components.GlassModalSheet
+import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
 import kotlinx.coroutines.launch
@@ -69,12 +68,9 @@ internal fun PlaylistDetailSheet(
             }
         }
     }
-    ModalBottomSheet(
+    GlassModalSheet(
         onDismissRequest = viewModel::dismissPlaylistDetail,
         sheetState = sheet,
-        shape = RoundedCornerShape(topStart = tokens.radiusDp, topEnd = tokens.radiusDp),
-        containerColor = tokens.panel,
-        contentColor = tokens.fg,
     ) {
         Column(
             Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp),
@@ -88,7 +84,7 @@ internal fun PlaylistDetailSheet(
                 onBack = viewModel::dismissPlaylistDetail,
             ) {
                 if (detail.card.kind == RecommendationKind.PrivateFm && detail.error == null) {
-                    TextButton(
+                    GlassTextButton(
                         enabled = !detail.loading && !closing,
                         onClick = { viewModel.openRecommendation(detail.card, refresh = true) },
                     ) { Text("换一批") }
@@ -100,11 +96,11 @@ internal fun PlaylistDetailSheet(
                 detail.error != null -> {
                     Text(detail.error, color = tokens.ctl)
                     val loginSource = detail.loginSource
-                    if (loginSource != null) TextButton(onClick = {
+                    if (loginSource != null) GlassTextButton(onClick = {
                         viewModel.dismissPlaylistDetail()
                         onLogin(loginSource)
                     }) { Text("登录") }
-                    else TextButton(onClick = { viewModel.openRecommendation(detail.card, refresh = true) }) { Text("重试") }
+                    else GlassTextButton(onClick = { viewModel.openRecommendation(detail.card, refresh = true) }) { Text("重试") }
                 }
                 detail.tracks.isEmpty() -> Text("暂无曲目", color = tokens.ctl)
                 else -> {
@@ -138,14 +134,14 @@ internal fun LibraryTrackRow(
 ) {
     val tokens = LocalNckikTheme.current
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled, onClickLabel = "播放", onClick = onClick)
+        Modifier.fillMaxWidth().trackHighlight(current).clickable(enabled = enabled, onClickLabel = "播放", onClick = onClick)
             .heightIn(min = 58.dp).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showCover) TrackCover(track, current)
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text(track.title.ifBlank { "未知曲目" }, color = tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title.ifBlank { "未知曲目" }, color = if (current) tokens.acInk else tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val subtitle = if (!enabled) "暂不可播放"
                 else listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · ")
             if (subtitle.isNotBlank()) {
@@ -160,14 +156,11 @@ internal fun LibraryTrackRow(
                 IconButton(onClick = { expanded = true }, modifier = Modifier.size(44.dp)) {
                     Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl)
                 }
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text("添加到歌单") },
-                        onClick = {
-                            expanded = false
-                            onAddToPlaylist()
-                        },
-                    )
+                GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    GlassDropdownMenuItem("添加到歌单") {
+                        expanded = false
+                        onAddToPlaylist()
+                    }
                 }
             }
         }

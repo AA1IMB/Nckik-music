@@ -28,20 +28,25 @@ import com.nckik.music.data.LanTransferClient
 import com.nckik.music.data.LanTransferException
 import com.nckik.music.data.LocalLibraryScanner
 import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.LyricLine
 import com.nckik.music.data.UserLists
 import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.toOnlinePlayableTrack
 import com.nckik.music.data.toPlayableTrack
 import com.nckik.music.data.toTrackReference
+import com.nckik.music.sources.LyricSearchCandidate
 import com.nckik.music.sources.OnlinePlaylist
 import com.nckik.music.sources.QrLoginSession
 import com.nckik.music.sources.QrPollResult
 import com.nckik.music.sources.RecommendationCard
 import com.nckik.music.sources.RecommendationKind
+import com.nckik.music.sources.ResolvedLyrics
 import com.nckik.music.sources.SourceErrorCode
 import com.nckik.music.sources.SourceRegistry
 import com.nckik.music.sources.SourceResult
 import com.nckik.music.sources.coverKey
+import com.nckik.music.sources.defaultLyricMatchQuery
+import com.nckik.music.sources.toLyricLines
 import com.nckik.music.storage.AccountProfile
 import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
@@ -87,7 +92,20 @@ data class MainUiState(
     val importPreview: String? = null,
     val accounts: AccountsDisplayState = AccountsDisplayState(),
     val sleepTimer: SleepTimerState = SleepTimerState(),
-    val matchingLyricsTrackId: String? = null,
+)
+
+internal data class LyricMatchSheetState(
+    val track: LocalTrack,
+    val query: String,
+    val searching: Boolean = false,
+    val candidates: List<LyricSearchCandidate> = emptyList(),
+    val error: String? = null,
+    val loadingCandidateId: String? = null,
+    val selectedCandidate: LyricSearchCandidate? = null,
+    val previewLyrics: ResolvedLyrics? = null,
+    val previewLines: List<LyricLine> = emptyList(),
+    val applying: Boolean = false,
+    val hasCurrentLyrics: Boolean = false,
 )
 
 internal data class PlaylistDetailState(
@@ -181,6 +199,11 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     private var sleepBoundaryAtArm = 0L
     private var queueRequest: Job? = null
     private var recommendationRequest: Job? = null
+    private val mutableLyricMatch = MutableStateFlow<LyricMatchSheetState?>(null)
+    internal val lyricMatch = mutableLyricMatch.asStateFlow()
+    private var lyricRequest: Job? = null
+    private var lyricRequestId = 0L
+    private val lyricWrites = Mutex()
     private val mutablePlaylistDetail = MutableStateFlow<PlaylistDetailState?>(null)
     internal val playlistDetail = mutablePlaylistDetail.asStateFlow()
     private val mutableRecommendationCovers = MutableStateFlow<Map<Triple<String, String, Long?>, String?>>(emptyMap())
@@ -233,6 +256,12 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
                 mutableState.update { it.copy(playback = state) }
                 val target = sleepTrackId
                 val current = state.currentTrack?.id
+                mutableLyricMatch.value?.let { sheet ->
+                    if (sheet.track.id != current) dismissLyricMatch()
+                    else if (sheet.hasCurrentLyrics != state.lyrics.isNotEmpty()) {
+                        mutableLyricMatch.value = sheet.copy(hasCurrentLyrics = state.lyrics.isNotEmpty())
+                    }
+                }
                 if (target != null && current != null && current != target) finishSleepTimer()
                 if (state.error != null && state.error != lastError) notify(state.error)
                 lastError = state.error
@@ -410,51 +439,140 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
         }
     }
 
-    fun matchOnlineLyric(track: LocalTrack) {
-        if (uiState.value.matchingLyricsTrackId != null) return
-        mutableState.update { it.copy(matchingLyricsTrackId = track.id) }
+    fun openLyricMatch(track: LocalTrack) {
+        val current = playback.state.value
+        if (current.currentTrack?.id != track.id) return
+        val query = defaultLyricMatchQuery(track.title, track.artist, track.toOnlineTrack().sourceId == "bilibili")
+        mutableLyricMatch.value = LyricMatchSheetState(track, query, hasCurrentLyrics = current.lyrics.isNotEmpty())
+        searchLyricMatch()
+    }
+
+    private fun cancelLyricRequest() {
+        lyricRequestId++
+        lyricRequest?.cancel()
+        lyricRequest = null
+    }
+
+    fun dismissLyricMatch() {
+        cancelLyricRequest()
+        mutableLyricMatch.value = null
+    }
+
+    fun updateLyricMatchQuery(value: String) {
+        val sheet = mutableLyricMatch.value ?: return
+        if (sheet.applying) return
+        val query = value.take(240)
+        if (query == sheet.query) return
+        cancelLyricRequest()
+        mutableLyricMatch.value = LyricMatchSheetState(sheet.track, query, hasCurrentLyrics = sheet.hasCurrentLyrics)
+    }
+
+    private fun requestLyrics(
+        pending: LyricMatchSheetState,
+        load: suspend () -> LyricMatchSheetState,
+    ) {
+        cancelLyricRequest()
+        val requestId = lyricRequestId
+        mutableLyricMatch.value = pending
+        lyricRequest = viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { load() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                pending.copy(error = "在线配词失败，请稍后重试")
+            }
+            // 搜索、预览、自动匹配共用序号，换曲或关闭后旧请求也不能应用歌词。
+            if (requestId != lyricRequestId || playback.state.value.currentTrack?.id != pending.track.id) return@launch
+            mutableLyricMatch.value = result.copy(
+                searching = false, loadingCandidateId = null, applying = false,
+                hasCurrentLyrics = playback.state.value.lyrics.isNotEmpty(),
+            )
+            if (pending.applying && result.error == null) applyPreviewedLyrics()
+        }
+    }
+
+    fun searchLyricMatch() {
+        val sheet = mutableLyricMatch.value ?: return
+        if (sheet.applying) return
+        val track = sheet.track
+        val request = LyricMatchSheetState(track, sheet.query.trim(), hasCurrentLyrics = sheet.hasCurrentLyrics)
+        if (request.query.isBlank()) {
+            cancelLyricRequest()
+            mutableLyricMatch.value = request.copy(error = "请输入歌名或艺人")
+            return
+        }
+        requestLyrics(request.copy(searching = true)) {
+            val result = sourceRegistry.searchLyricCandidates(
+                request.query, track.durationSec, track.toOnlineTrack().sourceId == "bilibili",
+            )
+            request.copy(candidates = result.data.orEmpty(), error = when {
+                !result.ok -> result.message.ifBlank { "搜索失败，请稍后重试" }
+                result.data.isNullOrEmpty() -> "没有找到相关歌曲，试试修改歌名或艺人"
+                else -> null
+            })
+        }
+    }
+
+    internal fun previewLyricCandidate(candidate: LyricSearchCandidate) = loadLyricMatch(candidate)
+
+    fun autoMatchLyricInSheet() = loadLyricMatch(null)
+
+    private fun loadLyricMatch(candidate: LyricSearchCandidate?) {
+        val sheet = mutableLyricMatch.value ?: return
+        if (sheet.applying || (candidate != null && candidate !in sheet.candidates)) return
+        val track = sheet.track
+        val pending = sheet.copy(
+            searching = false, selectedCandidate = candidate, loadingCandidateId = candidate?.track?.id,
+            previewLyrics = null, previewLines = emptyList(), applying = candidate == null, error = null,
+        )
+        requestLyrics(pending) {
+            val result = if (candidate != null) sourceRegistry.fetchCandidateLyrics(candidate.track)
+            else withTimeoutOrNull(50_000) { sourceRegistry.autoMatchLyrics(track) }
+            val lyrics = result?.takeIf { it.ok }?.data
+            val lines = lyrics?.toLyricLines(track.startSec ?: 0.0).orEmpty()
+            if (lines.isEmpty()) {
+                pending.copy(error = result?.message?.ifBlank { "未找到带时间轴的歌词" } ?: "在线配词超时，请重试")
+            } else pending.copy(previewLyrics = lyrics, previewLines = lines)
+        }
+    }
+
+    fun applyPreviewedLyrics() {
+        val sheet = mutableLyricMatch.value ?: return
+        val lyrics = sheet.previewLyrics ?: return
+        val track = sheet.track
+        if (sheet.previewLines.isEmpty() || playback.state.value.currentTrack?.id != track.id) return
+        playback.applyMatchedLyrics(track, sheet.previewLines)
+        dismissLyricMatch()
+        if (track.isOnline) {
+            notify("已应用歌词")
+            return
+        }
+        // 写入独立于面板生命周期，连续换词时按提交顺序保存。
         viewModelScope.launch {
             try {
-                val result = withTimeoutOrNull(50_000) { sourceRegistry.matchTrackLyric(track) }
-                val lyrics = result?.data
-                if (lyrics == null) {
-                    notify(result?.message?.ifBlank { "未找到可信的匹配歌词" } ?: "在线配词超时，请重试")
-                    return@launch
+                lyricWrites.withLock {
+                    io {
+                        val offset = track.startSec ?: 0.0
+                        val lrc = lyrics.lrc.takeIf { Lyrics.parseLRC(it).isNotEmpty() } ?: Lyrics.yrcToLrc(lyrics.yrc)
+                        val sidecar = if (offset == 0.0) lrc else Lyrics.upstreamLyricLrc(
+                            Lyrics.parseLRC(lrc).map { it.copy(t = it.t + offset) },
+                        )
+                        scanner.saveMatchedLyrics(application, track, sidecar)
+                    }
                 }
-                val offset = track.startSec ?: 0.0
-                val lines = Lyrics.buildLyrics(Lyrics.Source(text = lyrics.lrc, tr = lyrics.tr, yrc = lyrics.yrc))
-                if (lines.isEmpty()) {
-                    notify("未找到带时间轴的歌词")
-                    return@launch
-                }
-                playback.applyMatchedLyrics(track, if (offset == 0.0) lines else lines.map { line ->
-                    line.copy(
-                        t = line.t + offset,
-                        words = line.words?.map { word -> word.copy(t = word.t + offset) },
-                        chars = line.chars?.map { char -> char.copy(t0 = char.t0 + offset, t1 = char.t1 + offset) },
-                        nextT = line.nextT?.plus(offset),
-                    )
-                })
-                if (track.isOnline) {
-                    notify("已匹配当前曲目的歌词")
-                    return@launch
-                }
-                val lrc = lyrics.lrc.takeIf { Lyrics.parseLRC(it).isNotEmpty() } ?: Lyrics.yrcToLrc(lyrics.yrc)
-                val sidecar = if (offset == 0.0) lrc else Lyrics.upstreamLyricLrc(
-                    Lyrics.parseLRC(lrc).map { it.copy(t = it.t + offset) },
-                )
-                try {
-                    io { scanner.saveMatchedLyrics(application, track, sidecar) }
-                    notify("已匹配并保存歌词")
-                } catch (error: Exception) {
-                    reportFailure("歌词已加载，保存失败", error)
-                }
+                notify("已应用并保存歌词")
             } catch (error: Exception) {
-                reportFailure("在线配词失败，请重试", error)
-            } finally {
-                mutableState.update { it.copy(matchingLyricsTrackId = null) }
+                reportFailure("歌词已加载，保存失败", error)
             }
         }
+    }
+
+    fun clearTrackLyrics() {
+        val sheet = mutableLyricMatch.value ?: return
+        playback.clearMatchedLyrics(sheet.track)
+        dismissLyricMatch()
+        notify("本次会话已清除该曲目的歌词")
     }
 
     fun togglePlayPause() {

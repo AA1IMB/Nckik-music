@@ -43,13 +43,9 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -85,8 +81,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -110,17 +106,23 @@ import com.nckik.music.data.LocalTrack
 import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.AccountAvatar
+import com.nckik.music.ui.components.GlassButton
+import com.nckik.music.ui.components.GlassDropdownMenu
+import com.nckik.music.ui.components.GlassDropdownMenuItem
+import com.nckik.music.ui.components.GlassOutlinedButton
 import com.nckik.music.ui.components.LyricsStream
 import com.nckik.music.ui.components.PlayerBackdrop
 import com.nckik.music.ui.components.PlayerTimeline
 import com.nckik.music.ui.components.RhythmCoverHalo
+import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.sheets.AddToPlaylistDialog
 import com.nckik.music.ui.sheets.AppUpdateActions
 import com.nckik.music.ui.sheets.LanTransferSheet
+import com.nckik.music.ui.sheets.LibraryQueueSheet
+import com.nckik.music.ui.sheets.LyricMatchSheet
+import com.nckik.music.ui.sheets.OutputDeviceSheet
 import com.nckik.music.ui.sheets.PlaylistDetailSheet
 import com.nckik.music.ui.sheets.QrLoginDialog
-import com.nckik.music.ui.sheets.LibraryQueueSheet
-import com.nckik.music.ui.sheets.OutputDeviceSheet
 import com.nckik.music.ui.sheets.SettingsActions
 import com.nckik.music.ui.sheets.SettingsSheet
 import com.nckik.music.ui.sheets.SleepTimerSheet
@@ -130,11 +132,11 @@ import com.nckik.music.ui.sheets.WebViewLoginDialog
 import com.nckik.music.ui.sheets.countdownLabel
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class StageOverlay { Queue, Settings, LanTransfer, Output, SourceAccount, SleepTimer }
 
@@ -192,6 +194,8 @@ fun PlayerStageScreen(
     }
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
     val playlistDetail by viewModel.playlistDetail.collectAsState()
+    val lyricMatch by viewModel.lyricMatch.collectAsState()
+    val overlayVisible = overlay != null || lyricMatch != null
     val playerProgress = animateFloatAsState(
         targetValue = if (playerExpanded) 1f else 0f,
         animationSpec = if (lowMotion) snap() else spring(dampingRatio = .92f, stiffness = 410f),
@@ -209,14 +213,14 @@ fun PlayerStageScreen(
         }
     }
     LaunchedEffect(track?.id) { noteInteraction() }
-    LaunchedEffect(inLyricsMode, lastInteractionToken, overlay) {
+    LaunchedEffect(inLyricsMode, lastInteractionToken, overlayVisible) {
         controlsVisible = true
-        if (inLyricsMode && overlay == null) {
+        if (inLyricsMode && !overlayVisible) {
             delay(10_000L)
             controlsVisible = false
         }
     }
-    val showControls = !inLyricsMode || overlay != null || controlsVisible
+    val showControls = !inLyricsMode || overlayVisible || controlsVisible
     val controlsAlpha by animateFloatAsState(
         targetValue = if (showControls) 1f else 0f,
         animationSpec = tween(if (showControls) 280 else 520, easing = FastOutSlowInEasing),
@@ -226,7 +230,7 @@ fun PlayerStageScreen(
         noteInteraction()
         viewModel.seekTo(it)
     }
-    val playerCanGoBack = playerExpanded && overlay == null && addingTrack == null && loginSource == null &&
+    val playerCanGoBack = playerExpanded && !overlayVisible && addingTrack == null && loginSource == null &&
         playlistDetail == null && state.importPreview == null
     BackHandler(enabled = playerCanGoBack) {
         if (canReturnToPlayer) returnToPlayer() else playerExpanded = false
@@ -309,10 +313,12 @@ fun PlayerStageScreen(
                 onLibrary = { openQueue(true) },
                 onScan = settingsActions.onScan,
                 onAddFolder = settingsActions.onAddFolder,
-                onMatchOnlineLyrics = { track?.let(viewModel::matchOnlineLyric) },
+                onMatchOnlineLyrics = { track?.let(viewModel::openLyricMatch) },
             )
         }
     }
+
+    lyricMatch?.let { LyricMatchSheet(it, viewModel) }
 
     playlistDetail?.let { detail ->
         PlaylistDetailSheet(
@@ -600,7 +606,7 @@ private fun MorphingStage(
                         )
                     }
                     TrackHeader(
-                        track, ink, favorite, onFavorite, onSettings, onAddToPlaylist, 1f,
+                        track, ink, favorite, onFavorite, onSettings, onAddToPlaylist, onMatchOnlineLyrics, 1f,
                         Modifier.widthIn(max = 420.dp).fillMaxWidth().height(headerHeight),
                     )
                     BottomUtilityBar(
@@ -637,7 +643,6 @@ private fun MorphingStage(
                                 topFeather = feather,
                                 bottomFeather = feather,
                                 onMatchOnlineLyrics = onMatchOnlineLyrics,
-                                matchingOnlineLyrics = state.matchingLyricsTrackId != null,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             if (lyrics.isNotEmpty()) {
@@ -726,6 +731,8 @@ private fun MorphingStage(
                     else playback.lyrics.filter { it.t >= clipStart && (clipEnd == null || it.t < clipEnd) }
                 }
                 val lyricsBlur = if (canBlur && transition > 0f) Modifier.blur((transition * 7f).dp) else Modifier
+                val headerClearance = headerBottom + 12.dp
+                val dockClearance = dockInset + 12.dp
                 LyricsStream(
                     lines = lyrics,
                     positionSec = playback.lyricPositionSec,
@@ -736,12 +743,13 @@ private fun MorphingStage(
                     ink = ink,
                     lowMotion = lowMotion,
                     onSeek = onSeek,
-                    headerClearance = headerBottom + 12.dp,
-                    dockClearance = dockInset + 12.dp,
+                    headerClearance = headerClearance,
+                    dockClearance = dockClearance,
+                    topBlockedHeight = headerClearance,
+                    bottomBlockedHeight = dockClearance,
                     topFeather = topFeather,
                     bottomFeather = bottomFeather,
-                    onMatchOnlineLyrics = onMatchOnlineLyrics.takeIf { track != null && !track.isOnline },
-                    matchingOnlineLyrics = state.matchingLyricsTrackId != null,
+                    onMatchOnlineLyrics = onMatchOnlineLyrics.takeIf { track != null },
                     modifier = Modifier.fillMaxSize()
                         .absolutePadding(left = safeLeft, right = safeRight)
                         .then(lyricsBlur),
@@ -782,7 +790,7 @@ private fun MorphingStage(
         StageCover(
             cover = cover,
             edge = lerp(mainSize, miniSize, eased),
-            radius = lerp(tokens.coverRadiusDp, 10.dp, eased),
+            radius = lerp(tokens.coverRadiusDp, tokens.thumbRadiusDp, eased),
             haloAlpha = (1f - lyricsProgress / .35f).coerceIn(0f, 1f),
             ambientAccent = ambientAccent,
             darkBackdrop = darkBackdrop,
@@ -799,7 +807,7 @@ private fun MorphingStage(
         // 大封面先收拢，标题再向上贴合缩略图，避免文字横穿封面。
         val headerRise = eased * eased * eased * eased
         TrackHeader(
-            track, ink, favorite, onFavorite, onSettings, onAddToPlaylist, eased,
+            track, ink, favorite, onFavorite, onSettings, onAddToPlaylist, onMatchOnlineLyrics, eased,
             Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
                 x = safeLeft + headerLeft,
                 y = safeTop + lerp(coverTop + mainSize + titleGap * gapScale, miniTop, headerRise),
@@ -973,7 +981,7 @@ private fun StageCover(
 @Composable
 private fun CoverArt(cover: ImageBitmap?, noteSize: Dp, modifier: Modifier) {
     Box(
-        modifier.background(LocalNckikTheme.current.panel),
+        modifier.background(LocalNckikTheme.current.glassCardStrong),
         contentAlignment = Alignment.Center,
     ) {
         if (cover == null) {
@@ -992,6 +1000,7 @@ private fun TrackHeader(
     onFavorite: () -> Unit,
     onSettings: () -> Unit,
     onAddToPlaylist: (LocalTrack) -> Unit,
+    onMatchOnlineLyrics: () -> Unit,
     progress: Float,
     modifier: Modifier,
 ) {
@@ -1028,23 +1037,21 @@ private fun TrackHeader(
         var expanded by remember(track?.id) { mutableStateOf(false) }
         Box {
             GlassIcon(NckikIcons.More, "更多操作", { expanded = true }, ink)
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 if (track != null) {
-                    DropdownMenuItem(
-                        text = { Text("添加到歌单") },
-                        onClick = {
-                            expanded = false
-                            onAddToPlaylist(track)
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("设置") },
-                    onClick = {
+                    GlassDropdownMenuItem("添加到歌单") {
                         expanded = false
-                        onSettings()
-                    },
-                )
+                        onAddToPlaylist(track)
+                    }
+                    GlassDropdownMenuItem("在线配词") {
+                        expanded = false
+                        onMatchOnlineLyrics()
+                    }
+                }
+                GlassDropdownMenuItem("设置") {
+                    expanded = false
+                    onSettings()
+                }
             }
         }
     }
@@ -1053,7 +1060,7 @@ private fun TrackHeader(
 @Composable
 private fun GlassIcon(image: ImageVector, label: String, onClick: () -> Unit, ink: Color, tint: Color = ink) {
     IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-        Box(Modifier.fillMaxSize().background(ink.copy(alpha = .10f), CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().glassSurface(CircleShape, ink.copy(alpha = .10f)), contentAlignment = Alignment.Center) {
             Icon(image, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
         }
     }
@@ -1115,10 +1122,10 @@ private fun EmptyStage(
         )
         if (!loading) {
             if (hasTracks) {
-                Button(onClick = onLibrary) { Text("打开本地曲库") }
+                GlassButton(onClick = onLibrary) { Text("打开本地曲库") }
             } else {
-                Button(onClick = onScan, enabled = !scanning) { Text("授权并扫描本地音乐") }
-                OutlinedButton(onClick = onAddFolder) { Text("选择音乐文件夹", color = ink) }
+                GlassButton(onClick = onScan, enabled = !scanning) { Text("授权并扫描本地音乐") }
+                GlassOutlinedButton(onClick = onAddFolder) { Text("选择音乐文件夹", color = ink) }
             }
         }
     }

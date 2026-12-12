@@ -2,7 +2,6 @@ package com.nckik.music.ui.sheets
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Matrix
@@ -26,7 +25,6 @@ import android.view.ViewOutlineProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,15 +39,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -84,6 +78,11 @@ import com.google.zxing.qrcode.QRCodeReader
 import com.nckik.music.data.LanTransferClient
 import com.nckik.music.ui.LanPreview
 import com.nckik.music.ui.LanTransferUiState
+import com.nckik.music.ui.components.GlassButton
+import com.nckik.music.ui.components.GlassModalSheet
+import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.components.GlassTextField
+import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.theme.LocalNckikTheme
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -105,12 +104,9 @@ fun LanTransferSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden || dismissAllowed },
     )
-    ModalBottomSheet(
+    GlassModalSheet(
         onDismissRequest = { if (canDismiss) onDismiss() },
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = tokens.radiusDp, topEnd = tokens.radiusDp),
-        containerColor = tokens.panel,
-        contentColor = tokens.fg,
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -126,7 +122,7 @@ fun LanTransferSheet(
             when {
                 state.result != null -> {
                     Text(state.result)
-                    Button(onClick = onDismiss) { Text("完成") }
+                    GlassButton(onClick = onDismiss) { Text("完成") }
                 }
                 preview != null -> {
                     val enabled = state.busyMessage == null
@@ -134,11 +130,11 @@ fun LanTransferSheet(
                         is LanPreview.Download -> {
                             Text("电脑端发送的${preview.kind.label}", style = MaterialTheme.typography.titleMedium)
                             Text(preview.summary)
-                            Button(onClick = onImport, enabled = enabled) { Text("确认导入") }
+                            GlassButton(onClick = onImport, enabled = enabled) { Text("确认导入") }
                         }
                         is LanPreview.Upload -> {
                             Text("电脑端正在等待接收${preview.kind.label}。发送后请在电脑端确认导入。")
-                            Button(onClick = onUpload, enabled = enabled) {
+                            GlassButton(onClick = onUpload, enabled = enabled) {
                                 Text("发送本机${preview.kind.label}到电脑")
                             }
                         }
@@ -147,12 +143,12 @@ fun LanTransferSheet(
                 else -> LanScannerInput(state.busyMessage == null, onConnect)
             }
             state.busyMessage?.let {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                LinearProgressIndicator(Modifier.fillMaxWidth().clip(RoundedCornerShape(tokens.controlRadiusDp)))
                 Text(it, color = tokens.ctl)
             }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (state.result == null) {
-                TextButton(onClick = onDismiss, enabled = canDismiss, modifier = Modifier.align(Alignment.End)) {
+                GlassTextButton(onClick = onDismiss, enabled = canDismiss, modifier = Modifier.align(Alignment.End)) {
                     Text("取消")
                 }
             }
@@ -203,7 +199,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
             if (enabled) {
                 Box(
                     Modifier.align(Alignment.CenterHorizontally).widthIn(max = 240.dp)
-                        .fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(Color.Black),
+                        .fillMaxWidth().aspectRatio(1f).glassSurface(RoundedCornerShape(tokens.cardRadiusDp), Color.Black),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (resumed && cameraError == null && !scanPaused) {
@@ -218,7 +214,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
                         ViewfinderGuides(Modifier.fillMaxSize())
                     }
                     if (cameraError != null || scanPaused) {
-                        TextButton(onClick = {
+                        GlassTextButton(onClick = {
                             cameraError = null
                             scanPaused = false
                         }) { Text("重新扫码", color = Color.White) }
@@ -236,7 +232,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
                 color = tokens.ctl,
             )
             if (hasCamera && enabled) {
-                TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("允许使用相机") }
+                GlassTextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("允许使用相机") }
             }
         }
         Row(
@@ -244,7 +240,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
+            GlassTextField(
                 value = link,
                 onValueChange = { link = it },
                 label = { Text("或粘贴局域网链接") },
@@ -254,7 +250,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
                 keyboardActions = KeyboardActions(onGo = { if (enabled && link.isNotBlank()) connect(link) }),
                 modifier = Modifier.weight(1f),
             )
-            Button(onClick = { connect(link) }, enabled = enabled && link.isNotBlank()) { Text("连接") }
+            GlassButton(onClick = { connect(link) }, enabled = enabled && link.isNotBlank()) { Text("连接") }
         }
     }
 }

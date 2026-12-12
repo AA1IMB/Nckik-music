@@ -1,0 +1,455 @@
+package com.nckik.music.ui.components
+
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikUiTokens
+import kotlinx.coroutines.launch
+
+private val NckikUiTokens.edge: Brush
+    get() = Brush.verticalGradient(listOf(glassBorderTop, glassBorderBottom))
+
+private fun NckikUiTokens.surfaceFill(color: Color): Color {
+    if (!lowMotion) return color
+    val extra = if (color == glassSheet) .12f else .035f
+    return color.copy(alpha = (color.alpha + extra).coerceAtMost(1f))
+}
+
+@Composable
+internal fun Modifier.glassSurface(
+    shape: Shape,
+    fill: Color,
+    borderWidth: Dp = .8.dp,
+    elevated: Boolean = false,
+): Modifier {
+    val tokens = LocalNckikTheme.current
+    val highlight = tokens.glassBorderTop.copy(alpha = tokens.glassBorderTop.alpha * if (elevated) .23f else .13f)
+    return clip(shape)
+        .background(tokens.surfaceFill(fill))
+        .background(Brush.verticalGradient(0f to highlight, .62f to Color.Transparent))
+        .border(borderWidth, tokens.edge, shape)
+}
+
+@Composable
+internal fun ApplyDialogWindowBlur(blurRadiusPx: Int) {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val lowMotion = LocalNckikTheme.current.lowMotion
+    if (Build.VERSION.SDK_INT < 31) return
+    DisposableEffect(window, lowMotion, blurRadiusPx) {
+        fun clearBlur() {
+            runCatching {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.attributes = window.attributes.apply { blurBehindRadius = 0 }
+                window.setBackgroundBlurRadius(0)
+            }
+        }
+        if (lowMotion) clearBlur() else {
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                val attrs = window.attributes
+                attrs.blurBehindRadius = blurRadiusPx
+                window.attributes = attrs
+                window.setBackgroundBlurRadius(36)
+            }.onFailure { clearBlur() }
+        }
+        onDispose { clearBlur() }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GlassModalSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    val shape = RoundedCornerShape(topStart = tokens.sheetRadiusDp, topEnd = tokens.sheetRadiusDp)
+    val scope = rememberCoroutineScope()
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        shape = shape,
+        containerColor = Color.Transparent,
+        contentColor = tokens.fg,
+        scrimColor = tokens.glassScrim,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
+        ApplyDialogWindowBlur(52)
+        // 让玻璃延伸至导航栏下方，仅对内容应用安全边距。
+        Column(
+            Modifier.fillMaxWidth().glassSurface(shape, tokens.glassSheet, elevated = true)
+                .windowInsetsPadding(BottomSheetDefaults.windowInsets),
+        ) {
+            Box(
+                Modifier.align(Alignment.CenterHorizontally)
+                    .clickable(onClickLabel = "收起面板") {
+                        scope.launch {
+                            sheetState.hide()
+                            if (!sheetState.isVisible) onDismissRequest()
+                        }
+                    }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
+                Spacer(Modifier.size(36.dp, 4.dp).background(tokens.fg.copy(alpha = .26f), CircleShape))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun GlassDialog(
+    onDismissRequest: () -> Unit,
+    properties: DialogProperties = DialogProperties(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        ApplyDialogWindowBlur(44)
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setDimAmount(tokens.glassScrim.alpha) }
+        CompositionLocalProvider(LocalContentColor provides tokens.fg) {
+            Column(
+                Modifier.fillMaxWidth().glassSurface(
+                    RoundedCornerShape(tokens.sheetRadiusDp), tokens.glassSheet, elevated = true,
+                ),
+                content = content,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GlassDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+) {
+    GlassDialog(onDismissRequest) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            ProvideTextStyle(MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), title)
+            Box(Modifier.weight(1f, fill = false)) {
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
+            }
+            GlassDivider()
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+                dismissButton?.invoke()
+                confirmButton()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GlassDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        shape = RoundedCornerShape(tokens.controlRadiusDp),
+        containerColor = tokens.panel.copy(alpha = if (tokens.lowMotion) 1f else .96f),
+        border = BorderStroke(1.dp, tokens.edge),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        content = content,
+    )
+}
+
+@Composable
+internal fun GlassDropdownMenuItem(label: String, onClick: () -> Unit) {
+    val tokens = LocalNckikTheme.current
+    DropdownMenuItem(
+        text = { Text(label) },
+        onClick = onClick,
+        modifier = Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(tokens.thumbRadiusDp)),
+        colors = MenuDefaults.itemColors(textColor = tokens.fg),
+    )
+}
+
+@Composable
+internal fun GlassCard(
+    modifier: Modifier = Modifier,
+    fill: Color = LocalNckikTheme.current.glassCard,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(LocalNckikTheme.current.cardRadiusDp)
+    Column(modifier.fillMaxWidth().glassSurface(shape, fill), content = content)
+}
+
+@Composable
+internal fun GlassDivider(modifier: Modifier = Modifier) {
+    Spacer(modifier.fillMaxWidth().height(.8.dp).background(LocalNckikTheme.current.fg.copy(alpha = .08f)))
+}
+
+@Composable
+internal fun GlassSection(
+    title: String,
+    subtitle: String? = null,
+    expanded: Boolean = true,
+    onToggle: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    GlassCard {
+        Row(
+            Modifier.fillMaxWidth().then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (subtitle != null) Text(subtitle, color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
+            }
+            if (onToggle != null) {
+                Text(if (expanded) "收起" else "展开", color = tokens.acInk, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        if (expanded) {
+            GlassDivider(Modifier.padding(horizontal = 16.dp))
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.glassOption(selected: Boolean): Modifier {
+    val tokens = LocalNckikTheme.current
+    val shape = RoundedCornerShape(tokens.controlRadiusDp)
+    return if (selected) {
+        glassSurface(shape, tokens.acInk.copy(alpha = .13f))
+            .border(1.dp, tokens.acInk.copy(alpha = .45f), shape)
+    } else glassSurface(shape, tokens.glassCard)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GlassChoiceRow(
+    title: String,
+    current: String,
+    options: List<Pair<String, String>>,
+    columns: Int = options.size,
+    onSelect: (String) -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        FlowRow(
+            Modifier.fillMaxWidth().selectableGroup(),
+            maxItemsInEachRow = columns,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (value, label) ->
+                val selected = current == value
+                Box(
+                    Modifier.weight(1f).glassOption(selected)
+                        .selectable(selected, role = Role.RadioButton, onClick = { onSelect(value) })
+                        .heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                        color = if (selected) tokens.acInk else tokens.fg,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GlassTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    singleLine: Boolean = true,
+    isError: Boolean = false,
+    placeholder: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    supportingText: (@Composable () -> Unit)? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    shape: Shape = RoundedCornerShape(LocalNckikTheme.current.controlRadiusDp),
+) {
+    val tokens = LocalNckikTheme.current
+    OutlinedTextField(
+        value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled,
+        singleLine = singleLine, label = label, placeholder = placeholder, trailingIcon = trailingIcon,
+        isError = isError, supportingText = supportingText, keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions, shape = shape,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = tokens.surfaceFill(tokens.glassCardStrong),
+            unfocusedContainerColor = tokens.surfaceFill(tokens.glassCard),
+            focusedBorderColor = tokens.acInk.copy(alpha = .75f),
+            unfocusedBorderColor = tokens.fg.copy(alpha = .14f),
+            cursorColor = tokens.acInk,
+        ),
+    )
+}
+
+@Composable
+internal fun GlassButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    Button(onClick = onClick, modifier = modifier, enabled = enabled, shape = RoundedCornerShape(tokens.controlRadiusDp),
+        elevation = null,
+        colors = ButtonDefaults.buttonColors(containerColor = tokens.surfaceFill(tokens.acInk.copy(alpha = .94f)),
+            contentColor = tokens.base), border = BorderStroke(.8.dp, tokens.edge), content = content)
+}
+
+@Composable
+internal fun GlassOutlinedButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    OutlinedButton(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(tokens.controlRadiusDp),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = tokens.surfaceFill(tokens.glassCard)),
+        border = BorderStroke(.8.dp, tokens.acInk.copy(alpha = .45f)), content = content)
+}
+
+@Composable
+internal fun GlassTextButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    TextButton(onClick = onClick, modifier = modifier, enabled = enabled,
+        shape = RoundedCornerShape(LocalNckikTheme.current.controlRadiusDp), content = content)
+}
+
+@Composable
+internal fun GlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val tokens = LocalNckikTheme.current
+    Box(contentAlignment = Alignment.Center) {
+        // 仅替换轨道，保留系统开关的滑动、点击及无障碍语义。
+        Spacer(
+            Modifier.size(52.dp, 32.dp).glassSurface(
+                RoundedCornerShape(tokens.controlRadiusDp),
+                if (checked) tokens.acInk else tokens.glassCardStrong,
+            ),
+        )
+        Switch(
+            checked = checked, onCheckedChange = onCheckedChange, modifier = modifier,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = Color.Transparent,
+                uncheckedTrackColor = Color.Transparent,
+                checkedBorderColor = Color.Transparent,
+                uncheckedBorderColor = Color.Transparent,
+                checkedThumbColor = tokens.base,
+                uncheckedThumbColor = tokens.ctl,
+            ),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GlassSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    steps: Int = 0,
+) {
+    val tokens = LocalNckikTheme.current
+    val shape = RoundedCornerShape(tokens.controlRadiusDp)
+    val accent = tokens.acInk.copy(alpha = if (enabled) 1f else .38f)
+    Slider(
+        value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled,
+        onValueChangeFinished = onValueChangeFinished, steps = steps, valueRange = valueRange,
+        thumb = { Spacer(Modifier.size(18.dp).glassSurface(shape, accent, elevated = true)) },
+        track = { state ->
+            val fraction = (state.value - valueRange.start) / (valueRange.endInclusive - valueRange.start)
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(shape).background(tokens.fg.copy(alpha = .12f))) {
+                Spacer(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(6.dp).background(accent, shape))
+            }
+        },
+    )
+}

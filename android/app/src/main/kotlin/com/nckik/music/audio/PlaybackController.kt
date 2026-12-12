@@ -16,7 +16,6 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.nckik.music.core.Palette
 import com.nckik.music.core.Queue
-import com.nckik.music.core.Lyrics
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.AppSettingsState
 import com.nckik.music.data.LocalLibraryScanner
@@ -25,6 +24,7 @@ import com.nckik.music.data.LyricLine
 import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.sources.SourceRegistry
 import com.nckik.music.sources.coverUrl
+import com.nckik.music.sources.toLyricLines
 import com.nckik.music.storage.SecureCredentialStore
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -100,6 +100,9 @@ class PlaybackController(
     private var assetJob: Job? = null
     private var loadedTrack: LocalTrack? = null
     private var lyricRevision = 0L
+    private var showingAutoLyrics = false
+    // 仅在主线程访问。空列表也表示一次手动选择，切歌后仍优先于原词和自动匹配。
+    private val lyricOverrides = LinkedHashMap<String, List<LyricLine>>(64, .75f, true)
     private val coverCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
@@ -234,8 +237,11 @@ class PlaybackController(
 
     fun applySettings(settings: AppSettingsState) {
         if (closed) return
-        val refreshLyrics = this.settings.bilAutoLyric != settings.bilAutoLyric &&
-            mutableState.value.currentTrack?.toOnlineTrack()?.sourceId == "bilibili"
+        val current = mutableState.value
+        val track = current.currentTrack
+        val refreshLyrics = this.settings.bilAutoLyric != settings.bilAutoLyric && track != null &&
+            track.id !in lyricOverrides &&
+            (current.lyrics.isEmpty() || showingAutoLyrics || track.toOnlineTrack().sourceId == "bilibili")
         this.settings = settings
         PlaybackService.updateReplayGain(settings.replayGain, settings.rgPreamp)
         PlaybackService.updateGapless(settings.gapless)
@@ -246,6 +252,7 @@ class PlaybackController(
             assetJob?.cancel()
             assetJob = null
             loadedTrack = null
+            showingAutoLyrics = false
             mutableState.value = mutableState.value.copy(lyrics = emptyList())
             updateAssets(mutableState.value.currentTrack)
         }
@@ -253,10 +260,16 @@ class PlaybackController(
     }
 
     internal fun applyMatchedLyrics(track: LocalTrack, lines: List<LyricLine>) {
+        if (closed) return
+        lyricOverrides[track.id] = lines
+        if (lyricOverrides.size > 64) lyricOverrides.remove(lyricOverrides.keys.first())
         if (mutableState.value.currentTrack?.id != track.id) return
         lyricRevision++
+        showingAutoLyrics = false
         mutableState.value = mutableState.value.copy(lyrics = lines)
     }
+
+    internal fun clearMatchedLyrics(track: LocalTrack) = applyMatchedLyrics(track, emptyList())
 
     fun setUiVisible(visible: Boolean) {
         if (closed || uiVisible == visible) return
@@ -272,6 +285,7 @@ class PlaybackController(
         controller?.removeListener(playerListener)
         controller = null
         coverCache.evictAll()
+        lyricOverrides.clear()
         scope.cancel()
         MediaController.releaseFuture(connection)
         mutableState.value = PlaybackUiState()
@@ -338,6 +352,7 @@ class PlaybackController(
             } else null,
         )
         if (!sameTrack) {
+            showingAutoLyrics = false
             loadedTrack = null
             assetJob?.cancel()
             assetJob = null
@@ -380,12 +395,15 @@ class PlaybackController(
             val bilAutoLyric = settings.bilAutoLyric
             assetJob = scope.launch {
                 coroutineScope {
-                    launch {
-                        val lyrics = withContext(Dispatchers.IO) {
-                            if (track.isOnline) loadOnlineLyrics(track, bilAutoLyric)
-                            else LocalLibraryScanner.loadTrackLyrics(appContext, track)
+                    val override = lyricOverrides[track.id]
+                    if (override != null) {
+                        mutableState.value = mutableState.value.copy(lyrics = override)
+                    } else launch {
+                        val (lyrics, automatic) = withContext(Dispatchers.IO) { loadLyrics(track, bilAutoLyric) }
+                        if (revision == lyricRevision && mutableState.value.currentTrack?.id == track.id) {
+                            showingAutoLyrics = automatic
+                            mutableState.value = mutableState.value.copy(lyrics = lyrics)
                         }
-                        if (revision == lyricRevision) mutableState.value = mutableState.value.copy(lyrics = lyrics)
                     }
                     val (cover, accent) = withContext(Dispatchers.IO) {
                         val bitmap = if (track.isOnline) loadOnlineCover(track.coverUrl)
@@ -399,14 +417,18 @@ class PlaybackController(
         }
     }
 
-    private suspend fun loadOnlineLyrics(track: LocalTrack, bilAutoLyric: Boolean): List<LyricLine> {
-        val online = track.toOnlineTrack()
-        val result = if (online.sourceId == "bilibili") {
-            if (!bilAutoLyric) return emptyList()
-            sourceRegistry.matchBilibiliLyric(track.title, track.artist, track.durationSec)
-        } else sourceRegistry.fetchLyrics(online)
-        val lyrics = result.data?.takeIf { result.ok } ?: return emptyList()
-        return Lyrics.buildLyrics(Lyrics.Source(text = lyrics.lrc, tr = lyrics.tr, yrc = lyrics.yrc))
+    private suspend fun loadLyrics(track: LocalTrack, autoMatch: Boolean): Pair<List<LyricLine>, Boolean> {
+        val original = if (!track.isOnline) {
+            LocalLibraryScanner.loadTrackLyrics(appContext, track)
+        } else {
+            val online = track.toOnlineTrack()
+            if (online.sourceId == "bilibili") emptyList()
+            else sourceRegistry.fetchLyrics(online).takeIf { it.ok }?.data?.toLyricLines().orEmpty()
+        }
+        if (original.isNotEmpty() || !autoMatch) return original to false
+        val matched = sourceRegistry.autoMatchLyrics(track).takeIf { it.ok }?.data
+            ?.toLyricLines(track.startSec ?: 0.0).orEmpty()
+        return matched to matched.isNotEmpty()
     }
 
     private suspend fun loadOnlineCover(rawUrl: String?): Bitmap? {

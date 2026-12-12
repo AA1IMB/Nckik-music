@@ -20,11 +20,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +48,9 @@ import com.nckik.music.sources.QrLoginSession
 import com.nckik.music.sources.QrPollResult
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.MainViewModel
+import com.nckik.music.ui.components.GlassDialog
+import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.theme.LocalNckikTheme
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -131,16 +134,19 @@ internal fun QrLoginDialog(
         }
     }
 
-    AlertDialog(
+    GlassDialog(
         onDismissRequest = onDismiss,
         title = { Text("${source.label}扫码登录") },
         text = {
             Column(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(Modifier.size(220.dp).background(Color.White, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.size(220.dp).background(Color.White, RoundedCornerShape(LocalNckikTheme.current.cardRadiusDp)),
+                    contentAlignment = Alignment.Center,
+                ) {
                     val image = bitmap
                     if (image != null) {
                         Image(
@@ -153,7 +159,7 @@ internal fun QrLoginDialog(
                 }
                 Text(status, textAlign = TextAlign.Center)
                 if (galleryStatus.isNotBlank()) Text(galleryStatus, textAlign = TextAlign.Center)
-                TextButton(
+                GlassTextButton(
                     onClick = {
                         if (Build.VERSION.SDK_INT <= 28 &&
                             context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
@@ -162,13 +168,13 @@ internal fun QrLoginDialog(
                     },
                     enabled = bitmap != null && !expired && !saving,
                 ) { Text(if (saving) "正在保存…" else "保存到相册") }
-                if (onWebLogin != null) TextButton(onClick = onWebLogin) { Text("改用网页登录") }
+                if (onWebLogin != null) GlassTextButton(onClick = onWebLogin) { Text("改用网页登录") }
             }
         },
         confirmButton = {
-            TextButton(onClick = { revision++ }, enabled = !loading && !saving) { Text("刷新二维码") }
+            GlassTextButton(onClick = { revision++ }, enabled = !loading && !saving) { Text("刷新二维码") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 

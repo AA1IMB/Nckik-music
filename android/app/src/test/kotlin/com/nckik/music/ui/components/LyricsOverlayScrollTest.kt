@@ -1,0 +1,63 @@
+package com.nckik.music.ui.components
+
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LyricsOverlayScrollTest {
+    private data class Item(
+        override val index: Int,
+        override val offset: Int,
+        override val size: Int,
+        val gap: Boolean = false,
+    ) : LazyListItemInfo {
+        override val key: Any get() = index
+    }
+
+    private fun delta(target: Item, vararg others: Item): Float {
+        val visible = (others.toList() + target).sortedBy { it.index }
+        return computeLyricScrollDelta(target, visible, anchorOffset = 100f, gapHeightPx = 32) { index ->
+            visible.first { it.index == index }.gap
+        }
+    }
+
+    @Test
+    fun ordinaryLineUsesMeasuredCenter() {
+        assertEquals(60.5f, delta(Item(3, 130, 61), Item(2, 70, 60)), 0f)
+    }
+
+    @Test
+    fun enteringGapUsesExpandedHeightFromTheFirstFrame() {
+        for (size in listOf(0, 12, 32)) {
+            assertEquals(46f, delta(Item(3, 130, size, gap = true)), 0f)
+        }
+    }
+
+    @Test
+    fun nextLineDiscountsOnlyRemainingGapHeight() {
+        for (remaining in listOf(32, 17, 0)) {
+            val gap = Item(3, 84, remaining, gap = true)
+            assertEquals(14f, delta(Item(4, 84 + remaining, 60), gap), 0f)
+        }
+    }
+
+    @Test
+    fun seekingBackIgnoresCollapsingGapBelowTarget() {
+        assertEquals(-46f, delta(Item(2, 24, 60), Item(3, 84, 32, gap = true)), 0f)
+    }
+
+    @Test
+    fun rapidSeeksDiscountAllGapsAboveTheNewGap() {
+        val first = Item(1, 0, 12, gap = true)
+        val second = Item(3, 72, 18, gap = true)
+        val target = Item(5, 150, 0, gap = true)
+        assertEquals(36f, delta(target, first, Item(2, 12, 60), second, Item(4, 90, 60)), 0f)
+    }
+
+    @Test
+    fun firstLineStaysCenteredAfterIntroCollapses() {
+        val padding = Item(0, -14, 84)
+        val intro = Item(1, 70, 10, gap = true)
+        assertEquals(0f, delta(Item(2, 80, 60), padding, intro), 0f)
+    }
+}

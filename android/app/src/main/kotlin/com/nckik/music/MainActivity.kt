@@ -12,20 +12,23 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.nckik.music.audio.RhythmFrame
 import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.PlayerStageScreen
 import com.nckik.music.ui.audioPermission
+import com.nckik.music.ui.components.GlassDialog
+import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.sheets.SettingsActions
 import com.nckik.music.ui.theme.NckikTheme
 import kotlinx.coroutines.CancellationException
@@ -107,12 +110,12 @@ class MainActivity : ComponentActivity() {
             NckikTheme(state.settings, state.playback.coverAccent) {
                 PlayerStageScreen(state, rhythmFrame, viewModel, actions)
                 state.importPreview?.let { message ->
-                    AlertDialog(
+                    GlassDialog(
                         onDismissRequest = viewModel::dismissImport,
                         title = { Text("确认导入") },
-                        text = { Text(message) },
-                        confirmButton = { TextButton(onClick = viewModel::confirmImport) { Text("导入") } },
-                        dismissButton = { TextButton(onClick = viewModel::dismissImport) { Text("取消") } },
+                        text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
+                        confirmButton = { GlassTextButton(onClick = viewModel::confirmImport) { Text("导入") } },
+                        dismissButton = { GlassTextButton(onClick = viewModel::dismissImport) { Text("取消") } },
                     )
                 }
             }

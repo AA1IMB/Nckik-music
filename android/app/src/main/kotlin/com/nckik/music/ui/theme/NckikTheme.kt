@@ -43,7 +43,21 @@ data class NckikUiTokens(
     val blurScale: Float,
     val fontScale: Float,
     val customTheme: CustomTheme,
-)
+    val lowMotion: Boolean = false,
+) {
+    val sheetRadiusDp = (radiusDp + 10.dp).coerceIn(18.dp, 30.dp)
+    val cardRadiusDp = (radiusDp + 2.dp).coerceIn(10.dp, 24.dp)
+    val controlRadiusDp = radiusDp.coerceIn(8.dp, 20.dp)
+    val thumbRadiusDp = (radiusDp * .65f).coerceIn(6.dp, 14.dp)
+    val badgeRadiusDp = (radiusDp * .4f).coerceIn(4.dp, 8.dp)
+
+    val glassSheet = panel.copy(alpha = if (isDark) .78f else .84f)
+    val glassCard = if (isDark) fg.copy(alpha = .075f) else Color.White.copy(alpha = .58f)
+    val glassCardStrong = if (isDark) fg.copy(alpha = .12f) else Color.White.copy(alpha = .76f)
+    val glassBorderTop = Color.White.copy(alpha = if (isDark) .18f else .82f)
+    val glassBorderBottom = if (isDark) Color.White.copy(alpha = .05f) else fg.copy(alpha = .10f)
+    val glassScrim = Color.Black.copy(alpha = if (isDark) .42f else .24f)
+}
 
 val LocalNckikTheme = staticCompositionLocalOf<NckikUiTokens> { error("需要在 NckikTheme 内使用主题") }
 
@@ -69,7 +83,7 @@ fun NckikTheme(
         }
         else -> "dark"
     }
-    val tokens = remember(settings.customTheme, resolvedMode, coverAccentHex) {
+    val tokens = remember(settings.customTheme, settings.lowMotion, resolvedMode, coverAccentHex) {
         val resolved = Theme.resolveThemeTokens(settings.customTheme, resolvedMode, coverAccentHex)
         val dark = resolved.mode == "dark"
         fun color(hex: String) = Color(android.graphics.Color.parseColor(hex))
@@ -87,6 +101,7 @@ fun NckikTheme(
             acA1 = (if (dark) .34f else .26f) * resolved.glowStrength.toFloat(),
             acA2 = (if (dark) .18f else .14f) * resolved.glowStrength.toFloat(),
             isDark = dark,
+            lowMotion = settings.lowMotion,
             radiusDp = resolved.radius.dp,
             coverRadiusDp = (resolved.radius * 1.25).dp,
             blurScale = resolved.lyricBlur.toFloat(),

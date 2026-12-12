@@ -8,34 +8,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +66,17 @@ import com.nckik.music.sources.SourceResult
 import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.MainViewModel
+import com.nckik.music.ui.components.GlassButton
+import com.nckik.music.ui.components.GlassDialog
+import com.nckik.music.ui.components.GlassDivider
+import com.nckik.music.ui.components.GlassDropdownMenu
+import com.nckik.music.ui.components.GlassDropdownMenuItem
+import com.nckik.music.ui.components.GlassModalSheet
+import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.components.RemoteCoverThumbnail
+import com.nckik.music.ui.components.glassOption
+import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.rows
 import com.nckik.music.ui.text
 import com.nckik.music.ui.theme.LocalNckikTheme
@@ -190,12 +194,9 @@ fun LibraryQueueSheet(
             }
         }
     }
-    ModalBottomSheet(
+    GlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = tokens.radiusDp, topEnd = tokens.radiusDp),
-        containerColor = tokens.panel,
-        contentColor = tokens.fg,
     ) {
         Column(
             Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = 16.dp),
@@ -203,8 +204,7 @@ fun LibraryQueueSheet(
         ) {
             Row(
                 Modifier.fillMaxWidth().selectableGroup()
-                    .clip(RoundedCornerShape(tokens.radiusDp))
-                    .background(tokens.fg.copy(alpha = .06f))
+                    .glassSurface(RoundedCornerShape(tokens.cardRadiusDp), tokens.glassCard)
                     .padding(3.dp),
             ) {
                 listOf("当前队列", if (source == MusicSourceId.LOCAL) "曲库" else "在线发现", "红心", "歌单")
@@ -212,8 +212,7 @@ fun LibraryQueueSheet(
                         val selected = index == tab
                         Box(
                             Modifier.weight(1f)
-                                .clip(RoundedCornerShape(tokens.radiusDp))
-                                .background(tokens.fg.copy(alpha = if (selected) .11f else 0f))
+                                .glassOption(selected)
                                 .selectable(selected, role = Role.Tab) {
                                     tab = index
                                     query = ""
@@ -254,7 +253,7 @@ fun LibraryQueueSheet(
                             artworkTracks = remember(firstTrack) { listOfNotNull(firstTrack?.track) },
                             onBack = { playlistId = null; query = "" },
                         ) {
-                            TextButton(onClick = { deleting = true }) { Text("删除歌单") }
+                            GlassTextButton(onClick = { deleting = true }) { Text("删除歌单") }
                         }
                     } else if (recentOnly) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -265,8 +264,8 @@ fun LibraryQueueSheet(
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { creating = true }) { Text("新建歌单") }
-                            TextButton(onClick = { recentOnly = true; query = "" }) { Text("最近播放") }
+                            GlassTextButton(onClick = { creating = true }) { Text("新建歌单") }
+                            GlassTextButton(onClick = { recentOnly = true; query = "" }) { Text("最近播放") }
                         }
                     }
                 }
@@ -274,7 +273,7 @@ fun LibraryQueueSheet(
                     val playable = remember(rows) { viewModel.playablePlaylist(rows.mapNotNull { it.track }) }
                     PlayAllButton(playable.size, enabled = !closing) { playAll(playable) }
                 }
-                OutlinedTextField(
+                GlassTextField(
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -283,15 +282,15 @@ fun LibraryQueueSheet(
                     trailingIcon = if (query.isNotEmpty()) {
                         { IconButton(onClick = { query = "" }) { Icon(NckikIcons.Close, "清除搜索") } }
                     } else null,
-                    shape = RoundedCornerShape(tokens.radiusDp),
+                    shape = RoundedCornerShape(tokens.cardRadiusDp),
                 )
                 if (tab == 0 || tab == 1) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = onScan, enabled = !scanning) {
+                        GlassTextButton(onClick = onScan, enabled = !scanning) {
                             Icon(NckikIcons.Refresh, null)
                             Text(if (scanning) " 正在扫描" else " 扫描本机音乐")
                         }
-                        TextButton(onClick = onAddFolder) {
+                        GlassTextButton(onClick = onAddFolder) {
                             Icon(NckikIcons.Folder, null)
                             Text(" 添加目录")
                         }
@@ -348,18 +347,18 @@ fun LibraryQueueSheet(
             }
         }
         if (deleting && playlist != null) {
-            AlertDialog(
+            GlassDialog(
                 onDismissRequest = { deleting = false },
                 title = { Text("删除歌单") },
-                text = { Text("删除「${playlist.text("name")}」？") },
+                text = { Text("删除「${playlist.text("name")}」？", Modifier.verticalScroll(rememberScrollState())) },
                 confirmButton = {
-                    TextButton(onClick = {
+                    GlassTextButton(onClick = {
                         viewModel.deleteCustomPlaylist(playlist.text("id"))
                         playlistId = null
                         deleting = false
                     }) { Text("删除") }
                 },
-                dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } },
+                dismissButton = { GlassTextButton(onClick = { deleting = false }) { Text("取消") } },
             )
         }
         fallbackTrack?.let { track ->
@@ -424,7 +423,7 @@ private fun OnlineDiscovery(
         }
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
+        GlassTextField(
             value = draft,
             onValueChange = {
                 draft = it.take(240)
@@ -440,10 +439,10 @@ private fun OnlineDiscovery(
                     if (draft.isNotEmpty()) {
                         IconButton(onClick = { draft = ""; submitted = "" }) { Icon(NckikIcons.Close, "清除搜索") }
                     }
-                    TextButton(onClick = submit, enabled = draft.isNotBlank()) { Text("搜索") }
+                    GlassTextButton(onClick = submit, enabled = draft.isNotBlank()) { Text("搜索") }
                 }
             },
-            shape = RoundedCornerShape(tokens.radiusDp),
+            shape = RoundedCornerShape(tokens.cardRadiusDp),
         )
         val results = remember(tracks) { tracks?.data.orEmpty().map { TrackRow(it.toPlayableTrack()) } }
         val trackResult = tracks
@@ -580,7 +579,7 @@ private suspend fun <T> discoveryRequest(request: suspend () -> SourceResult<T>)
 @Composable
 private fun LoginPlaylists(onLogin: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-        TextButton(onClick = onLogin) { Text("登录查看我的歌单") }
+        GlassTextButton(onClick = onLogin) { Text("登录查看我的歌单") }
     }
 }
 
@@ -591,14 +590,14 @@ private fun DiscoveryError(result: SourceResult<*>, onRetry: () -> Unit, onLogin
         if (onLogin == null) EmptyList("酷狗音乐账号登录敬请期待") else LoginPlaylists(onLogin)
     } else {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            TextButton(onClick = onRetry) { Text("重试") }
+            GlassTextButton(onClick = onRetry) { Text("重试") }
         }
     }
 }
 
 @Composable
 internal fun PlayAllButton(count: Int, enabled: Boolean, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = enabled && count > 0, modifier = Modifier.fillMaxWidth()) {
+    GlassButton(onClick = onClick, enabled = enabled && count > 0, modifier = Modifier.fillMaxWidth()) {
         Icon(NckikIcons.Play, contentDescription = null)
         Spacer(Modifier.width(8.dp))
         Text("播放全部 ($count)")
@@ -659,7 +658,9 @@ internal fun PlaylistRow(
 ) {
     val tokens = LocalNckikTheme.current
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+            .glassSurface(RoundedCornerShape(tokens.controlRadiusDp), tokens.glassCard)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -670,13 +671,12 @@ internal fun PlaylistRow(
                 Text("$count 首曲目", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
                 Text(source, color = tokens.ctl, style = MaterialTheme.typography.labelSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.background(tokens.fg.copy(alpha = .08f), RoundedCornerShape(4.dp))
+                    modifier = Modifier.glassSurface(RoundedCornerShape(tokens.badgeRadiusDp), tokens.glassCardStrong)
                         .padding(horizontal = 5.dp, vertical = 2.dp))
             }
         }
         Icon(NckikIcons.ChevronRight, null, tint = tokens.ctl)
     }
-    HorizontalDivider()
 }
 
 @Composable
@@ -685,14 +685,21 @@ private fun PlaylistCover(url: String?, tracks: List<LocalTrack>, size: Dp) {
     RemoteCoverThumbnail(
         url = url,
         tracks = tracks,
-        modifier = Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(tokens.fg.copy(alpha = .07f)),
+        modifier = Modifier.size(size).clip(RoundedCornerShape(tokens.thumbRadiusDp)).background(tokens.fg.copy(alpha = .07f)),
     ) { Icon(NckikIcons.Queue, contentDescription = null, tint = tokens.ctl) }
+}
+
+@Composable
+internal fun Modifier.trackHighlight(current: Boolean): Modifier {
+    val tokens = LocalNckikTheme.current
+    val shape = RoundedCornerShape(tokens.controlRadiusDp)
+    return if (current) glassSurface(shape, tokens.acInk.copy(alpha = .10f)) else clip(shape)
 }
 
 @Composable
 internal fun TrackCover(track: LocalTrack?, current: Boolean = false, url: String? = track?.coverUrl) {
     val tokens = LocalNckikTheme.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(tokens.thumbRadiusDp)
     val border = if (current) Modifier.border(1.5.dp, tokens.acInk, shape) else Modifier
     RemoteCoverThumbnail(
         url = url,
@@ -727,7 +734,7 @@ private fun TrackListRow(
     val tokens = LocalNckikTheme.current
     val track = row.track
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = track != null, onClickLabel = "播放", onClick = onPlay)
+        Modifier.fillMaxWidth().trackHighlight(current).clickable(enabled = track != null, onClickLabel = "播放", onClick = onPlay)
             .heightIn(min = 64.dp).padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -743,7 +750,7 @@ private fun TrackListRow(
                 if (track?.isOnline == true) {
                     Text(sourceLabel(track), color = tokens.ctl, style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
-                        modifier = Modifier.background(tokens.fg.copy(alpha = .07f), RoundedCornerShape(4.dp))
+                        modifier = Modifier.glassSurface(RoundedCornerShape(tokens.badgeRadiusDp), tokens.glassCardStrong)
                             .padding(horizontal = 4.dp, vertical = 2.dp))
                 }
                 if (details.isNotEmpty()) {
@@ -768,21 +775,21 @@ private fun TrackListRow(
             var menu by remember(row.id) { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (track != null) {
-                        DropdownMenuItem(text = { Text("添加到歌单") }, onClick = { menu = false; actions.add(track) })
+                        GlassDropdownMenuItem("添加到歌单") { menu = false; actions.add(track) }
                     }
                     if (fallback != null) {
-                        DropdownMenuItem(text = { Text("手动跨源换源") }, onClick = { menu = false; actions.fallback(fallback) })
+                        GlassDropdownMenuItem("手动跨源换源") { menu = false; actions.fallback(fallback) }
                     }
                     actions.removeFromPlaylist?.let { remove ->
-                        DropdownMenuItem(text = { Text("从歌单移除") }, onClick = { menu = false; remove(row.id) })
+                        GlassDropdownMenuItem("从歌单移除") { menu = false; remove(row.id) }
                     }
                 }
             }
         }
     }
-    HorizontalDivider()
+    GlassDivider()
 }
 
 @Composable
@@ -791,18 +798,19 @@ private fun FallbackPicker(track: LocalTrack, registry: SourceRegistry, onDismis
     LaunchedEffect(track) { result = discoveryRequest { registry.findS2Fallback(track.toOnlineTrack()) } }
     val response = result
     val candidates = response?.data.orEmpty()
-    AlertDialog(
+    GlassDialog(
         onDismissRequest = onDismiss,
         title = { Text("手动跨源换源") },
         text = {
-            Column(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 when {
                     response == null -> Text("正在搜索其他音源…")
                     candidates.isEmpty() -> Text(response.message.ifBlank { "暂无可用的跨源候选" })
                     else -> candidates.forEach { candidate ->
                         val item = candidate.toPlayableTrack()
                         Row(
-                            Modifier.fillMaxWidth().clickable(onClickLabel = "播放") { onSelect(item) }.padding(vertical = 6.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp).glassOption(false)
+                                .clickable(onClickLabel = "播放") { onSelect(item) }.padding(8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -817,7 +825,7 @@ private fun FallbackPicker(track: LocalTrack, registry: SourceRegistry, onDismis
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = { GlassTextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 

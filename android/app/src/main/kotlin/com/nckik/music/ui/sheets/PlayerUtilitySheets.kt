@@ -21,15 +21,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -59,9 +53,18 @@ import com.nckik.music.storage.AccountProfile
 import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.SleepTimerState
+import com.nckik.music.ui.components.AccountAvatar
+import com.nckik.music.ui.components.GlassButton
+import com.nckik.music.ui.components.GlassCard
+import com.nckik.music.ui.components.GlassChoiceRow
+import com.nckik.music.ui.components.GlassDivider
+import com.nckik.music.ui.components.GlassModalSheet
+import com.nckik.music.ui.components.GlassSection
+import com.nckik.music.ui.components.GlassSlider
+import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.components.glassOption
 import com.nckik.music.ui.librarySources
 import com.nckik.music.ui.streamQualityOptions
-import com.nckik.music.ui.components.AccountAvatar
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
 import java.util.Locale
@@ -80,51 +83,38 @@ internal fun OutputDeviceSheet(
     val context = LocalContext.current
     val tokens = LocalNckikTheme.current
     UtilitySheet("音频输出", onDismiss) {
-        MediaVolumeControls(context)
-        HorizontalDivider()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("在线音质", style = MaterialTheme.typography.titleSmall)
-            val qualityLabel = when {
-                isOnline == false -> "本地原文件"
-                isOnline == true && activeQualityLabel.isNotBlank() -> "当前 $activeQualityLabel"
-                else -> ""
-            }
-            if (qualityLabel.isNotEmpty()) {
-                Text(qualityLabel, color = tokens.ctl, style = MaterialTheme.typography.labelMedium)
+        GlassCard {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                MediaVolumeControls(context)
+                GlassDivider()
+                GlassChoiceRow("在线音质", streamQuality, streamQualityOptions, onSelect = onQualityChange)
+                val qualityLabel = when {
+                    isOnline == false -> "本地原文件"
+                    isOnline == true && activeQualityLabel.isNotBlank() -> "当前 $activeQualityLabel"
+                    else -> ""
+                }
+                if (qualityLabel.isNotEmpty()) {
+                    Text(qualityLabel, color = tokens.ctl, style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            streamQualityOptions.forEach { (quality, label) ->
-                val selected = quality == streamQuality
-                Box(
-                    Modifier.weight(1f).heightIn(min = 44.dp).clip(CircleShape)
-                        .background(if (selected) tokens.ac.copy(alpha = .16f) else tokens.fg.copy(alpha = .06f))
-                        .selectable(selected, role = Role.RadioButton, onClick = { onQualityChange(quality) }),
-                    contentAlignment = Alignment.Center,
+        GlassSection("输出设备") {
+            if (devices.isEmpty()) Text("未检测到音频输出设备", color = tokens.ctl)
+            devices.forEach { device ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(label, color = if (selected) tokens.acInk else tokens.fg, maxLines = 1,
-                        style = MaterialTheme.typography.labelLarge)
+                    Icon(NckikIcons.OutputDevice, null, tint = if (device.active) tokens.acInk else tokens.ctl)
+                    Text(device.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    if (device.active) {
+                        Text("当前输出", color = tokens.acInk, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
-        HorizontalDivider()
-        Text("输出设备", style = MaterialTheme.typography.titleSmall)
-        if (devices.isEmpty()) Text("未检测到音频输出设备", color = tokens.ctl)
-        devices.forEach { device ->
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(NckikIcons.OutputDevice, null, tint = if (device.active) tokens.ac else tokens.ctl)
-                Text(device.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                if (device.active) {
-                    Text("当前输出", color = tokens.ac, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-        Button(
+        GlassButton(
             onClick = { if (!AudioOutputHelper.openSystemMediaOutputSwitcher(context)) onOpenFailed() },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("打开系统媒体输出切换") }
@@ -166,7 +156,7 @@ private fun MediaVolumeControls(context: Context) {
         Text("${volume.percent}%", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(
+        GlassTextButton(
             enabled = enabled,
             onClick = {
                 val target = if (muted) {
@@ -179,7 +169,7 @@ private fun MediaVolumeControls(context: Context) {
                 refreshVolume()
             },
         ) { Text(if (muted) "恢复音量" else "静音") }
-        Slider(
+        GlassSlider(
             value = if (enabled) sliderVolume else 0f,
             onValueChange = { value ->
                 sliderVolume = value
@@ -215,7 +205,7 @@ internal fun SourceAccountSheet(
                 AccountStatusRow(
                     source = source,
                     profile = accounts.profiles[source.id],
-                    modifier = Modifier.clip(RoundedCornerShape(tokens.radiusDp))
+                    modifier = Modifier.clip(RoundedCornerShape(tokens.cardRadiusDp))
                         .selectable(selected, enabled = source in librarySources,
                             role = Role.RadioButton, onClick = { onSelect(source) }),
                     selected = selected,
@@ -224,7 +214,7 @@ internal fun SourceAccountSheet(
                 )
             }
         }
-        Button(onClick = onOpenAccountSettings, modifier = Modifier.fillMaxWidth()) { Text("前往设置 → 账号") }
+        GlassButton(onClick = onOpenAccountSettings, modifier = Modifier.fillMaxWidth()) { Text("前往设置 → 账号") }
     }
 }
 
@@ -248,24 +238,23 @@ internal fun AccountStatusRow(
     val details = if (account?.loggedIn == true) {
         listOf(status, account.nickname, account.vipLabel).filter { it.isNotBlank() }.joinToString(" · ")
     } else status
-    Row(
-        modifier.fillMaxWidth().background(
-            if (selected) tokens.ac.copy(alpha = .10f) else tokens.fg.copy(alpha = .05f),
-            RoundedCornerShape(tokens.radiusDp),
-        ).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AccountAvatar(source, account, tokens.fg)
-        Column(Modifier.weight(1f)) {
-            Text(source.label, style = MaterialTheme.typography.titleSmall)
-            Text(details, style = MaterialTheme.typography.bodySmall, color = tokens.ctl, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (selected) Icon(NckikIcons.Check, contentDescription = "当前音源", tint = tokens.ac)
-        if (source != MusicSourceId.LOCAL && account?.loggedIn == true) {
-            TextButton(onClick = { onLogout(source) }) { Text("退出登录") }
-        } else if (source in setOf(MusicSourceId.NETEASE, MusicSourceId.QQ, MusicSourceId.BILIBILI)) {
-            TextButton(onClick = { onLogin(source) }) { Text("扫码登录") }
+    GlassCard(modifier, fill = if (selected) tokens.acInk.copy(alpha = .12f) else tokens.glassCard) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AccountAvatar(source, account, tokens.fg)
+            Column(Modifier.weight(1f)) {
+                Text(source.label, style = MaterialTheme.typography.titleSmall)
+                Text(details, style = MaterialTheme.typography.bodySmall, color = tokens.ctl, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (selected) Icon(NckikIcons.Check, contentDescription = "当前音源", tint = tokens.acInk)
+            if (source != MusicSourceId.LOCAL && account?.loggedIn == true) {
+                GlassTextButton(onClick = { onLogout(source) }) { Text("退出登录") }
+            } else if (source in setOf(MusicSourceId.NETEASE, MusicSourceId.QQ, MusicSourceId.BILIBILI)) {
+                GlassTextButton(onClick = { onLogin(source) }) { Text("扫码登录") }
+            }
         }
     }
 }
@@ -286,19 +275,21 @@ internal fun SleepTimerSheet(
         if (timer.active && !timer.stopAfterCurrentTrack) {
             Text(
                 "剩余 ${timer.countdownLabel()}",
-                color = tokens.ac,
+                color = tokens.acInk,
                 style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
             )
         }
-        Column(Modifier.selectableGroup()) {
-            listOf(0, 15, 30, 45, 60).forEach { minutes ->
-                TimerOption(
-                    label = if (minutes == 0) "关闭" else "$minutes 分钟",
-                    selected = if (minutes == 0) !timer.active else timer.active && timer.totalMinutes == minutes,
-                    onClick = { onPreset(minutes) },
-                )
+        GlassCard {
+            Column(Modifier.padding(8.dp).selectableGroup()) {
+                listOf(0, 15, 30, 45, 60).forEach { minutes ->
+                    TimerOption(
+                        label = if (minutes == 0) "关闭" else "$minutes 分钟",
+                        selected = if (minutes == 0) !timer.active else timer.active && timer.totalMinutes == minutes,
+                        onClick = { onPreset(minutes) },
+                    )
+                }
+                TimerOption("播完当前曲目后停止", timer.stopAfterCurrentTrack, onStopAfterTrack, canStopAfterTrack)
             }
-            TimerOption("播完当前曲目后停止", timer.stopAfterCurrentTrack, onStopAfterTrack, canStopAfterTrack)
         }
     }
 }
@@ -307,8 +298,9 @@ internal fun SleepTimerSheet(
 private fun TimerOption(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
     val tokens = LocalNckikTheme.current
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(tokens.radiusDp))
-            .background(if (selected) tokens.ac.copy(alpha = .10f) else Color.Transparent)
+        Modifier.fillMaxWidth().then(
+            if (selected) Modifier.glassOption(true) else Modifier.clip(RoundedCornerShape(tokens.controlRadiusDp)),
+        )
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 48.dp).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -317,7 +309,7 @@ private fun TimerOption(label: String, selected: Boolean, onClick: () -> Unit, e
         Text(label, color = if (enabled) tokens.fg else tokens.ctl)
         if (selected) {
             Box(Modifier.size(24.dp).background(tokens.ac.copy(alpha = .16f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(NckikIcons.Check, null, Modifier.size(16.dp), tint = tokens.ac)
+                Icon(NckikIcons.Check, null, Modifier.size(16.dp), tint = tokens.acInk)
             }
         }
     }
@@ -326,16 +318,12 @@ private fun TimerOption(label: String, selected: Boolean, onClick: () -> Unit, e
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UtilitySheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    val tokens = LocalNckikTheme.current
-    ModalBottomSheet(
+    GlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = tokens.radiusDp, topEnd = tokens.radiusDp),
-        containerColor = tokens.panel,
-        contentColor = tokens.fg,
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 20.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleLarge)
