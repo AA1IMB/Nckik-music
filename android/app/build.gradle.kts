@@ -30,8 +30,8 @@ android {
         applicationId = "com.nckik.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19003
-        versionName = "1.9.0-beta.4"
+        versionCode = 19004
+        versionName = "1.9.0-beta.5"
     }
 
     buildFeatures {
@@ -48,7 +48,9 @@ android {
         jvmTarget = "17"
     }
 
-    val isReleaseBuild = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+    val universalRelease = providers.gradleProperty("universalRelease").orNull?.toBoolean() == true
+    val isReleaseBuild = !universalRelease &&
+        gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 
     splits {
         abi {

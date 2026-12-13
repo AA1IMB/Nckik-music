@@ -7,15 +7,16 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -107,17 +108,15 @@ import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.AccountAvatar
 import com.nckik.music.ui.components.GlassButton
+import com.nckik.music.ui.components.GlassCircleButton
 import com.nckik.music.ui.components.GlassDropdownMenu
 import com.nckik.music.ui.components.GlassDropdownMenuItem
 import com.nckik.music.ui.components.GlassOutlinedButton
 import com.nckik.music.ui.components.LyricsStream
-import com.nckik.music.ui.components.LiquidBackdrop
 import com.nckik.music.ui.components.PlayerBackdrop
 import com.nckik.music.ui.components.PlayerTimeline
 import com.nckik.music.ui.components.RhythmCoverHalo
-import com.nckik.music.ui.components.glassSurface
-import com.nckik.music.ui.components.liquidBackdropSource
-import com.nckik.music.ui.components.rememberLiquidBackdrop
+import com.nckik.music.ui.components.interactiveGlass
 import com.nckik.music.ui.sheets.AddToPlaylistDialog
 import com.nckik.music.ui.sheets.AppUpdateActions
 import com.nckik.music.ui.sheets.LanTransferSheet
@@ -135,6 +134,8 @@ import com.nckik.music.ui.sheets.WebViewLoginDialog
 import com.nckik.music.ui.sheets.countdownLabel
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
+import com.nckik.music.ui.theme.NckikMotion
+import com.nckik.music.ui.theme.NckikSpacing
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -201,7 +202,7 @@ fun PlayerStageScreen(
     val overlayVisible = overlay != null || lyricMatch != null
     val playerProgress = animateFloatAsState(
         targetValue = if (playerExpanded) 1f else 0f,
-        animationSpec = if (lowMotion) snap() else spring(dampingRatio = .92f, stiffness = 410f),
+        animationSpec = if (lowMotion) snap() else NckikMotion.StageExpandSpring,
         label = "曲库与播放舞台切换",
     )
     val outputs = rememberAudioOutputs(overlay == StageOverlay.Output)
@@ -226,7 +227,7 @@ fun PlayerStageScreen(
     val showControls = !inLyricsMode || overlayVisible || controlsVisible
     val controlsAlpha by animateFloatAsState(
         targetValue = if (showControls) 1f else 0f,
-        animationSpec = tween(if (showControls) 280 else 520, easing = FastOutSlowInEasing),
+        animationSpec = if (lowMotion) snap() else tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing),
         label = "播放控制栏透明度",
     )
     val onSeek: (Long) -> Unit = {
@@ -238,13 +239,25 @@ fun PlayerStageScreen(
     BackHandler(enabled = playerCanGoBack) {
         if (canReturnToPlayer) returnToPlayer() else playerExpanded = false
     }
-    Box(Modifier.fillMaxSize().clipToBounds()) {
+    Box(Modifier.fillMaxSize().clipToBounds().background(Color.Black)) {
         Box(Modifier.fillMaxSize().layout { measurable, constraints ->
+            val progress = playerProgress.value.coerceIn(0f, 1f)
+            // 保留首页和舞台的组合状态；完全隐藏时跳过测量与绘制，降低布局开销。
+            if (progress >= 1f) return@layout layout(constraints.maxWidth, constraints.maxHeight) {}
             val placeable = measurable.measure(constraints)
             layout(placeable.width, placeable.height) {
-                val progress = playerProgress.value.coerceIn(0f, 1f)
-                // 保留首页和舞台的组合状态，隐藏时不放置，避免响应触摸和绘制。
-                if (progress < 1f) placeable.placeRelativeWithLayer(0, (-24.dp.toPx() * progress).roundToInt())
+                placeable.placeRelativeWithLayer(0, 0) {
+                    scaleX = 1f - .06f * progress
+                    scaleY = scaleX
+                    alpha = 1f - .28f * progress
+                    if (progress > 0f) {
+                        val radius = tokens.cardRadiusDp * progress
+                        shape = RoundedCornerShape(topStart = radius, topEnd = radius)
+                        clip = true
+                    } else {
+                        clip = false
+                    }
+                }
             }
         }) {
             LibraryHomeScreen(
@@ -258,12 +271,17 @@ fun PlayerStageScreen(
             )
         }
         Box(Modifier.fillMaxSize().layout { measurable, constraints ->
+            val progress = playerProgress.value.coerceIn(0f, 1f)
+            if (progress <= 0f) return@layout layout(constraints.maxWidth, constraints.maxHeight) {}
             val placeable = measurable.measure(constraints)
             layout(placeable.width, placeable.height) {
-                val progress = playerProgress.value.coerceIn(0f, 1f)
-                if (progress > 0f) {
-                    placeable.placeRelativeWithLayer(0, (placeable.height * (1f - progress)).roundToInt()) {
-                        alpha = progress
+                placeable.placeRelativeWithLayer(0, (placeable.height * (1f - progress)).roundToInt()) {
+                    if (progress < 1f) {
+                        val radius = tokens.sheetRadiusDp * (1f - progress)
+                        shape = RoundedCornerShape(topStart = radius, topEnd = radius)
+                        clip = true
+                    } else {
+                        clip = false
                     }
                 }
             }
@@ -524,12 +542,15 @@ private fun MorphingStage(
         trackId?.let { id -> { readLyricPositionSec(id) } }
     }
     val lowMotion = state.settings.lowMotion
-    val stageBackdrop = rememberLiquidBackdrop()
-    val ambientAccent = remember(playback.coverAccent, tokens.ac) {
+    val targetAccent = remember(playback.coverAccent, tokens.ac) {
         playback.coverAccent?.let { hex ->
             runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
         } ?: tokens.ac
     }
+    val ambientAccent by animateColorAsState(
+        targetAccent, if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs),
+        label = "专辑环境色",
+    )
     val collapse by rememberUpdatedState(onCollapse)
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -572,7 +593,7 @@ private fun MorphingStage(
             val verticalPadding = (safeHeight * .03f).coerceIn(6.dp, 16.dp)
             val headerHeight = maxOf(48.dp, with(density) { (42.sp * tokens.fontScale).toDp() })
             val utilityHeight = 48.dp
-            val columnGap = 6.dp
+            val columnGap = NckikSpacing.xs
             val coverAreaHeight = (safeHeight - verticalPadding * 2 - headerHeight -
                 utilityHeight - columnGap * 2).coerceAtLeast(0.dp)
 
@@ -580,14 +601,13 @@ private fun MorphingStage(
                 playback.cover, darkBackdrop, rhythmFrame, playback.isPlaying, lowMotion,
                 ambientAccent = ambientAccent,
                 coverCenterY = safeTop + verticalPadding + coverAreaHeight / 2,
-                modifier = Modifier.liquidBackdropSource(stageBackdrop),
             )
             Row(
                 Modifier.fillMaxSize()
                     .absolutePadding(left = safeLeft, top = safeTop, right = safeRight, bottom = safeBottom)
                     .clipToBounds()
                     .padding(horizontal = sidePadding, vertical = verticalPadding),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(NckikSpacing.md),
             ) {
                 Column(
                     Modifier.weight(.44f).fillMaxHeight(),
@@ -617,7 +637,6 @@ private fun MorphingStage(
                     BottomUtilityBar(
                         state.accounts, state.sleepTimer, externalAudioConnected, ink, tokens.ac,
                         Modifier.widthIn(max = 420.dp).fillMaxWidth().height(utilityHeight),
-                        stageBackdrop,
                         onOutput, onSourceAccount, onSleepTimer,
                     )
                 }
@@ -651,18 +670,6 @@ private fun MorphingStage(
                                 onMatchOnlineLyrics = onMatchOnlineLyrics,
                                 modifier = Modifier.fillMaxSize(),
                             )
-                            if (lyrics.isNotEmpty()) {
-                                val frost = lerpColor(tokens.base, ambientAccent, .16f)
-                                val canBlur = !lowMotion && Build.VERSION.SDK_INT >= 31
-                                LyricsEdgeFrost(
-                                    frost, 1f, canBlur, atTop = true,
-                                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(feather),
-                                )
-                                LyricsEdgeFrost(
-                                    frost, 1f, canBlur, atTop = false,
-                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(feather),
-                                )
-                            }
                         }
                         stageState.SaveableStateProvider("wideControls") {
                             Column(Modifier.widthIn(max = 600.dp).fillMaxWidth()) {
@@ -687,40 +694,39 @@ private fun MorphingStage(
         } else 0f
         val canBlur = !lowMotion && Build.VERSION.SDK_INT >= 31
 
-        val gutter = 24.dp
+        val gutter = NckikSpacing.section
         val miniSize = 48.dp
-        val miniTop = 8.dp
+        val miniTop = NckikSpacing.xs
         val miniLeft = gutter
         val mainTop = (maxHeight * 0.095f).coerceIn(38.dp, 90.dp)
         val dockBottomMargin = (maxHeight * 0.122f).coerceIn(76.dp, 124.dp)
-        val titleGap = 20.dp
+        val titleGap = NckikSpacing.page
         val mainHeaderHeight = maxOf(64.dp, with(density) { (60.sp * tokens.fontScale).toDp() })
         val miniHeaderHeight = maxOf(miniSize, with(density) { (46.sp * tokens.fontScale).toDp() })
         // 短屏优先给封面、标题和播放控件留空间，按比例收紧留白。
         val utilityHeight = 48.dp
-        val minimumDockBottom = utilityHeight + 12.dp
+        val minimumDockBottom = utilityHeight + NckikSpacing.sm
         val stageRoom = (safeHeight - mainHeaderHeight - dockHeight).coerceAtLeast(0.dp)
         val variableDockMargin = dockBottomMargin - minimumDockBottom
-        val gapScale = ((stageRoom - miniSize - minimumDockBottom) / (mainTop + titleGap + variableDockMargin + 12.dp))
+        val gapScale = ((stageRoom - miniSize - minimumDockBottom) / (mainTop + titleGap + variableDockMargin + NckikSpacing.sm))
             .coerceIn(0f, 1f)
-        val coverTop = mainTop * gapScale
+        val coverTop = (mainTop * gapScale).coerceAtLeast(48.dp)
         val dockBottom = minimumDockBottom + variableDockMargin * gapScale
-        val coverRoom = stageRoom - coverTop - dockBottom - (titleGap + 12.dp) * gapScale
+        val coverRoom = stageRoom - coverTop - dockBottom - (titleGap + NckikSpacing.sm) * gapScale
         val mainSize = minOf(safeWidth * .86f, 540.dp, coverRoom).coerceAtLeast(1.dp)
         val mainLeft = (safeWidth - mainSize) / 2
 
         val headerBottom = safeTop + miniTop + miniHeaderHeight
         val dockInset = safeBottom + dockBottom + dockHeight
-        val topFeather = (headerBottom + 32.dp).coerceAtMost(maxHeight * .45f)
-        val shownBottomFeather = (dockInset + 32.dp).coerceAtMost(maxHeight * .95f - topFeather)
-        val idleBottomFeather = (safeBottom + 24.dp).coerceAtMost(shownBottomFeather)
+        val topFeather = (headerBottom + NckikSpacing.xl).coerceAtMost(maxHeight * .45f)
+        val shownBottomFeather = (dockInset + NckikSpacing.xl).coerceAtMost(maxHeight * .95f - topFeather)
+        val idleBottomFeather = (safeBottom + NckikSpacing.section).coerceAtMost(shownBottomFeather)
         val bottomFeather = lerp(idleBottomFeather, shownBottomFeather, controlsAlpha)
 
         PlayerBackdrop(
             playback.cover, darkBackdrop, rhythmFrame, playback.isPlaying, lowMotion,
             ambientAccent = ambientAccent,
             coverCenterY = safeTop + coverTop + mainSize / 2,
-            modifier = Modifier.liquidBackdropSource(stageBackdrop),
         )
         // 分页器负责手势和歌词内容，共享元素由外层舞台独立定位。
         HorizontalPager(
@@ -738,8 +744,8 @@ private fun MorphingStage(
                     else playback.lyrics.filter { it.t >= clipStart && (clipEnd == null || it.t < clipEnd) }
                 }
                 val lyricsBlur = if (canBlur && transition > 0f) Modifier.blur((transition * 7f).dp) else Modifier
-                val headerClearance = headerBottom + 12.dp
-                val dockClearance = dockInset + 12.dp
+                val headerClearance = headerBottom + NckikSpacing.sm
+                val dockClearance = dockInset + NckikSpacing.sm
                 LyricsStream(
                     lines = lyrics,
                     positionSec = playback.lyricPositionSec,
@@ -764,22 +770,7 @@ private fun MorphingStage(
             }
         }
 
-        if (lyricsProgress > 0f) {
-            val frostTint = lerpColor(tokens.base, ambientAccent, .16f)
-            LyricsEdgeFrost(
-                frostTint, lyricsProgress, canBlur, atTop = true,
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(topFeather),
-            )
-            val bottomFrostAlpha = lyricsProgress * controlsAlpha
-            if (bottomFrostAlpha > 0f) {
-                LyricsEdgeFrost(
-                    frostTint, bottomFrostAlpha, canBlur, atTop = false,
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(shownBottomFeather),
-                )
-            }
-        }
-
-        if (transition > 0f) {
+        if (!lowMotion && transition > 0f) {
             val curtainWidth = maxWidth * .36f
             val curtainCenter = lerp(maxWidth * 1.15f, maxWidth * -.15f, lyricsProgress)
             val curtainBlur = if (canBlur) Modifier.blur(18.dp, BlurredEdgeTreatment.Unbounded) else Modifier
@@ -810,7 +801,19 @@ private fun MorphingStage(
                 y = safeTop + lerp(coverTop, miniTop, eased),
             ),
         )
-        val headerLeft = lerp(gutter, miniLeft + miniSize + 12.dp, eased)
+        if (lyricsProgress < .5f && collapseEnabled) {
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = safeTop).size(64.dp, 48.dp)
+                    .graphicsLayer { alpha = 1f - lyricsProgress * 2f }
+                    .clip(tokens.capsuleShape)
+                    .clickable(role = Role.Button, onClickLabel = "收起播放页", onClick = onCollapse)
+                    .semantics { contentDescription = "轻点或下滑收起播放页" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(36.dp, 4.dp).background(ink.copy(alpha = .35f), CircleShape))
+            }
+        }
+        val headerLeft = lerp(gutter, miniLeft + miniSize + NckikSpacing.sm, eased)
         // 大封面先收拢，标题再向上贴合缩略图，避免文字横穿封面。
         val headerRise = eased * eased * eased * eased
         TrackHeader(
@@ -862,7 +865,6 @@ private fun MorphingStage(
                     ink = ink,
                     accent = tokens.ac,
                     modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth().height(utilityHeight),
-                    backdrop = stageBackdrop,
                     onOutput = onOutput,
                     onSourceAccount = onSourceAccount,
                     onSleepTimer = onSleepTimer,
@@ -880,7 +882,6 @@ private fun BottomUtilityBar(
     ink: Color,
     accent: Color,
     modifier: Modifier,
-    backdrop: LiquidBackdrop?,
     onOutput: () -> Unit,
     onSourceAccount: () -> Unit,
     onSleepTimer: () -> Unit,
@@ -889,12 +890,8 @@ private fun BottomUtilityBar(
     val profile = accounts.profiles[source.id]
     val nickname = profile?.takeIf { it.loggedIn }?.nickname.orEmpty()
     val accountDescription = listOf("音源与账号", source.label, nickname).filter { it.isNotBlank() }.joinToString("，")
-    val tokens = LocalNckikTheme.current
-    val bar = if (tokens.isLiquidGlass) modifier.glassSurface(
-        CircleShape, tokens.glassCard, borderWidth = 1.dp, elevated = true, backdrop = backdrop,
-        refractionHeight = 12.dp, refractionAmount = 8.dp,
-    ) else modifier
-    Row(bar, verticalAlignment = Alignment.CenterVertically) {
+    // 底部工具按键直接悬浮在播放背景上，不额外套长条形胶囊底框。
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             IconButton(onClick = onOutput) {
                 Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
@@ -930,26 +927,6 @@ private fun BottomUtilityBar(
 }
 
 @Composable
-private fun LyricsEdgeFrost(
-    tint: Color,
-    alpha: Float,
-    canBlur: Boolean,
-    atTop: Boolean,
-    modifier: Modifier,
-) {
-    val strong = tint.copy(alpha = .68f * alpha)
-    val soft = tint.copy(alpha = .26f * alpha)
-    val clear = tint.copy(alpha = 0f)
-    val gradient = if (atTop) {
-        Brush.verticalGradient(0f to strong, .52f to soft, 1f to clear)
-    } else {
-        Brush.verticalGradient(0f to clear, .48f to soft, 1f to strong)
-    }
-    val blur = if (canBlur) Modifier.blur(20.dp, BlurredEdgeTreatment.Unbounded) else Modifier
-    Box(modifier.then(blur).background(gradient))
-}
-
-@Composable
 private fun StageCover(
     cover: ImageBitmap?,
     edge: Dp,
@@ -964,7 +941,12 @@ private fun StageCover(
     modifier: Modifier,
 ) {
     val tokens = LocalNckikTheme.current
-    val shape = RoundedCornerShape(radius)
+    val shape = if (radius == tokens.coverRadiusDp) tokens.coverShape else RoundedCornerShape(radius)
+    val scale = animateFloatAsState(
+        if (lowMotion || playback.isPlaying || cover == null) 1f else .94f,
+        animationSpec = if (lowMotion) snap() else NckikMotion.StageExpandSpring, label = "播放封面缩放",
+    )
+    val shade = lerpColor(Color.Black, ambientAccent, .32f).copy(alpha = .32f)
     val click = if (onClick == null) Modifier else {
         Modifier.clickable(role = Role.Button, onClickLabel = "返回播放器", onClick = onClick)
     }
@@ -985,7 +967,10 @@ private fun StageCover(
         }
         CoverArt(
             cover, edge * .22f,
-            Modifier.matchParentSize().shadow(14.dp * haloAlpha, shape).clip(shape)
+            Modifier.matchParentSize().graphicsLayer {
+                scaleX = 1f - (1f - scale.value) * haloAlpha
+                scaleY = scaleX
+            }.shadow(NckikSpacing.md * haloAlpha, shape, ambientColor = shade, spotColor = shade).clip(shape)
                 .then(click)
                 .semantics { contentDescription = "专辑封面" },
         )
@@ -1019,8 +1004,8 @@ private fun TrackHeader(
     modifier: Modifier,
 ) {
     val scale = LocalNckikTheme.current.fontScale
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
             Text(
                 track?.title?.ifBlank { "未知曲目" } ?: "未播放",
                 fontSize = lerp(24.sp, 17.sp, progress) * scale,
@@ -1043,14 +1028,14 @@ private fun TrackHeader(
         }
         if (track != null) {
             val heartTint = if (!favorite) ink else if (ink == Color.White) Color(0xFFFF789C) else Color(0xFFA51A49)
-            GlassIcon(
+            GlassCircleButton(
                 if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
-                if (favorite) "取消红心" else "添加红心", onFavorite, ink, heartTint,
+                if (favorite) "取消红心" else "添加红心", onFavorite, heartTint,
             )
         }
         var expanded by remember(track?.id) { mutableStateOf(false) }
         Box {
-            GlassIcon(NckikIcons.More, "更多操作", { expanded = true }, ink)
+            GlassCircleButton(NckikIcons.More, "更多操作", { expanded = true }, ink)
             GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 if (track != null) {
                     GlassDropdownMenuItem("添加到歌单") {
@@ -1072,15 +1057,6 @@ private fun TrackHeader(
 }
 
 @Composable
-private fun GlassIcon(image: ImageVector, label: String, onClick: () -> Unit, ink: Color, tint: Color = ink) {
-    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-        Box(Modifier.fillMaxSize().glassSurface(CircleShape, ink.copy(alpha = .10f)), contentAlignment = Alignment.Center) {
-            Icon(image, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-        }
-    }
-}
-
-@Composable
 private fun TransportRow(
     playback: PlaybackUiState,
     ink: Color,
@@ -1097,14 +1073,14 @@ private fun TransportRow(
         else -> NckikIcons.ModeSeq to "顺序播放"
     }
     val playing = playback.playWhenReady
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(top = NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
         StageIcon(mode, "$modeLabel，切换播放模式", onMode, ink, modifier = Modifier.weight(1f))
-        StageIcon(NckikIcons.SkipPrev, "上一首", onPrevious, ink, 31.dp, Modifier.weight(1f))
+        StageIcon(NckikIcons.SkipPrev, "上一首", onPrevious, ink, 32.dp, Modifier.weight(1f))
         StageIcon(
             if (playing) NckikIcons.Pause else NckikIcons.Play,
-            if (playing) "暂停" else "播放", onPlayPause, ink, 48.dp, Modifier.weight(1f).height(52.dp),
+            if (playing) "暂停" else "播放", onPlayPause, ink, 48.dp, Modifier.size(56.dp),
         )
-        StageIcon(NckikIcons.SkipNext, "下一首", onNext, ink, 31.dp, Modifier.weight(1f))
+        StageIcon(NckikIcons.SkipNext, "下一首", onNext, ink, 32.dp, Modifier.weight(1f))
         StageIcon(NckikIcons.Queue, "队列和曲库", onQueue, ink, modifier = Modifier.weight(1f))
     }
 }
@@ -1120,9 +1096,9 @@ private fun EmptyStage(
     onLibrary: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(bottom = NckikSpacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
     ) {
         Text(
             when {
@@ -1154,7 +1130,9 @@ private fun StageIcon(
     glyphSize: Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
-    IconButton(onClick = onClick, modifier = modifier) {
+    val source = remember { MutableInteractionSource() }
+    IconButton(onClick = onClick, interactionSource = source,
+        modifier = modifier.heightIn(min = 48.dp).interactiveGlass(CircleShape, source)) {
         Icon(image, contentDescription = label, tint = tint, modifier = Modifier.size(glyphSize))
     }
 }

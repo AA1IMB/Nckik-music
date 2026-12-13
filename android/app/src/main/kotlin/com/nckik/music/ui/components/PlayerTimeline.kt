@@ -1,7 +1,6 @@
 package com.nckik.music.ui.components
 
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -16,9 +15,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -47,12 +48,15 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.audio.RhythmFrame
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikMotion
+import com.nckik.music.ui.theme.NckikSpacing
+import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlinx.coroutines.delay
 
 @Composable
 fun PlayerTimeline(
@@ -70,31 +74,46 @@ fun PlayerTimeline(
     val position = playback.positionSec.takeIf { it.isFinite() }?.coerceIn(0.0, duration) ?: 0.0
     val played = if (duration > 0.0) (position / duration).toFloat() else 0f
     var scrub by remember(track.id, duration) { mutableStateOf<Float?>(null) }
+    // 等待播放器确认新位置，避免松手后短暂显示跳转前的进度。
+    var pending by remember(track.id, duration) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(pending) {
+        if (pending != null) {
+            delay(1000)
+            pending = null
+        }
+    }
+    val confirmed = pending?.let { abs(played - it) * duration < .6 } == true
+    LaunchedEffect(confirmed) { if (confirmed) pending = null }
     var showRemaining by rememberSaveable { mutableStateOf(true) }
     val haptic by rememberUpdatedState(LocalHapticFeedback.current)
     val interact by rememberUpdatedState(onInteraction)
     val seekTo by rememberUpdatedState<(Float) -> Unit> { fraction ->
+        pending = fraction.coerceIn(0f, 1f)
         onSeek((fraction.coerceIn(0f, 1f) * duration * 1000).roundToLong())
     }
+    val preview = scrub ?: pending
     val smoothPlayed = key(track.id) {
         animateFloatAsState(
-            played, tween(if (lowMotion || !playback.isPlaying) 0 else 110, easing = LinearEasing),
+            preview ?: played,
+            if (lowMotion || preview != null || !playback.isPlaying) snap()
+            else tween(NckikMotion.PressDurationMs, easing = LinearEasing),
             label = "播放进度",
         )
     }
-    val trackHeight by animateDpAsState(
-        if (scrub == null) 5.dp else 8.dp,
-        animationSpec = if (lowMotion) snap() else tween(120), label = "进度轨道粗细",
+    val touch by animateFloatAsState(
+        if (scrub == null) 0f else 1f,
+        animationSpec = when {
+            lowMotion -> snap()
+            scrub != null -> tween(NckikMotion.PressDurationMs)
+            else -> NckikMotion.ReboundSpring
+        }, label = "拖动进度",
     )
-    val thumbDiameter by animateDpAsState(
-        if (scrub == null) 10.dp else 16.dp,
-        animationSpec = if (lowMotion) snap() else tween(120), label = "进度抓手大小",
-    )
+    val emphasis = touch.coerceIn(0f, 1f)
     val scrubModifier = if (duration > 0.0) {
         Modifier
             .semantics {
                 contentDescription = "播放进度"
-                progressBarRangeInfo = ProgressBarRangeInfo(scrub ?: played, 0f..1f)
+                progressBarRangeInfo = ProgressBarRangeInfo(preview ?: played, 0f..1f)
                 setProgress { fraction ->
                     seekTo(fraction)
                     true
@@ -141,30 +160,30 @@ fun PlayerTimeline(
             }
     } else Modifier
 
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = NckikSpacing.xxs)) {
         Column(Modifier.fillMaxWidth().then(scrubModifier)) {
             if (showSpectrum) {
                 ProgressBarSpectrum(rhythmFrame, config, playback.isPlaying, lowMotion, ink)
             }
-            Canvas(Modifier.fillMaxWidth().height(if (showSpectrum) 24.dp else 44.dp)) {
-                val fraction = scrub ?: smoothPlayed.value
+            Canvas(Modifier.fillMaxWidth().height(if (showSpectrum) 24.dp else 48.dp)) {
+                val fraction = preview ?: smoothPlayed.value
                 val centerY = if (showSpectrum) 6.dp.toPx() else size.height / 2 + 2.dp.toPx()
-                val height = trackHeight.toPx()
+                val height = (4f + 5f * emphasis).dp.toPx()
                 val top = centerY - height / 2
                 val radius = CornerRadius(height / 2)
                 val filledWidth = size.width * fraction
                 drawRoundRect(ink.copy(alpha = .24f), Offset(0f, top), Size(size.width, height), radius)
                 if (filledWidth > 0f) {
-                    drawRoundRect(ink.copy(alpha = .88f), Offset(0f, top), Size(filledWidth, height), radius)
+                    drawRoundRect(ink.copy(alpha = .84f + .16f * emphasis), Offset(0f, top), Size(filledWidth, height), radius)
                 }
-                val thumbRadius = (thumbDiameter.toPx() / 2).coerceAtMost(size.width / 2)
+                val thumbRadius = ((2f + 5f * emphasis).dp.toPx()).coerceAtMost(size.width / 2)
                 val thumbX = filledWidth.coerceIn(thumbRadius, size.width - thumbRadius)
                 drawCircle(ink, thumbRadius, Offset(thumbX, centerY))
             }
         }
-        val shownPosition = scrub?.let { it * duration } ?: position
-        val timeStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontFeatureSettings = "tnum")
-        val timeInk = ink.copy(alpha = .70f)
+        val shownPosition = preview?.let { it * duration } ?: position
+        val timeStyle = MaterialTheme.typography.labelMedium.copy( fontFeatureSettings = "tnum")
+        val timeInk = ink.copy(alpha = .68f + .32f * emphasis)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 Text(timeLabel(shownPosition), style = timeStyle, color = timeInk, maxLines = 1)
@@ -172,13 +191,13 @@ fun PlayerTimeline(
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Text(
                     if (showRemaining) "-${timeLabel(duration - shownPosition)}" else timeLabel(duration),
-                    modifier = Modifier.clickable(
+                    modifier = Modifier.widthIn(min = 48.dp).clickable(
                         role = Role.Button,
                         onClickLabel = if (showRemaining) "显示总时长" else "显示剩余时间",
                     ) {
                         onInteraction()
                         showRemaining = !showRemaining
-                    }.padding(vertical = 5.dp),
+                    }.padding(vertical = NckikSpacing.xxs),
                     color = timeInk,
                     style = timeStyle,
                     maxLines = 1,

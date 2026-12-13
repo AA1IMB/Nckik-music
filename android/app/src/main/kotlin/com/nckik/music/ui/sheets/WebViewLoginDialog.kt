@@ -32,7 +32,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogProperties
 import com.nckik.music.sources.SourceResult
@@ -43,7 +43,9 @@ import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.AccountAvatar
 import com.nckik.music.ui.components.GlassButton
 import com.nckik.music.ui.components.GlassDialog
-import com.nckik.music.ui.components.GlassTextButton
+import com.nckik.music.ui.components.GlassSheetHeader
+import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikSpacing
 import kotlin.coroutines.resume
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -194,28 +196,25 @@ internal fun WebViewLoginDialog(
         properties = DialogProperties(dismissOnBackPress = !checking, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
     ) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${platform.source.label} · 登录", style = MaterialTheme.typography.titleLarge)
-                GlassTextButton(onClick = onDismiss, enabled = !checking) { Text("关闭") }
-            }
+            GlassSheetHeader("${platform.source.label} · 登录", onDismiss = onDismiss.takeUnless { checking })
             GlassButton(
                 onClick = { extract.trySend(Unit) },
                 enabled = ready && !checking && profile == null,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xxs),
             ) { Text("我已完成登录 · 提取凭据") }
             val verified = profile
             if (verified != null) {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
                     AccountAvatar(platform.source, verified, MaterialTheme.colorScheme.onSurface)
                     Text("$status · ${verified.nickname}")
                 }
             } else if (status.isNotEmpty()) {
-                Text(status, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium)
+                Text(status, Modifier.padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs), style = MaterialTheme.typography.bodyMedium)
             }
             AndroidView(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(NckikSpacing.page)
+                    .clip(LocalNckikTheme.current.cardShape),
                 factory = { context ->
                     WebView(context).apply web@{
                         settings.javaScriptEnabled = true

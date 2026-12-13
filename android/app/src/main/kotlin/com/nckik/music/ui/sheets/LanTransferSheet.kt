@@ -25,6 +25,7 @@ import android.view.ViewOutlineProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,10 +81,11 @@ import com.nckik.music.ui.LanPreview
 import com.nckik.music.ui.LanTransferUiState
 import com.nckik.music.ui.components.GlassButton
 import com.nckik.music.ui.components.GlassModalSheet
+import com.nckik.music.ui.components.GlassSheetHeader
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.GlassTextField
-import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikSpacing
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -108,17 +110,17 @@ fun LanTransferSheet(
         onDismissRequest = { if (canDismiss) onDismiss() },
         sheetState = sheetState,
     ) {
+        val title = when {
+            state.result != null -> "传输完成"
+            preview != null -> "预览确认"
+            else -> "扫码接收 / 发送"
+        }
+        GlassSheetHeader(title, onDismiss = onDismiss.takeIf { canDismiss })
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = NckikSpacing.page).padding(bottom = NckikSpacing.section),
+            verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         ) {
-            val title = when {
-                state.result != null -> "传输完成"
-                preview != null -> "预览确认"
-                else -> "扫码接收 / 发送"
-            }
-            Text(title, style = MaterialTheme.typography.titleLarge)
             when {
                 state.result != null -> {
                     Text(state.result)
@@ -143,7 +145,7 @@ fun LanTransferSheet(
                 else -> LanScannerInput(state.busyMessage == null, onConnect)
             }
             state.busyMessage?.let {
-                LinearProgressIndicator(Modifier.fillMaxWidth().clip(RoundedCornerShape(tokens.controlRadiusDp)))
+                LinearProgressIndicator(Modifier.fillMaxWidth().clip(tokens.controlShape))
                 Text(it, color = tokens.ctl)
             }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -194,12 +196,12 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
         onConnect(rawUrl)
     }
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
         if (hasCamera && granted) {
             if (enabled) {
                 Box(
                     Modifier.align(Alignment.CenterHorizontally).widthIn(max = 240.dp)
-                        .fillMaxWidth().aspectRatio(1f).glassSurface(RoundedCornerShape(tokens.cardRadiusDp), Color.Black),
+                        .fillMaxWidth().aspectRatio(1f).clip(tokens.cardShape).background(Color.Black),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (resumed && cameraError == null && !scanPaused) {
@@ -237,7 +239,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
         }
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GlassTextField(
@@ -279,18 +281,17 @@ private fun QrCameraPreview(onScan: (String) -> Unit, onError: (String) -> Unit,
     val context = LocalContext.current
     val scan by rememberUpdatedState(onScan)
     val error by rememberUpdatedState(onError)
-    val preview = remember(context) {
-        TextureView(context).apply {
-            val radius = 20 * resources.displayMetrics.density
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, radius)
-                }
+    val tokens = LocalNckikTheme.current
+    val radius = with(LocalDensity.current) { tokens.cardRadiusDp.toPx() }
+    val preview = remember(context) { TextureView(context).apply { clipToOutline = true } }
+    val outlineProvider = remember(radius) {
+        object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, radius)
             }
-            clipToOutline = true
         }
     }
-    AndroidView(factory = { preview }, modifier = modifier)
+    AndroidView(factory = { preview }, modifier = modifier, update = { it.outlineProvider = outlineProvider })
     DisposableEffect(preview) {
         var camera: QrCamera? = null
         fun start(texture: SurfaceTexture) {

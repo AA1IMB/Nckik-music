@@ -13,6 +13,11 @@ object NckikIcons {
     private val repeat = "M16.8 4.7 19.6 7.5 16.8 10.3M4.4 11.5v-1a3 3 0 0 1 3-3h12.2" +
         "M7.2 19.3 4.4 16.5 7.2 13.7M19.6 12.5v1a3 3 0 0 1-3 3H4.4"
 
+    val SourceCloud = icon("SourceCloud", "M7 18.5a4.5 4.5 0 0 1-.9-8.9 6 6 0 0 1 11.7.3 4.35 4.35 0 0 1-.3 8.6Z")
+    val SourceMusic = icon("SourceMusic", "M13 16.5V4l6 3v4l-6-3M13 16.5a4 3.2 0 1 1-8 0 4 3.2 0 1 1 8 0Z")
+    val SourceVideo = icon("SourceVideo", "M8 3l3 3m5-3-3 3M6 6h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3ZM9 12v2m6-2v2")
+    val SourceLibrary = icon("SourceLibrary", "M3 6.5a2 2 0 0 1 2-2h4l2.5 2.5H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM8 14v1m4-4v5m4-3v2")
+
     val Play = icon("Play", "M8.2 5.95c0-1.08 1.18-1.74 2.1-1.18l9.1 5.55c.88.54.88 1.82 0 2.36l-9.1 5.55c-.92.56-2.1-.1-2.1-1.18Z", filled = true)
     val Pause = icon("Pause", "M8.1 5h.6a1.6 1.6 0 0 1 1.6 1.6v10.8A1.6 1.6 0 0 1 8.7 19h-.6a1.6 1.6 0 0 1-1.6-1.6V6.6A1.6 1.6 0 0 1 8.1 5Z" +
         "M15.3 5h.6a1.6 1.6 0 0 1 1.6 1.6v10.8a1.6 1.6 0 0 1-1.6 1.6h-.6a1.6 1.6 0 0 1-1.6-1.6V6.6A1.6 1.6 0 0 1 15.3 5Z", filled = true)

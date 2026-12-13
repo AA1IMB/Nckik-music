@@ -1,10 +1,14 @@
 package com.nckik.music.ui
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -36,7 +42,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -61,22 +66,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -100,18 +96,24 @@ import com.nckik.music.sources.SourceResult
 import com.nckik.music.sources.coverKey
 import com.nckik.music.sources.localRecommendationCards
 import com.nckik.music.storage.MusicSourceId
+import com.nckik.music.ui.components.GlassCircleButton
+import com.nckik.music.ui.components.GlassLevel
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.LiquidBackdrop
 import com.nckik.music.ui.components.RemoteCoverThumbnail
 import com.nckik.music.ui.components.ScrollEdgeBlur
-import com.nckik.music.ui.components.glassOption
 import com.nckik.music.ui.components.glassSurface
-import com.nckik.music.ui.components.rememberLiquidBackdrop
+import com.nckik.music.ui.components.interactiveGlass
+import com.nckik.music.ui.components.rememberGlassBackdrop
 import com.nckik.music.ui.sheets.AddToPlaylistDialog
 import com.nckik.music.ui.sheets.LibraryTrackRow
 import com.nckik.music.ui.sheets.PlayAllButton
+import com.nckik.music.ui.theme.LocalGlassBlend
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.MiniPlayerMetrics
 import com.nckik.music.ui.theme.NckikIcons
+import com.nckik.music.ui.theme.NckikMotion
+import com.nckik.music.ui.theme.NckikSpacing
 import java.time.LocalTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -119,8 +121,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal val librarySources = listOf(MusicSourceId.NETEASE, MusicSourceId.QQ, MusicSourceId.BILIBILI, MusicSourceId.LOCAL)
 private val sourceLabels = listOf("网易云", "QQ 音乐", "哔哩哔哩", "本地")
-private val miniPlayerBottom = 22.dp
-private val miniPlayerHeight = 68.dp
+private val sourceIcons = listOf(NckikIcons.SourceCloud, NckikIcons.SourceMusic, NckikIcons.SourceVideo, NckikIcons.SourceLibrary)
 
 private data class LibraryPageKey(val source: MusicSourceId, val loginRevision: Long?, val refresh: Int)
 
@@ -177,8 +178,9 @@ internal fun LibraryHomeScreen(
     val searchStates = key(draft.trim(), searchRevision) { librarySources.map { rememberLazyListState() } }
     val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else searchStates[pager.currentPage]
     val navigationBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
-    val bottomPadding = navigationBottom + miniPlayerHeight + miniPlayerBottom + 32.dp
-    val listBackdrop = rememberLiquidBackdrop()
+    val searching = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val bottomPadding = NckikSpacing.section + if (searching) 0.dp else navigationBottom + MiniPlayerMetrics.stackHeight
+    val listBackdrop = rememberGlassBackdrop()
 
     Box(Modifier.fillMaxSize().background(tokens.base).drawWithCache {
         val strength = if (tokens.isDark) .38f else .3f
@@ -190,14 +192,14 @@ internal fun LibraryHomeScreen(
         onDrawBehind { drawRect(glow) }
     }) {
         // 底部留给浮动栏，列表内容可以从栏下方滚过。
-        Column(Modifier.fillMaxSize()
+        Column(Modifier.fillMaxSize().imePadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(greeting, Modifier.weight(1f), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = tokens.fg)
-                IconButton(onClick = onSettings) { Icon(NckikIcons.Settings, "设置", tint = tokens.fg) }
+                Text(greeting, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = tokens.fg)
+                GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
             }
             LibrarySearchBar(
                 source = activeSource,
@@ -210,37 +212,11 @@ internal fun LibraryHomeScreen(
                     searchedSource = null
                     focus.clearFocus()
                 },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page),
             )
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                sourceLabels.forEachIndexed { index, label ->
-                    val selected = pager.currentPage == index
-                    Box(
-                        Modifier.weight(1f).glassOption(selected)
-                            .selectable(selected = selected, role = Role.Tab) {
-                                focus.clearFocus()
-                                scope.launch {
-                                    if (state.settings.lowMotion) pager.scrollToPage(index)
-                                    else pager.animateScrollToPage(index)
-                                }
-                            }.heightIn(min = 42.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(label, color = if (selected) tokens.acInk else tokens.ctl,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
             ScrollEdgeBlur(
-                activeList, Modifier.weight(1f).fillMaxWidth(), veil = tokens.base,
+                activeList, Modifier.weight(1f).fillMaxWidth(),
                 backdrop = listBackdrop,
-                bottom = {
-                    if (!tokens.isLiquidGlass) MiniPlayerFrost(it, navigationBottom, Modifier.align(Alignment.BottomCenter))
-                },
             ) {
                 HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { librarySources[it].id }) { page ->
                     val source = librarySources[page]
@@ -285,15 +261,81 @@ internal fun LibraryHomeScreen(
                 }
             }
         }
-        FloatingMiniPlayer(
-            playback = state.playback,
-            backdrop = listBackdrop,
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = miniPlayerBottom),
-            onExpand = { focus.clearFocus(); onExpand() },
-            onPlayPause = viewModel::togglePlayPause,
-            onNext = viewModel::skipNext,
+        if (!searching) {
+            Column(
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal = NckikSpacing.md).padding(bottom = MiniPlayerMetrics.safeGap),
+                verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+            ) {
+                FloatingMiniPlayer(
+                    playback = state.playback,
+                    backdrop = listBackdrop,
+                    onExpand = { focus.clearFocus(); onExpand() },
+                    onPlayPause = viewModel::togglePlayPause,
+                    onNext = viewModel::skipNext,
+                )
+                FloatingSourceBar(pager.currentPage, backdrop = listBackdrop) { index ->
+                    focus.clearFocus()
+                    scope.launch {
+                        if (tokens.lowMotion) pager.scrollToPage(index)
+                        else pager.animateScrollToPage(index)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 只为文字所在的内侧增加衬色，保留外缘折射和两个胶囊间的原始列表像素。
+@Composable
+private fun Modifier.libraryGlassInk(): Modifier {
+    val tokens = LocalNckikTheme.current
+    val blend = LocalGlassBlend.current
+    if (!tokens.isLiquidGlass || tokens.lowMotion) return this
+    return drawWithCache {
+        val opacity = if (tokens.isDark) .42f else .36f
+        val tone = tokens.base.copy(alpha = opacity)
+        val wash = Brush.verticalGradient(
+            0f to Color.Transparent, .22f to tone, .78f to tone, 1f to Color.Transparent,
         )
+        onDrawBehind { drawRect(wash, alpha = blend?.progress?.value ?: 1f) }
+    }
+}
+
+@Composable
+private fun FloatingSourceBar(current: Int, backdrop: LiquidBackdrop?, onSelect: (Int) -> Unit) {
+    val tokens = LocalNckikTheme.current
+    val shape = tokens.capsuleShape
+    Row(
+        Modifier.fillMaxWidth().height(MiniPlayerMetrics.sourceHeight)
+            .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
+            .libraryGlassInk()
+            .padding(NckikSpacing.xxs).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        sourceLabels.forEachIndexed { index, label ->
+            val selected = current == index
+            val source = remember { MutableInteractionSource() }
+            val fill by animateColorAsState(
+                if (selected) tokens.panel.copy(alpha = .85f) else Color.Transparent,
+                animationSpec = if (tokens.lowMotion) snap() else tween(NckikMotion.SelectionDurationMs),
+                label = "音源选中底色",
+            )
+            val ink = if (selected) tokens.acInk else tokens.fg.copy(alpha = .94f)
+            Column(
+                Modifier.weight(1f).height(MiniPlayerMetrics.sourceHeight - NckikSpacing.xxs * 2)
+                    .interactiveGlass(shape, source).clip(shape).background(fill)
+                    .selectable(selected, source, indication = null, role = Role.Tab) { onSelect(index) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(sourceIcons[index], null, Modifier.size(22.dp), tint = ink)
+                Text(label, color = ink, style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
@@ -314,7 +356,7 @@ private fun LibrarySearchBar(
     modifier: Modifier,
 ) {
     val tokens = LocalNckikTheme.current
-    val shape = RoundedCornerShape(tokens.cardRadiusDp)
+    val shape = tokens.searchShape
     BasicTextField(
         value = query,
         onValueChange = onChange,
@@ -326,7 +368,7 @@ private fun LibrarySearchBar(
         keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
         decorationBox = { field ->
             Row(
-                Modifier.fillMaxWidth().glassSurface(shape, tokens.glassCardStrong).heightIn(min = 52.dp),
+                Modifier.fillMaxWidth().glassSurface(shape, level = GlassLevel.Control).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onSubmit) { Icon(NckikIcons.Search, "搜索", tint = tokens.ctl) }
@@ -383,7 +425,7 @@ private fun LibrarySearchResults(
     }
     LazyColumn(
         Modifier.fillMaxSize(), state = scrollState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottom),
+        contentPadding = PaddingValues(start = NckikSpacing.page, end = NckikSpacing.page, top = NckikSpacing.sm, bottom = bottom),
     ) {
         item {
             LibrarySectionHeader("搜索结果")
@@ -453,14 +495,14 @@ private fun LibrarySourcePage(
         RecommendationTile(card, cardSize, cover, localTracks) { onOpen(card) }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val horizontalPadding = 16.dp
-        val columnGap = 14.dp
-        val cardSize = ((maxWidth - horizontalPadding * 2 - columnGap) / 2).coerceIn(136.dp, 180.dp)
+        val horizontalPadding = NckikSpacing.page
+        val columnGap = NckikSpacing.md
+        val cardSize = ((maxWidth - horizontalPadding * 2 - columnGap) / 2).coerceIn(1.dp, 220.dp)
         LazyColumn(
             state = scrollState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 4.dp, bottom = bottom),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(top = NckikSpacing.sm, bottom = bottom),
+            verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         ) {
             item {
                 val expired = playlists?.code in setOf(SourceErrorCode.UNAUTHENTICATED, SourceErrorCode.EXPIRED)
@@ -501,7 +543,8 @@ private fun LibrarySourcePage(
                 }
             }
             item {
-                LibrarySectionHeader("每日推荐与精选", Modifier.padding(horizontal = horizontalPadding)) {
+                LibrarySectionHeader("每日推荐与精选", Modifier.padding(horizontal = horizontalPadding)
+                    .padding(top = NckikSpacing.section - NckikSpacing.sm)) {
                     if (!local && recommendations?.ok == false) GlassTextButton(onClick = onRefresh) { Text("重试") }
                 }
                 if (featuredCards.isEmpty()) {
@@ -535,16 +578,16 @@ private fun LibrarySectionHeader(
     modifier: Modifier = Modifier,
     action: @Composable () -> Unit = {},
 ) {
-    Row(modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), color = LocalNckikTheme.current.fg,
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            style = MaterialTheme.typography.headlineSmall)
         action()
     }
 }
 
 @Composable
 private fun LibraryMessage(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.padding(vertical = 10.dp), color = LocalNckikTheme.current.ctl,
+    Text(text, modifier.fillMaxWidth().padding(vertical = NckikSpacing.section), color = LocalNckikTheme.current.ctl,
         style = MaterialTheme.typography.bodyMedium)
 }
 
@@ -581,20 +624,30 @@ private fun LibraryArtworkCard(
     onClick: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
-    val shape = RoundedCornerShape(tokens.cardRadiusDp)
+    val shape = tokens.cardShape
     Column(
         Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(edge)
             .clickable(role = Role.Button, onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
     ) {
         RemoteCoverThumbnail(
             cover,
-            Modifier.fillMaxWidth().aspectRatio(1f).glassSurface(shape, tokens.glassCardStrong)
-                .background(Brush.linearGradient(listOf(tokens.ac.copy(alpha = .22f), tokens.ac.copy(alpha = .04f)))),
+            // 列表网格卡片用细轮廓替代每项独立硬件投影，避免滚动时产生过多 RenderNode 阴影通道。
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(shape)
+                .border(.5.dp, tokens.fg.copy(alpha = if (tokens.isDark) .09f else .07f), shape),
             tracks = tracks,
         ) {
-            if (monogram.isEmpty()) Icon(NckikIcons.QrCode, null, Modifier.size(44.dp), tint = tokens.acInk)
-            else Text(monogram, color = tokens.acInk, fontSize = 40.sp, fontWeight = FontWeight.SemiBold)
+            Box(
+                Modifier.fillMaxSize().background(tokens.glassCard)
+                    .background(Brush.linearGradient(listOf(tokens.ac.copy(alpha = .28f), tokens.ac.copy(alpha = .04f)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                when (monogram) {
+                    "" -> Icon(NckikIcons.QrCode, null, Modifier.size(44.dp), tint = tokens.acInk)
+                    "♥" -> Icon(NckikIcons.HeartFilled, null, Modifier.size(56.dp), tint = tokens.acInk)
+                    else -> Text(monogram, color = tokens.acInk, fontSize = 40.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
         Column {
             Text(title, color = tokens.fg, style = MaterialTheme.typography.titleSmall,
@@ -606,40 +659,16 @@ private fun LibraryArtworkCard(
 }
 
 @Composable
-private fun MiniPlayerFrost(layer: GraphicsLayer?, navigationBottom: Dp, modifier: Modifier) {
-    val base = LocalNckikTheme.current.base
-    Box(
-        modifier.fillMaxWidth().height(navigationBottom + miniPlayerHeight + miniPlayerBottom + 42.dp)
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, .42f to Color.Black, 1f to Color.Black),
-                    blendMode = BlendMode.DstIn)
-            },
-    ) {
-        if (layer != null) {
-            Canvas(Modifier.fillMaxSize().blur(20.dp)) {
-                // 重绘列表底部的真实像素，再用遮罩让模糊区平滑过渡。
-                translate(top = size.height - layer.size.height) { drawLayer(layer) }
-            }
-        }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            0f to base.copy(alpha = 0f), .5f to base.copy(alpha = .66f), 1f to base.copy(alpha = .90f),
-        )))
-    }
-}
-
-@Composable
 private fun FloatingMiniPlayer(
     playback: PlaybackUiState,
     backdrop: LiquidBackdrop?,
-    modifier: Modifier,
     onExpand: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
-    val shape = RoundedCornerShape(tokens.cardRadiusDp)
+    val shape = tokens.miniPlayerShape
+    val source = remember { MutableInteractionSource() }
     val cover = remember(playback.cover) { playback.cover?.asImageBitmap() }
     val expand by rememberUpdatedState(onExpand)
     val track = playback.currentTrack
@@ -647,9 +676,10 @@ private fun FloatingMiniPlayer(
         (playback.positionSec / playback.durationSec).toFloat().coerceIn(0f, 1f)
     } else 0f
     Box(
-        modifier.fillMaxWidth().height(miniPlayerHeight)
-            .then(if (tokens.isLiquidGlass) Modifier else Modifier.shadow(8.dp, shape, clip = false))
-            .glassSurface(shape, tokens.glassSheet, elevated = true, backdrop = backdrop)
+        Modifier.fillMaxWidth().height(MiniPlayerMetrics.height)
+            .interactiveGlass(shape, source)
+            .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
+            .libraryGlassInk()
             .pointerInput(Unit) {
                 val distanceThreshold = 36.dp.toPx()
                 val flingThreshold = 680.dp.toPx()
@@ -669,35 +699,40 @@ private fun FloatingMiniPlayer(
                     },
                 )
             }
-            .clickable(role = Role.Button, onClickLabel = "打开播放页", onClick = onExpand),
+            .clickable(source, indication = null, role = Role.Button, onClickLabel = "打开播放页", onClick = onExpand),
     ) {
-        Box(Modifier.fillMaxWidth().height(2.dp).background(tokens.ac.copy(alpha = .17f)))
-        Box(Modifier.fillMaxWidth(progress).height(2.dp).background(tokens.acInk))
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            .padding(horizontal = tokens.miniPlayerRadiusDp).padding(bottom = MiniPlayerMetrics.progress)
+            .height(MiniPlayerMetrics.progress).clip(tokens.capsuleShape).background(tokens.fg.copy(alpha = .13f))) {
+            Box(Modifier.fillMaxWidth(progress).height(MiniPlayerMetrics.progress).background(tokens.acInk, tokens.capsuleShape))
+        }
         Row(
-            Modifier.fillMaxSize().padding(start = 10.dp, end = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxSize().padding(start = MiniPlayerMetrics.inset, end = NckikSpacing.xxs),
+            horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(46.dp).clip(RoundedCornerShape(tokens.thumbRadiusDp)).background(tokens.ac.copy(alpha = .16f)),
+                Modifier.size(MiniPlayerMetrics.cover)
+                    .clip(tokens.concentricShape(tokens.miniPlayerRadiusDp, MiniPlayerMetrics.inset))
+                    .background(tokens.ac.copy(alpha = .16f)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (cover != null) Image(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 else Icon(NckikIcons.MusicNote, null, tint = tokens.acInk)
             }
             Column(Modifier.weight(1f)) {
-                Text(track?.title?.ifBlank { "未知曲目" } ?: "播放页", fontSize = 15.sp,
+                Text(track?.title?.ifBlank { "未知曲目" } ?: "播放页", style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold, color = tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (track == null) "未播放 · 轻点或上滑打开播放页" else track.artist.ifBlank { "未知艺人" },
-                    fontSize = 12.sp, color = tokens.fg.copy(alpha = .70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val playing = playback.playWhenReady
-                IconButton(onClick = onPlayPause, enabled = track != null) {
+                IconButton(onClick = onPlayPause, enabled = track != null, modifier = Modifier.size(48.dp)) {
                     Icon(if (playing) NckikIcons.Pause else NckikIcons.Play, if (playing) "暂停" else "播放",
                         tint = if (track == null) tokens.ctl else tokens.fg)
                 }
-                IconButton(onClick = onNext, enabled = track != null) {
+                IconButton(onClick = onNext, enabled = track != null, modifier = Modifier.size(48.dp)) {
                     Icon(NckikIcons.SkipNext, "下一首", tint = if (track == null) tokens.ctl else tokens.fg)
                 }
             }

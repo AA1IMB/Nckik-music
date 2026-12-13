@@ -1,18 +1,18 @@
 package com.nckik.music.ui.components
 
 import android.graphics.Bitmap
-import android.os.Build
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -20,11 +20,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nckik.music.audio.RhythmFrame
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikMotion
 import kotlin.math.roundToInt
 
 @Composable
@@ -41,14 +43,15 @@ fun PlayerBackdrop(
     val tokens = LocalNckikTheme.current
     val shade = if (dark) Color.Black else Color.White
     val base = remember(tokens.base, dark) { readableBackdropColor(tokens.base, shade, dark) }
-    val accent = remember(tokens.ac, dark) { readableBackdropColor(tokens.ac, shade, dark) }
+    val accent by animateColorAsState(
+        tokens.ac, if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs),
+        label = "舞台主题色",
+    )
     Box(modifier.fillMaxSize().clipToBounds().background(base)) {
-        Crossfade(cover, animationSpec = tween(if (lowMotion) 0 else 270), label = "封面背景") { artwork ->
+        Crossfade(cover, animationSpec = if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs), label = "封面背景") { artwork ->
             if (artwork != null) {
-                val image = remember(artwork) {
-                    (if (Build.VERSION.SDK_INT >= 31) artwork else softenCover(artwork)).asImageBitmap()
-                }
-                val blur = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(72.dp, BlurredEdgeTreatment.Unbounded) else Modifier
+                // 切歌时仅执行一次低分辨率预柔化，避免每帧在全屏放大图像上运行 72dp 高斯模糊。
+                val image = remember(artwork) { softenCover(artwork).asImageBitmap() }
                 val scrim = remember(dark) {
                     Brush.verticalGradient(
                         0f to shade.copy(alpha = .82f),
@@ -63,7 +66,7 @@ fun PlayerBackdrop(
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             scaleX = 1.42f
                             scaleY = 1.42f
-                        }.then(blur),
+                        },
                         contentScale = ContentScale.Crop,
                     )
                     Box(Modifier.matchParentSize().background(scrim))
@@ -71,19 +74,18 @@ fun PlayerBackdrop(
             }
         }
         Box(Modifier.matchParentSize().drawWithCache {
-            val strength = if (cover == null || Build.VERSION.SDK_INT < 31) 1f else .55f
-            val top = Brush.radialGradient(
-                listOf(accent.copy(alpha = tokens.acA1 * strength), Color.Transparent),
-                center = Offset(size.width * .34f, size.height * .12f),
-                radius = size.maxDimension * .63f,
+            val themeLight = readableBackdropColor(accent, shade, dark)
+            val coverLight = readableBackdropColor(ambientAccent, shade, dark)
+            fun glow(color: Color, opacity: Float, x: Float, y: Float, extent: Float) = Brush.radialGradient(
+                listOf(color.copy(alpha = opacity.coerceIn(0f, .46f)), color.copy(alpha = 0f)),
+                center = Offset(size.width * x, size.height * y), radius = size.maxDimension * extent,
             )
-            val bottom = Brush.radialGradient(
-                listOf(accent.copy(alpha = tokens.acA2 * strength), Color.Transparent),
-                center = Offset(size.width * .83f, size.height * .89f),
-                radius = size.maxDimension * .57f,
-            )
+            val top = glow(coverLight, tokens.acA1 * 1.25f, .23f, .13f, .72f)
+            val side = glow(lerp(coverLight, themeLight, .48f), tokens.acA1, .98f, .49f, .65f)
+            val bottom = glow(themeLight, tokens.acA2 * 1.4f, .32f, .95f, .63f)
             onDrawBehind {
                 drawRect(top)
+                drawRect(side)
                 drawRect(bottom)
             }
         })

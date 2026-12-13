@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -51,6 +50,7 @@ import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.components.GlassDialog
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikSpacing
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -141,10 +141,10 @@ internal fun QrLoginDialog(
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
             ) {
                 Box(
-                    Modifier.size(220.dp).background(Color.White, RoundedCornerShape(LocalNckikTheme.current.cardRadiusDp)),
+                    Modifier.size(220.dp).background(Color.White, LocalNckikTheme.current.cardShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     val image = bitmap
@@ -152,7 +152,7 @@ internal fun QrLoginDialog(
                         Image(
                             bitmap = remember(image) { image.asImageBitmap() },
                             contentDescription = "${source.label}登录二维码",
-                            modifier = Modifier.matchParentSize().padding(10.dp),
+                            modifier = Modifier.matchParentSize().padding(NckikSpacing.sm),
                             filterQuality = FilterQuality.None,
                         )
                     } else if (loading) CircularProgressIndicator()

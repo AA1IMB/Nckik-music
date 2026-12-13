@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -18,12 +20,15 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.nckik.music.core.CustomTheme
 import com.nckik.music.core.Solar
@@ -40,6 +45,17 @@ enum class GlassStyle(val id: String, val label: String) {
     }
 }
 
+// 跨端强调色也用于歌词，叠在半透明控件上时单独补足文字对比度。
+internal fun glassInk(ink: Color, foreground: Color, panel: Color): Color {
+    val background = panel.luminance() + .05f
+    for (step in 0..10) {
+        val candidate = lerp(ink, foreground, step / 10f)
+        val light = candidate.luminance() + .05f
+        if (maxOf(light, background) >= 8f * minOf(light, background)) return candidate
+    }
+    return foreground
+}
+
 data class NckikUiTokens(
     val base: Color,
     val fg: Color,
@@ -53,7 +69,6 @@ data class NckikUiTokens(
     val acA2: Float,
     val isDark: Boolean,
     val radiusDp: Dp,
-    val coverRadiusDp: Dp,
     val blurScale: Float,
     val fontScale: Float,
     val customTheme: CustomTheme,
@@ -61,24 +76,67 @@ data class NckikUiTokens(
     val glassStyle: GlassStyle = GlassStyle.Frosted,
 ) {
     val isLiquidGlass: Boolean get() = glassStyle == GlassStyle.Liquid
-    val sheetRadiusDp = (radiusDp + 10.dp).coerceIn(18.dp, 30.dp)
-    val cardRadiusDp = (radiusDp + 2.dp).coerceIn(10.dp, 24.dp)
-    val controlRadiusDp = radiusDp.coerceIn(8.dp, 20.dp)
-    val thumbRadiusDp = (radiusDp * .65f).coerceIn(6.dp, 14.dp)
-    val badgeRadiusDp = (radiusDp * .4f).coerceIn(4.dp, 8.dp)
+    // 以用户默认值为分界分别缩放两侧，避免直接截断让滑块在两端失去响应。
+    private fun radius(min: Int, standard: Int, max: Int): Dp {
+        val delta = (radiusDp.value.coerceIn(6f, 22f) - 14f) / 8f
+        return (standard + delta * if (delta < 0f) standard - min else max - standard).dp
+    }
 
-    private fun liquidAlpha(dark: Float, light: Float, extra: Float) =
-        (if (isDark) dark else light) + (if (lowMotion) extra else 0f)
+    val badgeRadiusDp = radius(4, 6, 9)
+    val thumbRadiusDp = radius(6, 10, 15)
+    val controlRadiusDp = radius(8, 16, 22)
+    val searchRadiusDp = radius(12, 20, 28)
+    val cardRadiusDp = radius(10, 20, 26)
+    val coverRadiusDp = radius(12, 24, 30)
+    val miniPlayerRadiusDp = radius(16, 28, 34)
+    val dialogRadiusDp = radius(18, 28, 34)
+    val sheetRadiusDp = radius(20, 32, 38)
 
-    val glassSheet = if (isLiquidGlass) panel.copy(alpha = liquidAlpha(.58f, .66f, .16f))
-        else panel.copy(alpha = if (isDark) .78f else .84f)
-    val glassCard = if (isLiquidGlass) (if (isDark) fg else Color.White).copy(alpha = liquidAlpha(.06f, .40f, .04f))
-        else if (isDark) fg.copy(alpha = .075f) else Color.White.copy(alpha = .58f)
-    val glassCardStrong = if (isLiquidGlass) (if (isDark) fg else Color.White).copy(alpha = liquidAlpha(.11f, .56f, .06f))
-        else if (isDark) fg.copy(alpha = .12f) else Color.White.copy(alpha = .76f)
-    val glassBorderTop = Color.White.copy(alpha = if (isLiquidGlass) .94f else if (isDark) .18f else .82f)
-    val glassBorderBottom = if (isLiquidGlass) fg.copy(alpha = if (isDark) .14f else .18f)
-        else if (isDark) Color.White.copy(alpha = .05f) else fg.copy(alpha = .10f)
+    val badgeShape = RoundedCornerShape(badgeRadiusDp)
+    val thumbShape = RoundedCornerShape(thumbRadiusDp)
+    val controlShape = RoundedCornerShape(controlRadiusDp)
+    val searchShape = RoundedCornerShape(searchRadiusDp)
+    val cardShape = RoundedCornerShape(cardRadiusDp)
+    val coverShape = RoundedCornerShape(coverRadiusDp)
+    val miniPlayerShape = RoundedCornerShape(miniPlayerRadiusDp)
+    val dialogShape = RoundedCornerShape(dialogRadiusDp)
+    val sheetTopShape = RoundedCornerShape(topStart = sheetRadiusDp, topEnd = sheetRadiusDp)
+    val capsuleShape = CircleShape
+
+    fun concentricRadius(outer: Dp, inset: Dp): Dp {
+        val limit = outer.coerceAtLeast(0.dp)
+        return (limit - inset).coerceIn(minOf(badgeRadiusDp, limit), limit)
+    }
+
+    fun concentricShape(outer: Dp, inset: Dp) = RoundedCornerShape(concentricRadius(outer, inset))
+
+    // 底色与正文沿用主题配色，玻璃吸收少量封面色，亮度由所在层级决定。
+    private val tint = lerp(panel, ac, if (isLiquidGlass) .065f else .045f)
+    private val diffuse = lerp(tint, fg, if (isDark) .20f else .035f)
+    private fun Color.density(dark: Float, light: Float, extra: Float = 0f): Color =
+        copy(alpha = ((if (isDark) dark else light) + if (lowMotion) extra else 0f).coerceAtMost(1f))
+
+    val glassCard = if (isLiquidGlass) diffuse.density(.10f, .20f, .10f) else diffuse.density(.35f, .42f, .08f)
+    val glassCardStrong = if (isLiquidGlass) diffuse.density(.16f, .30f, .16f) else diffuse.density(.48f, .54f, .10f)
+    // 关闭模糊后，后方列表文字仍有清晰笔画，悬浮层和面板需要更高的遮盖率。
+    val glassFloating = when {
+        lowMotion -> tint.copy(alpha = if (isDark) .88f else .90f)
+        isLiquidGlass -> tint.density(.20f, .36f)
+        else -> tint.density(.56f, .64f)
+    }
+    val glassSheet = when {
+        lowMotion -> tint.copy(alpha = if (isDark) .94f else .96f)
+        isLiquidGlass -> tint.density(.68f, .76f)
+        else -> tint.density(.80f, .86f)
+    }
+    val glassElevated = when {
+        lowMotion -> tint.copy(alpha = if (isDark) .98f else .99f)
+        isLiquidGlass -> tint.density(.84f, .88f)
+        else -> tint.density(.92f, .94f)
+    }
+    val badgeFill = fg.density(.10f, .07f, .035f)
+    val glassBorderTop = Color.White.copy(alpha = if (isLiquidGlass) .78f else if (isDark) .18f else .52f)
+    val glassBorderBottom = fg.copy(alpha = if (isLiquidGlass) .12f else .08f)
     val glassScrim = Color.Black.copy(alpha = if (isDark) .42f else .24f)
 }
 
@@ -113,9 +171,9 @@ fun NckikTheme(
     val requested = GlassStyle.fromId(settings.glassStyle)
     val transition = updateTransition(requested, label = "玻璃材质")
     val progress = transition.animateFloat(
-        transitionSpec = { if (settings.lowMotion) snap() else tween(210) }, label = "液态玻璃强度",
+        transitionSpec = { if (settings.lowMotion) snap() else tween(NckikMotion.ThemeSwitchDurationMs) }, label = "液态玻璃强度",
     ) { if (it == GlassStyle.Liquid) 1f else 0f }
-    val blending = !settings.lowMotion && transition.currentState != requested
+    val blending = !settings.lowMotion && (transition.currentState != requested || transition.isRunning)
     val material = if (blending) GlassStyle.Liquid else requested
     val tokens = remember(settings.customTheme, settings.lowMotion, material, resolvedMode, coverAccentHex) {
         val resolved = Theme.resolveThemeTokens(settings.customTheme, resolvedMode, coverAccentHex)
@@ -123,22 +181,22 @@ fun NckikTheme(
         fun color(hex: String) = Color(android.graphics.Color.parseColor(hex))
         val base = color(resolved.base)
         val fg = color(resolved.fg)
+        val panel = color(resolved.panel)
         NckikUiTokens(
             base = base,
             fg = fg,
             ctl = fg.copy(alpha = if (dark) .76f else .72f),
-            panel = color(resolved.panel),
+            panel = panel,
             veilA = base.copy(alpha = if (dark) .34f else .42f),
             veilB = base.copy(alpha = if (dark) .74f else .88f),
             ac = color(resolved.accent),
-            acInk = color(resolved.acInk),
+            acInk = glassInk(color(resolved.acInk), fg, panel),
             acA1 = (if (dark) .34f else .26f) * resolved.glowStrength.toFloat(),
             acA2 = (if (dark) .18f else .14f) * resolved.glowStrength.toFloat(),
             isDark = dark,
             lowMotion = settings.lowMotion,
             glassStyle = material,
             radiusDp = resolved.radius.dp,
-            coverRadiusDp = (resolved.radius * 1.25).dp,
             blurScale = resolved.lyricBlur.toFloat(),
             fontScale = resolved.fontScale.toFloat(),
             customTheme = settings.customTheme.copy(rhythm = resolved.rhythm),
@@ -186,28 +244,34 @@ fun NckikTheme(
     }
 }
 
-private fun systemTypography(scale: Float): Typography {
+internal fun systemTypography(scale: Float): Typography {
     val defaults = Typography()
     fun TextStyle.scaled() = copy(
         fontFamily = FontFamily.SansSerif,
         fontSize = fontSize * scale,
         lineHeight = lineHeight * scale,
     )
+    fun style(size: Int, height: Int, weight: FontWeight) = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = weight,
+        fontSize = size.sp * scale,
+        lineHeight = height.sp * scale,
+    )
     return Typography(
         displayLarge = defaults.displayLarge.scaled(),
         displayMedium = defaults.displayMedium.scaled(),
         displaySmall = defaults.displaySmall.scaled(),
-        headlineLarge = defaults.headlineLarge.scaled(),
+        headlineLarge = style(32, 38, FontWeight.Bold),
         headlineMedium = defaults.headlineMedium.scaled(),
-        headlineSmall = defaults.headlineSmall.scaled(),
-        titleLarge = defaults.titleLarge.scaled(),
-        titleMedium = defaults.titleMedium.scaled(),
-        titleSmall = defaults.titleSmall.scaled(),
+        headlineSmall = style(22, 28, FontWeight.SemiBold),
+        titleLarge = style(22, 28, FontWeight.Bold),
+        titleMedium = style(16, 22, FontWeight.SemiBold),
+        titleSmall = style(15, 20, FontWeight.Medium),
         bodyLarge = defaults.bodyLarge.scaled(),
-        bodyMedium = defaults.bodyMedium.scaled(),
-        bodySmall = defaults.bodySmall.scaled(),
-        labelLarge = defaults.labelLarge.scaled(),
-        labelMedium = defaults.labelMedium.scaled(),
-        labelSmall = defaults.labelSmall.scaled(),
+        bodyMedium = style(14, 20, FontWeight.Normal),
+        bodySmall = style(13, 18, FontWeight.Normal),
+        labelLarge = style(14, 18, FontWeight.Medium),
+        labelMedium = style(12, 16, FontWeight.Medium),
+        labelSmall = style(11, 14, FontWeight.Medium),
     )
 }

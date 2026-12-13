@@ -1,5 +1,8 @@
 package com.nckik.music.ui.sheets
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -65,22 +68,24 @@ import com.nckik.music.sources.SourceResult
 import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.MainViewModel
+import com.nckik.music.ui.components.GlassBadge
 import com.nckik.music.ui.components.GlassButton
 import com.nckik.music.ui.components.GlassDialog
-import com.nckik.music.ui.components.GlassDivider
 import com.nckik.music.ui.components.GlassDropdownMenu
 import com.nckik.music.ui.components.GlassDropdownMenuItem
 import com.nckik.music.ui.components.GlassModalSheet
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.components.RemoteCoverThumbnail
-import com.nckik.music.ui.components.glassOption
+import com.nckik.music.ui.components.SheetLazyColumn
 import com.nckik.music.ui.components.glassSurface
+import com.nckik.music.ui.components.interactiveGlass
 import com.nckik.music.ui.rows
 import com.nckik.music.ui.text
-import com.nckik.music.ui.components.SheetLazyColumn
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
+import com.nckik.music.ui.theme.NckikMotion
+import com.nckik.music.ui.theme.NckikSpacing
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
@@ -200,20 +205,26 @@ fun LibraryQueueSheet(
         sheetState = sheetState,
     ) {
         Column(
-            Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = NckikSpacing.page),
+            verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
         ) {
+            val segment = tokens.concentricShape(tokens.cardRadiusDp, NckikSpacing.xxs)
             Row(
                 Modifier.fillMaxWidth().selectableGroup()
-                    .glassSurface(RoundedCornerShape(tokens.cardRadiusDp), tokens.glassCard)
-                    .padding(3.dp),
+                    .glassSurface(tokens.cardShape)
+                    .padding(NckikSpacing.xxs),
             ) {
                 listOf("当前队列", if (source == MusicSourceId.LOCAL) "曲库" else "在线发现", "红心", "歌单")
                     .forEachIndexed { index, label ->
                         val selected = index == tab
+                        val fill by animateColorAsState(
+                            if (selected) tokens.acInk.copy(alpha = .16f) else Color.Transparent,
+                            if (tokens.lowMotion) snap() else tween(NckikMotion.SelectionDurationMs),
+                            label = "队列分类",
+                        )
                         Box(
                             Modifier.weight(1f)
-                                .glassOption(selected)
+                                .interactiveGlass(segment).clip(segment).background(fill)
                                 .selectable(selected, role = Role.Tab) {
                                     tab = index
                                     query = ""
@@ -221,7 +232,7 @@ fun LibraryQueueSheet(
                                     onlinePlaylist = null
                                     recentOnly = false
                                 }
-                                .heightIn(min = 44.dp),
+                                .heightIn(min = 48.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(label, style = MaterialTheme.typography.labelMedium,
@@ -264,7 +275,7 @@ fun LibraryQueueSheet(
                             Text("最近播放", style = MaterialTheme.typography.titleMedium)
                         }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                             GlassTextButton(onClick = { creating = true }) { Text("新建歌单") }
                             GlassTextButton(onClick = { recentOnly = true; query = "" }) { Text("最近播放") }
                         }
@@ -283,10 +294,10 @@ fun LibraryQueueSheet(
                     trailingIcon = if (query.isNotEmpty()) {
                         { IconButton(onClick = { query = "" }) { Icon(NckikIcons.Close, "清除搜索") } }
                     } else null,
-                    shape = RoundedCornerShape(tokens.cardRadiusDp),
+                    shape = tokens.searchShape,
                 )
                 if (tab == 0 || tab == 1) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                         GlassTextButton(onClick = onScan, enabled = !scanning) {
                             Icon(NckikIcons.Refresh, null)
                             Text(if (scanning) " 正在扫描" else " 扫描本机音乐")
@@ -315,7 +326,7 @@ fun LibraryQueueSheet(
                                 ) { onlinePlaylist = it }
                             }
                             item {
-                                Text("最近播放", Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp),
+                                Text("最近播放", Modifier.padding(start = NckikSpacing.xs, top = NckikSpacing.md, bottom = NckikSpacing.xs),
                                     style = MaterialTheme.typography.titleSmall)
                             }
                         }
@@ -423,7 +434,7 @@ private fun OnlineDiscovery(
             focus.clearFocus()
         }
     }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
         GlassTextField(
             value = draft,
             onValueChange = {
@@ -443,7 +454,7 @@ private fun OnlineDiscovery(
                     GlassTextButton(onClick = submit, enabled = draft.isNotBlank()) { Text("搜索") }
                 }
             },
-            shape = RoundedCornerShape(tokens.cardRadiusDp),
+            shape = tokens.searchShape,
         )
         val results = remember(tracks) { tracks?.data.orEmpty().map { TrackRow(it.toPlayableTrack()) } }
         val trackResult = tracks
@@ -553,7 +564,7 @@ private fun OnlinePlaylistDetail(
     val rows = remember(tracks) { tracks.map { TrackRow(it) } }
     val playable = remember(tracks) { viewModel.playablePlaylist(tracks) }
     val count = if (response?.ok == true) tracks.size else playlist.trackCount
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
         PlaylistHeader(
             playlist.name,
             listOf(source.label, playlist.creator, "$count 首曲目").filter(String::isNotBlank).joinToString(" · "),
@@ -579,7 +590,7 @@ private suspend fun <T> discoveryRequest(request: suspend () -> SourceResult<T>)
 
 @Composable
 private fun LoginPlaylists(onLogin: () -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(NckikSpacing.sm), contentAlignment = Alignment.Center) {
         GlassTextButton(onClick = onLogin) { Text("登录查看我的歌单") }
     }
 }
@@ -600,7 +611,7 @@ private fun DiscoveryError(result: SourceResult<*>, onRetry: () -> Unit, onLogin
 internal fun PlayAllButton(count: Int, enabled: Boolean, onClick: () -> Unit) {
     GlassButton(onClick = onClick, enabled = enabled && count > 0, modifier = Modifier.fillMaxWidth()) {
         Icon(NckikIcons.Play, contentDescription = null)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(NckikSpacing.xs))
         Text("播放全部 ($count)")
     }
 }
@@ -617,12 +628,12 @@ internal fun PlaylistHeader(
     val tokens = LocalNckikTheme.current
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) { Icon(NckikIcons.ArrowBack, "返回歌单") }
         PlaylistCover(coverUrl, artworkTracks, 72.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
             Text(name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = tokens.ctl,
@@ -659,21 +670,17 @@ internal fun PlaylistRow(
 ) {
     val tokens = LocalNckikTheme.current
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp)
-            .glassSurface(RoundedCornerShape(tokens.controlRadiusDp), tokens.glassCard)
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxWidth().clip(tokens.controlShape)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = NckikSpacing.xs, vertical = NckikSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PlaylistCover(coverUrl, artworkTracks, 56.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
             Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
                 Text("$count 首曲目", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
-                Text(source, color = tokens.ctl, style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.glassSurface(RoundedCornerShape(tokens.badgeRadiusDp), tokens.glassCardStrong)
-                        .padding(horizontal = 5.dp, vertical = 2.dp))
+                GlassBadge(source)
             }
         }
         Icon(NckikIcons.ChevronRight, null, tint = tokens.ctl)
@@ -686,21 +693,22 @@ private fun PlaylistCover(url: String?, tracks: List<LocalTrack>, size: Dp) {
     RemoteCoverThumbnail(
         url = url,
         tracks = tracks,
-        modifier = Modifier.size(size).clip(RoundedCornerShape(tokens.thumbRadiusDp)).background(tokens.fg.copy(alpha = .07f)),
+        modifier = Modifier.size(size).clip(tokens.thumbShape).background(tokens.fg.copy(alpha = .07f)),
     ) { Icon(NckikIcons.Queue, contentDescription = null, tint = tokens.ctl) }
 }
 
 @Composable
 internal fun Modifier.trackHighlight(current: Boolean): Modifier {
     val tokens = LocalNckikTheme.current
-    val shape = RoundedCornerShape(tokens.controlRadiusDp)
-    return if (current) glassSurface(shape, tokens.acInk.copy(alpha = .10f)) else clip(shape)
+    return clip(tokens.controlShape).then(
+        if (current) Modifier.background(tokens.acInk.copy(alpha = .10f)) else Modifier,
+    )
 }
 
 @Composable
 internal fun TrackCover(track: LocalTrack?, current: Boolean = false, url: String? = track?.coverUrl) {
     val tokens = LocalNckikTheme.current
-    val shape = RoundedCornerShape(tokens.thumbRadiusDp)
+    val shape = tokens.thumbShape
     val border = if (current) Modifier.border(1.5.dp, tokens.acInk, shape) else Modifier
     RemoteCoverThumbnail(
         url = url,
@@ -736,23 +744,21 @@ private fun TrackListRow(
     val track = row.track
     Row(
         Modifier.fillMaxWidth().trackHighlight(current).clickable(enabled = track != null, onClickLabel = "播放", onClick = onPlay)
-            .heightIn(min = 64.dp).padding(start = 10.dp),
+            .heightIn(min = 64.dp).padding(start = NckikSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TrackCover(track, current, row.coverUrl)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+        Spacer(Modifier.width(NckikSpacing.sm))
+        Column(Modifier.weight(1f).padding(vertical = NckikSpacing.xs)) {
             Text(row.title.ifBlank { "未知曲目" }, color = if (current) tokens.acInk else tokens.fg,
-                fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val details = if (track == null) "未在本机找到"
             else listOf(row.artist, row.album).filter(String::isNotBlank).joinToString(" · ")
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                 if (track?.isOnline == true) {
-                    Text(sourceLabel(track), color = tokens.ctl, style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        modifier = Modifier.glassSurface(RoundedCornerShape(tokens.badgeRadiusDp), tokens.glassCardStrong)
-                            .padding(horizontal = 4.dp, vertical = 2.dp))
+                    GlassBadge(sourceLabel(track))
                 }
                 if (details.isNotEmpty()) {
                     Text(details, color = tokens.ctl, style = MaterialTheme.typography.bodySmall,
@@ -790,7 +796,6 @@ private fun TrackListRow(
             }
         }
     }
-    GlassDivider()
 }
 
 @Composable
@@ -810,14 +815,14 @@ private fun FallbackPicker(track: LocalTrack, registry: SourceRegistry, onDismis
                     else -> candidates.forEach { candidate ->
                         val item = candidate.toPlayableTrack()
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 3.dp).glassOption(false)
-                                .clickable(onClickLabel = "播放") { onSelect(item) }.padding(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Modifier.fillMaxWidth().clip(LocalNckikTheme.current.controlShape).heightIn(min = 48.dp)
+                                .clickable(onClickLabel = "播放") { onSelect(item) }.padding(NckikSpacing.xs),
+                            horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             TrackCover(item)
                             Column {
-                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(listOf(sourceLabel(item), item.artist).filter(String::isNotBlank).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -837,7 +842,7 @@ private fun sourceLabel(track: LocalTrack): String {
 
 @Composable
 private fun EmptyList(text: String) {
-    Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(NckikSpacing.page), contentAlignment = Alignment.Center) {
         Text(text, color = LocalNckikTheme.current.ctl, style = MaterialTheme.typography.bodyMedium)
     }
 }

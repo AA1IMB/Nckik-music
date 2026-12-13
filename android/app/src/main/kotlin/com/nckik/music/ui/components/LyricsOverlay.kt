@@ -8,13 +8,11 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -25,6 +23,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,11 +48,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -81,8 +82,14 @@ import androidx.compose.ui.unit.sp
 import com.nckik.music.core.Lyrics
 import com.nckik.music.data.LyricLine
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikMotion
+import com.nckik.music.ui.theme.NckikSpacing
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 private data class LyricSlot(val lineIndex: Int, val gap: Lyrics.Gap? = null)
 
@@ -119,19 +126,19 @@ internal fun computeLyricScrollDelta(
 }
 
 private val interludeEnter = expandVertically(
-    animationSpec = tween(340, easing = FastOutSlowInEasing),
+    animationSpec = tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing),
     expandFrom = Alignment.CenterVertically,
-) + fadeIn(tween(260, easing = FastOutSlowInEasing)) + scaleIn(
-    animationSpec = tween(320, easing = FastOutSlowInEasing),
+) + fadeIn(tween(NckikMotion.MenuDurationMs, easing = FastOutSlowInEasing)) + scaleIn(
+    animationSpec = tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing),
     initialScale = .88f,
     transformOrigin = TransformOrigin(0f, .5f),
 )
 
 private val interludeExit = shrinkVertically(
-    animationSpec = tween(320, easing = FastOutSlowInEasing),
+    animationSpec = tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing),
     shrinkTowards = Alignment.CenterVertically,
-) + fadeOut(tween(220, easing = FastOutSlowInEasing)) + scaleOut(
-    animationSpec = tween(260, easing = FastOutSlowInEasing),
+) + fadeOut(tween(NckikMotion.SelectionDurationMs, easing = FastOutSlowInEasing)) + scaleOut(
+    animationSpec = tween(NckikMotion.MenuDurationMs, easing = FastOutSlowInEasing),
     targetScale = .88f,
     transformOrigin = TransformOrigin(0f, .5f),
 )
@@ -158,10 +165,10 @@ fun LyricsStream(
 ) {
     if (lines.isEmpty()) {
         Box(
-            modifier.padding(horizontal = 24.dp).padding(top = headerClearance, bottom = dockClearance),
+            modifier.padding(horizontal = NckikSpacing.section).padding(top = headerClearance, bottom = dockClearance),
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm)) {
                 Text("暂无歌词", color = ink.copy(alpha = .78f))
                 if (onMatchOnlineLyrics != null) {
                     GlassOutlinedButton(onClick = onMatchOnlineLyrics) {
@@ -201,13 +208,13 @@ fun LyricsStream(
     val focusLine = slots[target].lineIndex
     val lyricStyle = MaterialTheme.typography.headlineSmall.copy(
         fontSize = 28.sp * tokens.fontScale,
-        lineHeight = 32.sp * tokens.fontScale,
+        lineHeight = 37.sp * tokens.fontScale,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Start,
     )
     val translationStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = 16.sp * tokens.fontScale,
-        lineHeight = 21.sp * tokens.fontScale,
+        lineHeight = 23.sp * tokens.fontScale,
     )
 
     val stream = remember { LyricCoordinates() }
@@ -226,7 +233,22 @@ fun LyricsStream(
         val targetItem = target + 1
         val initialItem = if (target == 0) 0 else targetItem
         val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialItem)
-        LaunchedEffect(targetItem, lines, anchorPx, gapHeightPx, lowMotion) {
+        var browsing by remember(lines) { mutableStateOf(false) }
+        // 只观察手动拖曳。自动定位也会触发滚动状态，不能仅凭该状态判定用户在浏览。
+        LaunchedEffect(listState, lines) {
+            listState.interactionSource.interactions.collectLatest { event ->
+                when (event) {
+                    is DragInteraction.Start -> browsing = true
+                    is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                        snapshotFlow { listState.isScrollInProgress }.first { !it }
+                        delay(NckikMotion.LyricBrowsePauseMs)
+                        browsing = false
+                    }
+                }
+            }
+        }
+        LaunchedEffect(targetItem, lines, anchorPx, gapHeightPx, lowMotion, browsing) {
+            if (browsing) return@LaunchedEffect
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == targetItem }) {
                 val jumpTo = if (target == 0) 0 else targetItem
                 if (lowMotion) listState.scrollToItem(jumpTo)
@@ -238,30 +260,57 @@ fun LyricsStream(
                 item, info.visibleItemsInfo, info.viewportStartOffset + anchorPx, gapHeightPx,
             ) { index -> slots.getOrNull(index - 1)?.gap != null }
             if (lowMotion) listState.scrollBy(delta)
-            else listState.animateScrollBy(delta, tween(360, easing = FastOutSlowInEasing))
+            else listState.animateScrollBy(delta, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing))
+        }
+        val useEdgeShader = Build.VERSION.SDK_INT >= 33 && !lowMotion
+        val edgeCache = if (useEdgeShader) remember { ProgressiveEdgeEffectCache() } else null
+        val density = LocalDensity.current
+        val edgeFadePx = with(density) { 40.dp.toPx() }
+        val edgeBlurPx = with(density) { 5.dp.toPx() }
+        val lyricsEdgeModifier = if (Build.VERSION.SDK_INT >= 33 && edgeCache != null) {
+            // 单通道原位渐进模糊 + 渐隐，避免双层叠画或底色遮罩造成上下染色条。
+            Modifier.graphicsLayer {
+                val height = size.height
+                if (height > 1f) {
+                    val topEnd = topFeather.toPx().coerceIn(0f, height * .45f)
+                    val bottomSpan = bottomFeather.toPx().coerceIn(0f, height * .95f - topEnd)
+                    val topStart = (topEnd - edgeFadePx).coerceAtLeast(0f)
+                    val bottomStart = height - bottomSpan
+                    val bottomEnd = (bottomStart + edgeFadePx).coerceAtMost(height)
+                    renderEffect = edgeCache.effectFor(
+                        topStart.roundToInt(), topEnd.roundToInt(),
+                        bottomStart.roundToInt(), bottomEnd.roundToInt(),
+                        edgeBlurPx,
+                    )
+                }
+            }
+        } else {
+            Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithCache {
+                    val height = size.height.coerceAtLeast(1f)
+                    val top = (topFeather.toPx() / height).coerceIn(0f, .45f)
+                    val bottom = (bottomFeather.toPx() / height).coerceIn(0f, .95f - top)
+                    val fade = edgeFadePx / height
+                    val topStop = (top - fade).coerceAtLeast(0f)
+                    val bottomStop = (1f - bottom + fade).coerceAtMost(1f)
+                    val verticalAlphaMask = Brush.verticalGradient(
+                        topStop to Color.Transparent,
+                        (topStop + (top - topStop) * .38f) to Color.Black.copy(alpha = .24f),
+                        top to Color.Black,
+                        (1f - bottom) to Color.Black,
+                        (1f - bottom + (bottomStop - (1f - bottom)) * .62f) to Color.Black.copy(alpha = .24f),
+                        bottomStop to Color.Transparent,
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(verticalAlphaMask, blendMode = BlendMode.DstIn)
+                    }
+                }
         }
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    if (size.height <= 0f) return@drawWithContent
-                    val top = (topFeather.toPx() / size.height).coerceIn(0f, .45f)
-                    val bottom = (bottomFeather.toPx() / size.height).coerceIn(0f, .95f - top)
-                    val verticalAlphaMask = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        top * .25f to Color.Black.copy(alpha = .05f),
-                        top * .65f to Color.Black.copy(alpha = .62f),
-                        top to Color.Black,
-                        (1f - bottom) to Color.Black,
-                        (1f - bottom * .65f) to Color.Black.copy(alpha = .62f),
-                        (1f - bottom * .25f) to Color.Black.copy(alpha = .05f),
-                        1f to Color.Transparent,
-                    )
-                    drawRect(verticalAlphaMask, blendMode = BlendMode.DstIn)
-                },
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = bottomPadding),
+            modifier = Modifier.fillMaxSize().then(lyricsEdgeModifier),
+            contentPadding = PaddingValues(start = NckikSpacing.section, end = NckikSpacing.section, bottom = bottomPadding),
             horizontalAlignment = Alignment.Start,
         ) {
             item(key = "topPadding") { Spacer(Modifier.height(topPadding)) }
@@ -288,33 +337,35 @@ fun LyricsStream(
                 val line = lines[index]
                 val selected = activeGap == null && index == active
                 val distance = abs(index - focusLine).coerceAtMost(4)
-                val inactiveAlpha = .42f - (distance - 1).coerceAtLeast(0) * .06f
+                val inactiveAlpha = if (browsing) .78f else .64f - (distance - 1).coerceAtLeast(0) * .075f
                 val targetAlpha = if (selected) 1f else inactiveAlpha
-                val targetScale = if (selected) 1f else .90f
+                val targetScale = if (selected || lowMotion) 1f else .96f
                 val scale = if (lowMotion) targetScale else animateFloatAsState(
-                    targetScale, spring(dampingRatio = .86f, stiffness = Spring.StiffnessMediumLow), label = "歌词缩放",
+                    targetScale, NckikMotion.ReboundSpring, label = "歌词缩放",
                 ).value
                 val opacity = if (lowMotion) targetAlpha else animateFloatAsState(
-                    targetAlpha, tween(340, easing = FastOutSlowInEasing), label = "歌词透明度",
+                    targetAlpha, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "歌词透明度",
                 ).value
                 val lift = if (lowMotion) 0.dp else animateDpAsState(
-                    if (selected) (-2).dp else 0.dp, tween(360, easing = FastOutSlowInEasing), label = "歌词位移",
+                    if (selected) (-2).dp else 0.dp, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "歌词位移",
                 ).value
                 val targetHighlight = if (selected) 1f else 0f
                 val highlight = if (lowMotion) targetHighlight else animateFloatAsState(
-                    targetHighlight, tween(340, easing = FastOutSlowInEasing), label = "逐字高亮透明度",
+                    targetHighlight, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "逐字高亮透明度",
                 ).value
                 val blur = if (Build.VERSION.SDK_INT >= 31 && tokens.blurScale > 0f) {
-                    val targetBlur = if (selected) 0.dp else
-                        (.55f + (distance - 1).coerceAtLeast(0) * .65f).dp * tokens.blurScale
+                    val targetBlur = if (selected || browsing || lowMotion) 0.dp else
+                        (.35f + (distance - 1).coerceAtLeast(0) * .48f).dp * tokens.blurScale
                     val radius = if (lowMotion) targetBlur else animateDpAsState(
-                        targetBlur, tween(360, easing = FastOutSlowInEasing), label = "歌词模糊",
+                        targetBlur, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "歌词模糊",
                     ).value
-                    Modifier.blur(radius, BlurredEdgeTreatment.Unbounded)
+                    if (radius > 0.dp) Modifier.blur(radius, BlurredEdgeTreatment.Unbounded) else Modifier
                 } else Modifier
                 val nextTime = lines.getOrNull(index + 1)?.t ?: (clipStartSec + durationSec)
                 val rowLayout = remember { LyricCoordinates() }
                 val seekToLine by rememberUpdatedState {
+                    // 点击具体歌词行后立即恢复自动跟随，让目标句顺滑居中。
+                    browsing = false
                     onSeek(((line.t - clipStartSec) * 1000).roundToLong().coerceAtLeast(0))
                 }
                 Column(
@@ -338,7 +389,7 @@ fun LyricsStream(
                                 true
                             }
                         }
-                        .padding(vertical = 13.dp)
+                        .padding(vertical = NckikSpacing.sm)
                         .graphicsLayer {
                             transformOrigin = TransformOrigin(0f, .5f)
                             scaleX = scale
@@ -347,12 +398,12 @@ fun LyricsStream(
                             translationY = lift.toPx()
                         }
                         .then(blur),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
                 ) {
                     if (selected || highlight > .001f) {
                         ActiveLyric(line, positionSec, nextTime, lowMotion, ink, lyricStyle, highlight)
                     } else {
-                        Text(line.text, color = ink.copy(alpha = .76f), style = lyricStyle)
+                        Text(line.text, color = ink, style = lyricStyle, fontWeight = FontWeight.SemiBold)
                     }
                     line.tr?.takeIf(String::isNotBlank)?.let { translation ->
                         Text(
@@ -399,7 +450,7 @@ private fun LyricInterlude(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(2000, easing = CubicBezierEasing(.37f, 0f, .63f, 1f)),
+                animation = tween(NckikMotion.InterludePulseMs, easing = CubicBezierEasing(.37f, 0f, .63f, 1f)),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "间奏呼吸相位",
@@ -467,7 +518,7 @@ private fun ActiveLyric(
             (start + (end - start) * active.frac).toFloat()
         }
     }
-    val wipe by animateFloatAsState(progress, tween(if (lowMotion) 0 else 85, easing = LinearEasing), label = "歌词进度")
+    val wipe by animateFloatAsState(progress, tween(if (lowMotion) 0 else NckikMotion.PressDurationMs, easing = LinearEasing), label = "歌词进度")
     var layout by remember(line.text) { mutableStateOf<TextLayoutResult?>(null) }
     Box {
         Text(line.text, color = ink.copy(alpha = .76f), style = style, textAlign = TextAlign.Start)

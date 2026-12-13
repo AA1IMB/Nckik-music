@@ -39,6 +39,7 @@ import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.SheetLazyColumn
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
+import com.nckik.music.ui.theme.NckikSpacing
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,8 +75,8 @@ internal fun PlaylistDetailSheet(
         sheetState = sheet,
     ) {
         Column(
-            Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = NckikSpacing.page),
+            verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
         ) {
             val subtitle = if (detail.loading || detail.error != null) detail.card.subtitle
                 else listOf(detail.card.subtitle, "${detail.tracks.size} 首曲目").filter(String::isNotBlank).distinct().joinToString(" · ")
@@ -136,13 +137,14 @@ internal fun LibraryTrackRow(
     val tokens = LocalNckikTheme.current
     Row(
         Modifier.fillMaxWidth().trackHighlight(current).clickable(enabled = enabled, onClickLabel = "播放", onClick = onClick)
-            .heightIn(min = 58.dp).padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .heightIn(min = 64.dp).padding(horizontal = NckikSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showCover) TrackCover(track, current)
-        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text(track.title.ifBlank { "未知曲目" }, color = if (current) tokens.acInk else tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(vertical = NckikSpacing.xs)) {
+            Text(track.title.ifBlank { "未知曲目" }, style = MaterialTheme.typography.titleMedium,
+                color = if (current) tokens.acInk else tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val subtitle = if (!enabled) "暂不可播放"
                 else listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · ")
             if (subtitle.isNotBlank()) {
@@ -154,7 +156,7 @@ internal fun LibraryTrackRow(
         if (onAddToPlaylist != null) {
             var expanded by remember(track.id) { mutableStateOf(false) }
             Box {
-                IconButton(onClick = { expanded = true }, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
                     Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl)
                 }
                 GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

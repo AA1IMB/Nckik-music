@@ -2,6 +2,23 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [android-v1.9.0-beta.5] - 2026-12-13
+
+### Added（新增）
+
+- **全局 Design System 与九档同心圆角体系**：新增 `NckikDesignTokens.kt` 统一管理 4dp 基准间距、十档中文排版、弹簧/时长动效与 `GlassLevel` 六级空间层次（`Subtle` / `Card` / `Control` / `Floating` / `Sheet` / `Elevated`）；将用户可调圆角平滑映射为九档有序圆角并引入 `concentricRadius()` / `concentricShape()` 同心圆角与 `interactiveGlass` 按压缩放回弹反馈。
+- **双悬浮玻璃胶囊布局与设置页实时材质预览**：曲库首页升级为参考 Apple Music (iOS 26) 的底部**悬浮迷你播放器 + 悬浮四音源导航胶囊**双层通透布局（配套 4 枚统一线条音源图标、同心封面与底缘内缩进度细轨，软键盘弹起自动避让）；设置页外观新增 `GlassMaterialPreviewCard` 实时双材质预览与排版实时预览（滑块拖动即时响应、松手落盘）。
+- **播放与歌词体验精修**：展开播放舞台时首页微缩退隐、顶角连续过渡并新增顶部收起指示条与封面播放呼吸缩放；背景封面与主色切换延长至 `750ms` 三层柔和径向光；进度条升级为 `4dp → 9dp` 弹性扩展轨道与防回跳保护；歌词支持手动浏览暂停自动跟随（约 `3.5s` 自动回归，点句即时居中）；全面统一所有底部面板与对话框标题栏、间距、轻量 `GlassBadge` 与局域网取景框动态圆角。
+
+### Changed（变更）
+
+- **单通道 AGSL 渐进式滚动边缘高斯模糊（彻底消除边缘染色条）**：在 `ScrollEdgeBlur` 与 `LyricsOverlay` 中移除双层模糊副本、列表染色 `veil`、`LyricsEdgeFrost` 及底部 `MiniPlayerFrost`，改为单通道 `RuntimeShader` 原位渐进高斯模糊 + `smoothstep` 纯透明渐隐（阅读区 100% 直通，边缘过渡平滑无色带、无硬切线，API 26–32 与低动效自动降级）。
+- **精简播放页底部功能区**：移除 `BottomUtilityBar` 外层长条形胶囊底框，让音频输出、账号头像与睡眠定时按键直接清爽悬浮在动态背景上；`build.gradle.kts` 新增按需 `-PuniversalRelease=true` 开关用于模拟器测试，默认 Release 仍保持 `arm64-v8a` 精简包。
+
+### Fixed（修复）
+
+- **显著优化双材质渲染与滚动性能**：为悬浮玻璃采样引入降采样离屏缓存（毛玻璃 `0.25×`、液态玻璃背景 `0.5×`，前景文字保持原生清晰度）、AGSL 边缘色散由 7 采样优化为 3 通道 RGB 光学色散并加入 `LiquidBackdrop.revision` 脏标记缓存与零尺寸防除零保护；`PlayerBackdrop` 切歌预柔化缓存封面消除每帧全屏 `72dp` 高斯模糊；首页与播放舞台隐藏态跳过整树 `measure` 测量；全量 76 项单元测试（`:core-algo` 18 项 + `:app` 58 项）与 `lintVitalRelease` 全部通过。
+
 ## [android-v1.9.0-beta.4] - 2026-12-12
 
 ### Added（新增）

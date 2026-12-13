@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,24 +19,23 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -46,7 +46,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -57,6 +62,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nckik.music.BuildConfig
 import com.nckik.music.audio.PlaybackService
 import com.nckik.music.core.CORE_ALGO_VERSION
@@ -68,21 +74,29 @@ import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.storage.isValidGatewayUrl
 import com.nckik.music.ui.AppUpdateUiState
+import com.nckik.music.ui.components.GlassBadge
 import com.nckik.music.ui.components.GlassButton
 import com.nckik.music.ui.components.GlassCard
 import com.nckik.music.ui.components.GlassChoiceRow
 import com.nckik.music.ui.components.GlassDivider
+import com.nckik.music.ui.components.GlassLevel
 import com.nckik.music.ui.components.GlassModalSheet
 import com.nckik.music.ui.components.GlassSection
+import com.nckik.music.ui.components.GlassSheetHeader
 import com.nckik.music.ui.components.GlassSlider
 import com.nckik.music.ui.components.GlassSwitch
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.components.glassSurface
+import com.nckik.music.ui.components.liquidBackdropSource
+import com.nckik.music.ui.components.rememberGlassBackdrop
 import com.nckik.music.ui.streamQualityOptions
 import com.nckik.music.ui.theme.GlassStyle
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.MiniPlayerMetrics
 import com.nckik.music.ui.theme.NckikIcons
+import com.nckik.music.ui.theme.NckikSpacing
+import com.nckik.music.ui.theme.systemTypography
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -148,46 +162,34 @@ fun SettingsSheet(
         },
         sheetState = sheetState,
     ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).padding(horizontal = 18.dp)) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (category != null) {
-                    SheetIconButton(NckikIcons.ArrowBack, "返回设置分类") { category = null }
-                }
-                Text(
-                    category?.label ?: "设置",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f).padding(start = 8.dp),
-                )
-                SheetIconButton(NckikIcons.Close, "关闭设置", onDismiss)
-            }
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.86f)) {
+            GlassSheetHeader(
+                category?.label ?: "设置",
+                onBack = category?.let { { category = null } },
+                onDismiss = onDismiss,
+            )
             key(category) {
                 Column(
                     Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                        .padding(top = 10.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = NckikSpacing.page).padding(top = NckikSpacing.sm, bottom = NckikSpacing.page),
+                    verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
                 ) {
                     when (category) {
                         null -> Category.entries.forEach { item ->
                             GlassCard {
                                 Row(
                                     Modifier.fillMaxWidth().clickable { category = item }
-                                        .heightIn(min = 76.dp).padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        .heightIn(min = 76.dp).padding(horizontal = NckikSpacing.sm, vertical = NckikSpacing.sm),
+                                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Box(
-                                        Modifier.size(40.dp).glassSurface(
-                                            RoundedCornerShape(tokens.controlRadiusDp), tokens.glassCardStrong,
-                                        ),
+                                        Modifier.size(NckikSpacing.hero).background(tokens.badgeFill, tokens.controlShape),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(item.icon, null, Modifier.size(22.dp), tint = tokens.acInk)
                                     }
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
                                         Text(item.label, style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold)
                                         Text(item.description, color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
@@ -209,11 +211,57 @@ fun SettingsSheet(
 }
 
 @Composable
-internal fun SheetIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        Box(Modifier.size(36.dp).glassSurface(CircleShape, LocalNckikTheme.current.glassCard),
-            contentAlignment = Alignment.Center) {
-            Icon(icon, label, Modifier.size(20.dp))
+private fun GlassMaterialPreviewCard(material: GlassStyle) {
+    val tokens = LocalNckikTheme.current
+    val backdrop = rememberGlassBackdrop()
+    val tint = tokens.ac
+    val horizon = if (tokens.isDark) Color(0xFF495079) else Color(0xFFB3C7F7)
+    val sun = if (tokens.isDark) Color(0xFFE97862) else Color(0xFFFFB48B)
+    val sleeve = remember(tint, horizon, sun) { Brush.linearGradient(listOf(horizon, tint, sun)) }
+    Box(
+        Modifier.fillMaxWidth().height(148.dp).clip(tokens.cardShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 单独录制封面图案，胶囊和前景文字不进入自己的采样层。
+        Box(
+            Modifier.matchParentSize().liquidBackdropSource(backdrop)
+                .background(sleeve).drawWithCache {
+                    val light = Brush.radialGradient(
+                        listOf(sun, sun.copy(alpha = 0f)), Offset(size.width * .65f, size.height * .23f), size.height,
+                    )
+                    onDrawBehind {
+                        drawRect(light)
+                        drawCircle(horizon, size.height * .64f, Offset(size.width * .18f, size.height))
+                        drawCircle(tint, size.height * .43f, Offset(size.width * .90f, size.height * .6f))
+                        drawRect(tokens.base.copy(alpha = .38f))
+                    }
+                },
+        ) {
+            Text("AURA  /  01", Modifier.padding(NckikSpacing.sm), color = tokens.fg.copy(alpha = .4f),
+                fontWeight = FontWeight.Bold, fontSize = 36.sp, maxLines = 1)
+        }
+        Row(
+            Modifier.padding(horizontal = NckikSpacing.sm).fillMaxWidth().height(MiniPlayerMetrics.height)
+                .glassSurface(tokens.miniPlayerShape, level = GlassLevel.Floating, backdrop = backdrop)
+                .padding(horizontal = MiniPlayerMetrics.inset),
+            horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(MiniPlayerMetrics.cover)
+                    .clip(tokens.concentricShape(tokens.miniPlayerRadiusDp, MiniPlayerMetrics.inset)).background(sleeve),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(NckikIcons.MusicNote, null, tint = Color.White)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(material.label, style = MaterialTheme.typography.titleSmall, color = tokens.fg, maxLines = 1)
+                Text(
+                    if (material == GlassStyle.Liquid) "边缘折射 · 镜面高光" else "柔和磨砂 · 漫反射",
+                    style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .82f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -232,7 +280,21 @@ private fun AppearanceSettings(
         changeTheme { it.copy(rhythm = transform(it.rhythm)) }
     }
 
+    // 拖动只更新两处预览，松手后通过既有设置回调持久化，避免每帧写盘和重新配置播放服务。
+    val tokens = LocalNckikTheme.current
+    var radius by remember(theme.radius) { mutableFloatStateOf(theme.radius.toFloat()) }
+    var blur by remember(theme.lyricBlur) { mutableFloatStateOf(theme.lyricBlur.toFloat()) }
+    var scale by remember(theme.fontScale) { mutableFloatStateOf(theme.fontScale.toFloat()) }
+    val preview = remember(tokens, radius, blur, scale) {
+        tokens.copy(radiusDp = radius.dp, blurScale = blur, fontScale = scale)
+    }
+    val typography = remember(scale) { systemTypography(scale) }
     GlassSection("主题与配色") {
+        CompositionLocalProvider(LocalNckikTheme provides preview) {
+            MaterialTheme(typography = typography) {
+                GlassMaterialPreviewCard(GlassStyle.fromId(settings.glassStyle))
+            }
+        }
         GlassChoiceRow("主题模式", settings.themeMode, listOf("dark" to "夜间", "light" to "日间", "auto" to "自动")) { mode ->
             onUpdate { it.copy(themeMode = mode) }
         }
@@ -261,14 +323,25 @@ private fun AppearanceSettings(
         }
     }
     GlassSection("形态与排版") {
-        SettingSlider("圆角", theme.radius, 6f..22f, "%.0f dp", steps = 15) { radius ->
-            changeTheme { it.copy(radius = radius) }
+        Column(
+            Modifier.fillMaxWidth().background(tokens.badgeFill, preview.cardShape).padding(NckikSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
+        ) {
+            Text("在这一刻听见", style = typography.titleMedium, color = tokens.fg, maxLines = 1)
+            val focus = if (Build.VERSION.SDK_INT >= 31 && !tokens.lowMotion) {
+                Modifier.blur(blur.dp)
+            } else Modifier
+            Text("下一段旋律", focus, style = typography.bodyMedium,
+                color = tokens.fg.copy(alpha = .8f - .16f * blur), maxLines = 1)
         }
-        SettingSlider("歌词模糊", theme.lyricBlur, 0f..1.5f, "%.2f×") { blur ->
-            changeTheme { it.copy(lyricBlur = blur) }
+        SettingSlider("圆角", theme.radius, 6f..22f, "%.0f dp", steps = 15, onPreview = { radius = it }) { value ->
+            changeTheme { it.copy(radius = value) }
         }
-        SettingSlider("字号缩放", theme.fontScale, .85f..1.25f, "%.2f×") { scale ->
-            changeTheme { it.copy(fontScale = scale) }
+        SettingSlider("歌词模糊", theme.lyricBlur, 0f..1.5f, "%.2f×", onPreview = { blur = it }) { value ->
+            changeTheme { it.copy(lyricBlur = value) }
+        }
+        SettingSlider("字号缩放", theme.fontScale, .85f..1.25f, "%.2f×", onPreview = { scale = it }) { value ->
+            changeTheme { it.copy(fontScale = value) }
         }
         SwitchRow("省电低动效", settings.lowMotion) { value -> onUpdate { it.copy(lowMotion = value) } }
     }
@@ -476,29 +549,24 @@ private fun StorageSettings(
 private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) {
     val tokens = LocalNckikTheme.current
     GlassSection("关于应用") {
-        Text("Nckik's music ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+        Text("Nckik's music", style = MaterialTheme.typography.titleMedium)
+        GlassBadge(BuildConfig.VERSION_NAME, tinted = true)
         Text("共享核心 $CORE_ALGO_VERSION", color = tokens.ctl)
-        Text(
-            "7 组跨端对齐测试向量",
-            Modifier.glassSurface(RoundedCornerShape(tokens.badgeRadiusDp), tokens.glassCardStrong)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            color = tokens.acInk,
-            style = MaterialTheme.typography.labelMedium,
-        )
+        GlassBadge("7 组跨端对齐测试向量", tinted = true)
     }
     GlassSection("软件更新") {
         val openReleases = { actions.onOpenUrl(AppUpdater.RELEASES_URL) }
         when (update) {
             AppUpdateUiState.Idle, AppUpdateUiState.UpToDate -> {
                 if (update == AppUpdateUiState.UpToDate) Text("已是最新版本", color = tokens.ctl)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                     GlassButton(onClick = actions.onCheck) { Text("检查 GitHub 更新") }
                     GlassTextButton(onClick = openReleases) { Text("打开发布页") }
                 }
             }
             AppUpdateUiState.Checking -> {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -507,17 +575,17 @@ private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) 
             }
             is AppUpdateUiState.Available -> {
                 val release = update.release
-                GlassCard(fill = tokens.glassCardStrong) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.fillMaxWidth().background(tokens.badgeFill, tokens.controlShape)) {
+                    Column(Modifier.padding(NckikSpacing.sm), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                         val isPrerelease = release.prerelease || release.version.prerelease.isNotEmpty()
                         val label = release.version.toString() + if (isPrerelease) "（预发布）" else ""
-                        Text("发现新版本 $label", style = MaterialTheme.typography.titleMedium)
+                        GlassBadge("发现新版本 $label", tinted = true)
                         val size = release.apk.sizeBytes.takeIf { it > 0 }?.let(::updateFileSize) ?: "未知"
                         Text("APK 大小 $size", color = tokens.ctl)
                         if (release.notes.isNotBlank()) {
                             Text(release.notes, maxLines = 6, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                             GlassButton(onClick = actions.onDownload) { Text("下载并安装") }
                             GlassTextButton(onClick = { actions.onOpenUrl(release.apk.url) }) { Text("浏览器下载") }
                         }
@@ -526,7 +594,7 @@ private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) 
             }
             is AppUpdateUiState.Downloading -> {
                 val downloaded = updateFileSize(update.downloadedBytes)
-                val bar = Modifier.fillMaxWidth().clip(RoundedCornerShape(tokens.controlRadiusDp))
+                val bar = Modifier.fillMaxWidth().clip(tokens.controlShape)
                 if (update.totalBytes > 0) {
                     val progress = (update.downloadedBytes.toFloat() / update.totalBytes).coerceIn(0f, 1f)
                     LinearProgressIndicator(progress = { progress }, modifier = bar, color = tokens.acInk)
@@ -545,14 +613,14 @@ private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) 
                 if (update.needsPermission) {
                     Text("请在系统设置中允许此应用安装未知来源的应用，返回后再次点击「立即安装」。", color = tokens.ctl)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                     GlassButton(onClick = actions.onInstall) { Text("立即安装") }
                     GlassTextButton(onClick = actions.onCheck) { Text("重新检查") }
                 }
             }
             is AppUpdateUiState.Error -> {
                 Text(update.message, color = MaterialTheme.colorScheme.error)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                     GlassButton(onClick = actions.onRetry) { Text("重试") }
                     GlassTextButton(onClick = openReleases) { Text("前往 GitHub Releases") }
                 }
@@ -577,6 +645,7 @@ private fun SettingSlider(
     range: ClosedFloatingPointRange<Float>,
     format: String,
     steps: Int = 0,
+    onPreview: (Float) -> Unit = {},
     onChange: (Double) -> Unit,
 ) {
     var position by remember(value) { mutableFloatStateOf(value.toFloat().coerceIn(range)) }
@@ -587,7 +656,7 @@ private fun SettingSlider(
         }
         GlassSlider(
             value = position,
-            onValueChange = { position = it },
+            onValueChange = { position = it; onPreview(it) },
             onValueChangeFinished = { onChange(position.toDouble()) },
             valueRange = range,
             steps = steps,
@@ -608,10 +677,10 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 private fun ActionRow(label: String, icon: ImageVector, onClick: () -> Unit, enabled: Boolean = true) {
     val tokens = LocalNckikTheme.current
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(tokens.controlRadiusDp))
+        Modifier.fillMaxWidth().clip(tokens.controlShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp).padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .heightIn(min = 48.dp).padding(horizontal = NckikSpacing.xxs),
+        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp), tint = if (enabled) tokens.acInk else tokens.ctl)

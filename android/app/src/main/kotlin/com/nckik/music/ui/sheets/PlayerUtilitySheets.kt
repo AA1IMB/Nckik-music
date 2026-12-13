@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -60,13 +59,14 @@ import com.nckik.music.ui.components.GlassChoiceRow
 import com.nckik.music.ui.components.GlassDivider
 import com.nckik.music.ui.components.GlassModalSheet
 import com.nckik.music.ui.components.GlassSection
+import com.nckik.music.ui.components.GlassSheetHeader
 import com.nckik.music.ui.components.GlassSlider
 import com.nckik.music.ui.components.GlassTextButton
-import com.nckik.music.ui.components.glassOption
 import com.nckik.music.ui.librarySources
 import com.nckik.music.ui.streamQualityOptions
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikIcons
+import com.nckik.music.ui.theme.NckikSpacing
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -84,7 +84,7 @@ internal fun OutputDeviceSheet(
     val tokens = LocalNckikTheme.current
     UtilitySheet("音频输出", onDismiss) {
         GlassCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(NckikSpacing.md), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                 MediaVolumeControls(context)
                 GlassDivider()
                 GlassChoiceRow("在线音质", streamQuality, streamQualityOptions, onSelect = onQualityChange)
@@ -102,8 +102,8 @@ internal fun OutputDeviceSheet(
             if (devices.isEmpty()) Text("未检测到音频输出设备", color = tokens.ctl)
             devices.forEach { device ->
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = NckikSpacing.xxs),
+                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(NckikIcons.OutputDevice, null, tint = if (device.active) tokens.acInk else tokens.ctl)
@@ -197,7 +197,7 @@ internal fun SourceAccountSheet(
     onDismiss: () -> Unit,
 ) {
     UtilitySheet("音源与账号", onDismiss) {
-        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
             val active = accounts.selectedSource()
             MusicSourceId.entries.forEach { source ->
                 val selected = source == active
@@ -205,7 +205,7 @@ internal fun SourceAccountSheet(
                 AccountStatusRow(
                     source = source,
                     profile = accounts.profiles[source.id],
-                    modifier = Modifier.clip(RoundedCornerShape(tokens.cardRadiusDp))
+                    modifier = Modifier.clip(tokens.cardShape)
                         .selectable(selected, enabled = source in librarySources,
                             role = Role.RadioButton, onClick = { onSelect(source) }),
                     selected = selected,
@@ -238,10 +238,11 @@ internal fun AccountStatusRow(
     val details = if (account?.loggedIn == true) {
         listOf(status, account.nickname, account.vipLabel).filter { it.isNotBlank() }.joinToString(" · ")
     } else status
-    GlassCard(modifier, fill = if (selected) tokens.acInk.copy(alpha = .12f) else tokens.glassCard) {
+    Column(modifier.clip(tokens.controlShape)
+        .background(if (selected) tokens.acInk.copy(alpha = .12f) else tokens.badgeFill)) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = NckikSpacing.sm, vertical = NckikSpacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AccountAvatar(source, account, tokens.fg)
@@ -280,7 +281,7 @@ internal fun SleepTimerSheet(
             )
         }
         GlassCard {
-            Column(Modifier.padding(8.dp).selectableGroup()) {
+            Column(Modifier.padding(NckikSpacing.xs).selectableGroup()) {
                 listOf(0, 15, 30, 45, 60).forEach { minutes ->
                     TimerOption(
                         label = if (minutes == 0) "关闭" else "$minutes 分钟",
@@ -298,11 +299,9 @@ internal fun SleepTimerSheet(
 private fun TimerOption(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
     val tokens = LocalNckikTheme.current
     Row(
-        Modifier.fillMaxWidth().then(
-            if (selected) Modifier.glassOption(true) else Modifier.clip(RoundedCornerShape(tokens.controlRadiusDp)),
-        )
+        Modifier.fillMaxWidth().trackHighlight(selected)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            .heightIn(min = 48.dp).padding(horizontal = NckikSpacing.sm),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -322,11 +321,12 @@ private fun UtilitySheet(title: String, onDismiss: () -> Unit, content: @Composa
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        GlassSheetHeader(title, onDismiss = onDismiss)
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = NckikSpacing.page).padding(bottom = NckikSpacing.page),
+            verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         ) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
             content()
         }
     }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,17 +31,17 @@ import androidx.compose.ui.unit.dp
 import com.nckik.music.sources.LyricSearchCandidate
 import com.nckik.music.ui.LyricMatchSheetState
 import com.nckik.music.ui.MainViewModel
+import com.nckik.music.ui.components.GlassBadge
 import com.nckik.music.ui.components.GlassButton
 import com.nckik.music.ui.components.GlassCard
 import com.nckik.music.ui.components.GlassDivider
 import com.nckik.music.ui.components.GlassModalSheet
 import com.nckik.music.ui.components.GlassOutlinedButton
+import com.nckik.music.ui.components.GlassSheetHeader
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.GlassTextField
-import com.nckik.music.ui.components.glassOption
-import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.theme.LocalNckikTheme
-import com.nckik.music.ui.theme.NckikIcons
+import com.nckik.music.ui.theme.NckikSpacing
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,22 +58,17 @@ internal fun LyricMatchSheet(state: LyricMatchSheetState, viewModel: MainViewMod
                 list.scrollToItem(if (preview && list.firstVisibleItemIndex > 0) 1 else 0)
             }
         }
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = 18.dp)) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("在线配词", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("${state.track.title.ifBlank { "未知曲目" }} · ${state.track.artist.ifBlank { "未知艺人" }}",
-                        style = MaterialTheme.typography.bodySmall, color = tokens.ctl,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                SheetIconButton(NckikIcons.Close, "关闭在线配词", viewModel::dismissLyricMatch)
-            }
-            GlassDivider()
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.88f)) {
+            GlassSheetHeader(
+                "在线配词",
+                "${state.track.title.ifBlank { "未知曲目" }} · ${state.track.artist.ifBlank { "未知艺人" }}",
+                onDismiss = viewModel::dismissLyricMatch,
+            )
             // 搜索区和预览随候选一起滚动，横屏或键盘弹出时仍能访问全部操作。
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f), state = list,
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = NckikSpacing.page, vertical = NckikSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
             ) {
                 item(key = "search") { LyricSearchControls(state, viewModel) }
                 if (preview) {
@@ -82,7 +76,7 @@ internal fun LyricMatchSheet(state: LyricMatchSheetState, viewModel: MainViewMod
                 }
                 if (state.searching || state.applying || state.error != null || state.candidates.isEmpty()) {
                     item(key = "status") {
-                        Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Row(Modifier.padding(NckikSpacing.xs), horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
                             verticalAlignment = Alignment.CenterVertically) {
                             if (state.searching || state.applying) LyricProgress()
                             Text(when {
@@ -114,7 +108,7 @@ private fun LyricSearchControls(state: LyricMatchSheetState, viewModel: MainView
         focus.clearFocus()
         viewModel.searchLyricMatch()
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
         state.memoryLabel?.let { label ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
@@ -125,10 +119,10 @@ private fun LyricSearchControls(state: LyricMatchSheetState, viewModel: MainView
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
             GlassTextField(
                 value = state.query, onValueChange = viewModel::updateLyricMatchQuery,
-                label = { Text("歌名或艺人") }, modifier = Modifier.weight(1f), enabled = !state.applying,
+                shape = LocalNckikTheme.current.searchShape, label = { Text("歌名或艺人") }, modifier = Modifier.weight(1f), enabled = !state.applying,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { search() }),
             )
@@ -153,19 +147,19 @@ private fun LyricSearchControls(state: LyricMatchSheetState, viewModel: MainView
 private fun LyricPreview(state: LyricMatchSheetState, candidate: LyricSearchCandidate, onApply: () -> Unit) {
     val tokens = LocalNckikTheme.current
     GlassCard(fill = tokens.glassCardStrong) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Column(Modifier.padding(NckikSpacing.sm), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(candidate.track.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                LyricBadge(candidate.sourceLabel)
+                GlassBadge(candidate.sourceLabel)
                 if (!state.previewLyrics?.yrc.isNullOrBlank() || state.previewLines.any { !it.words.isNullOrEmpty() }) {
-                    LyricBadge("逐字")
+                    GlassBadge("逐字")
                 }
-                if (state.previewLines.any { !it.tr.isNullOrBlank() }) LyricBadge("双语")
+                if (state.previewLines.any { !it.tr.isNullOrBlank() }) GlassBadge("双语")
             }
             GlassDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
                 state.previewLines.take(4).forEach { line ->
                     Text(line.text, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
@@ -185,27 +179,19 @@ private fun LyricCandidateRow(
     val seconds = track.durationSec.toInt()
     val duration = if (seconds > 0) "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}" else "--:--"
     Row(
-        Modifier.fillMaxWidth().glassOption(selected).clickable(enabled = enabled && !loading, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().trackHighlight(selected).clickable(enabled = enabled && !loading, onClick = onClick)
+            .padding(horizontal = NckikSpacing.sm, vertical = NckikSpacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(track.title, style = MaterialTheme.typography.titleSmall, color = if (selected) tokens.acInk else tokens.fg,
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
+            Text(track.title, style = MaterialTheme.typography.titleMedium, color = if (selected) tokens.acInk else tokens.fg,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${track.artist.ifBlank { "未知艺人" }} · $duration", color = tokens.ctl,
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (loading) LyricProgress()
-        LyricBadge(candidate.sourceLabel)
+        GlassBadge(candidate.sourceLabel)
     }
-}
-
-@Composable
-private fun LyricBadge(text: String) {
-    val tokens = LocalNckikTheme.current
-    Text(text, Modifier.glassSurface(RoundedCornerShape(tokens.badgeRadiusDp), tokens.glassCardStrong)
-        .padding(horizontal = 7.dp, vertical = 3.dp),
-        style = MaterialTheme.typography.labelSmall, color = tokens.acInk, maxLines = 1)
 }
 
 @Composable

@@ -34,6 +34,7 @@ import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.rows
 import com.nckik.music.ui.text
 import com.nckik.music.ui.theme.LocalNckikTheme
+import com.nckik.music.ui.theme.NckikSpacing
 
 @Composable
 internal fun AddToPlaylistDialog(
@@ -81,8 +82,8 @@ internal fun AddToPlaylistDialog(
                         }
                         accountLists == null -> item {
                             Row(
-                                Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                Modifier.fillMaxWidth().padding(vertical = NckikSpacing.sm),
+                                horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -99,7 +100,7 @@ internal fun AddToPlaylistDialog(
                         else -> {
                             val lists = accountLists.data.orEmpty()
                             if (lists.isEmpty()) item {
-                                Text("暂无账号歌单", Modifier.padding(vertical = 8.dp), color = tokens.ctl)
+                                Text("暂无账号歌单", Modifier.padding(vertical = NckikSpacing.xs), color = tokens.ctl)
                             }
                             val error = failure
                             if (error?.code == SourceErrorCode.EXPIRED || error?.code == SourceErrorCode.UNAUTHENTICATED) {
@@ -121,11 +122,11 @@ internal fun AddToPlaylistDialog(
                             }
                         }
                     }
-                    item { GlassDivider(Modifier.padding(vertical = 10.dp)) }
+                    item { GlassDivider(Modifier.padding(vertical = NckikSpacing.xs)) }
                 }
                 item { Text("本地自建歌单", style = MaterialTheme.typography.titleSmall) }
                 if (localLists.isEmpty()) item {
-                    Text("暂无本地歌单", Modifier.padding(vertical = 8.dp), color = tokens.ctl)
+                    Text("暂无本地歌单", Modifier.padding(vertical = NckikSpacing.xs), color = tokens.ctl)
                 }
                 items(localLists) { list ->
                     CustomPlaylistRow(list, tracksById, enabled = enabled) {
@@ -148,7 +149,7 @@ internal fun AddToPlaylistDialog(
 private fun AccountPlaylistMessage(message: String, action: String, enabled: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(message, Modifier.weight(1f), color = LocalNckikTheme.current.ctl,

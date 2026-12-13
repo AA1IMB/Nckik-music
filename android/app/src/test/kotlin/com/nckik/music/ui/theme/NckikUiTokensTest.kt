@@ -1,7 +1,10 @@
 package com.nckik.music.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nckik.music.core.CustomTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -11,12 +14,25 @@ class NckikUiTokensTest {
     private val theme = NckikUiTokens(
         base = Color.Black, fg = Color.White, ctl = Color.White, panel = Color.DarkGray,
         veilA = Color.Black, veilB = Color.Black, ac = Color.Cyan, acInk = Color.Cyan,
-        acA1 = .34f, acA2 = .18f, isDark = true, radiusDp = 14.dp, coverRadiusDp = 17.5.dp,
+        acA1 = .34f, acA2 = .18f, isDark = true, radiusDp = 14.dp,
         blurScale = 1f, fontScale = 1f, customTheme = CustomTheme(),
     )
 
+    @Test
+    fun miniPlayerUsesConcentricInsetsAndReservesBothControls() {
+        with(MiniPlayerMetrics) {
+            assertEquals(9.dp, inset)
+            assertEquals(height, cover + inset * 2)
+            assertEquals(19.dp, theme.concentricRadius(theme.miniPlayerRadiusDp, inset))
+            assertTrue(sourceHeight - NckikSpacing.xxs * 2 >= 48.dp)
+            assertEquals(140.dp, stackHeight)
+            assertTrue(progress * 2 < inset)
+        }
+    }
+
     private fun radii(radius: Float) = with(theme.copy(radiusDp = radius.dp)) {
-        listOf(badgeRadiusDp, thumbRadiusDp, controlRadiusDp, cardRadiusDp, sheetRadiusDp)
+        listOf(badgeRadiusDp, thumbRadiusDp, controlRadiusDp, cardRadiusDp, searchRadiusDp,
+            coverRadiusDp, miniPlayerRadiusDp, dialogRadiusDp, sheetRadiusDp)
     }
 
     @Test
@@ -27,68 +43,90 @@ class NckikUiTokensTest {
     }
 
     @Test
-    fun materialPalettesKeepFrostedValuesAndIncreaseLiquidContrastInLowMotion() {
-        for (dark in listOf(true, false)) {
-            val normal = if (dark) theme else theme.copy(isDark = false, fg = Color.Black, panel = Color.White)
-            for (lowMotion in listOf(true, false)) {
-                val frost = normal.copy(lowMotion = lowMotion)
-                assertEquals(frost.panel.copy(alpha = if (dark) .78f else .84f), frost.glassSheet)
-                assertEquals(Color.White.copy(alpha = if (dark) .075f else .58f), frost.glassCard)
-                assertEquals(Color.White.copy(alpha = if (dark) .12f else .76f), frost.glassCardStrong)
-                assertEquals(Color.White.copy(alpha = if (dark) .18f else .82f), frost.glassBorderTop)
-                assertEquals(frost.fg.copy(alpha = if (dark) .05f else .10f), frost.glassBorderBottom)
-                assertEquals(Color.Black.copy(alpha = if (dark) .42f else .24f), frost.glassScrim)
-
-                val liquid = frost.copy(glassStyle = GlassStyle.Liquid)
-                assertTrue(liquid.isLiquidGlass)
-                assertTrue(liquid.glassBorderTop.alpha > frost.glassBorderTop.alpha)
-                assertTrue(liquid.glassCard.alpha < liquid.glassCardStrong.alpha)
-                assertTrue(liquid.glassSheet.alpha < frost.glassSheet.alpha)
-                if (lowMotion) {
-                    val moving = liquid.copy(lowMotion = false)
-                    assertTrue(liquid.glassSheet.alpha > moving.glassSheet.alpha)
-                    assertTrue(liquid.glassCard.alpha > moving.glassCard.alpha)
-                    assertTrue(liquid.glassCardStrong.alpha > moving.glassCardStrong.alpha)
-                } else {
-                    assertEquals(liquid.panel.copy(alpha = if (dark) .58f else .66f), liquid.glassSheet)
-                    assertEquals(Color.White.copy(alpha = if (dark) .06f else .40f), liquid.glassCard)
-                    assertEquals(Color.White.copy(alpha = if (dark) .11f else .56f), liquid.glassCardStrong)
-                }
-            }
-        }
-    }
-
-    @Test
     fun radiusLimitsAndDefault() {
-        assertEquals(listOf(4.dp, 6.dp, 8.dp, 10.dp, 18.dp), radii(6f))
-        assertEquals(listOf(8.dp, 14.dp, 20.dp, 24.dp, 30.dp), radii(22f))
-        val defaults = radii(14f)
-        listOf(5.6f, 9.1f, 14f, 16f, 24f).forEachIndexed { index, expected ->
-            assertEquals(expected, defaults[index].value, .001f)
-        }
+        assertEquals(listOf(4, 6, 8, 10, 12, 12, 16, 18, 20).map { it.dp }, radii(6f))
+        assertEquals(listOf(6, 10, 16, 20, 20, 24, 28, 28, 32).map { it.dp }, radii(14f))
+        assertEquals(listOf(9, 15, 22, 26, 28, 30, 34, 34, 38).map { it.dp }, radii(22f))
+        assertEquals(radii(6f), radii(-10f))
+        assertEquals(radii(22f), radii(42f))
     }
 
     @Test
     fun radiiStayOrderedAndNeverShrink() {
         var previous = radii(6f)
-        for (step in 60..220) {
+        for (step in 61..220) {
             val current = radii(step / 10f)
-            val (badge, thumb, control, card, sheet) = current
-            assertTrue(badge < thumb && thumb <= control && control <= card && card <= sheet)
-            assertTrue(previous.zip(current).all { (before, after) -> before <= after })
+            assertTrue(current.zipWithNext().all { (inner, outer) -> inner <= outer })
+            assertTrue(previous.zip(current).all { (before, after) -> before < after })
             previous = current
         }
     }
 
     @Test
-    fun glassPaletteFollowsThemeMode() {
-        val day = theme.copy(isDark = false, fg = Color.Black, panel = Color.White)
-        assertEquals(theme.panel.copy(alpha = .78f), theme.glassSheet)
-        assertEquals(day.panel.copy(alpha = .84f), day.glassSheet)
-        for (tokens in listOf(theme, day)) {
-            assertTrue(tokens.glassCard.alpha < tokens.glassCardStrong.alpha)
-            assertTrue(tokens.glassBorderTop.alpha > tokens.glassBorderBottom.alpha)
+    fun concentricCornersRespectBothLimits() {
+        with(theme) {
+            assertEquals(20.dp, concentricRadius(28.dp, 8.dp))
+            assertEquals(28.dp, concentricRadius(28.dp, 0.dp))
+            assertEquals(28.dp, concentricRadius(28.dp, (-4).dp))
+            assertEquals(badgeRadiusDp, concentricRadius(28.dp, 40.dp))
+            assertEquals(2.dp, concentricRadius(2.dp, 40.dp))
+            assertEquals(0.dp, concentricRadius(0.dp, 1.dp))
+            assertEquals(cardShape, concentricShape(miniPlayerRadiusDp, NckikSpacing.xs))
         }
+    }
+
+    @Test
+    fun palettesKeepDepthTintAndIncreaseContrastInLowMotion() {
+        val day = theme.copy(isDark = false, fg = Color.Black, panel = Color.White)
         assertTrue(day.glassScrim.alpha < theme.glassScrim.alpha)
+        for (normal in listOf(theme, day)) {
+            val liquid = normal.copy(glassStyle = GlassStyle.Liquid)
+            assertEquals(if (normal.isDark) .20f else .36f, liquid.glassFloating.alpha, .003f)
+            assertTrue(liquid.glassBorderTop.alpha > normal.glassBorderTop.alpha)
+            assertTrue(liquid.glassFloating.alpha < normal.glassFloating.alpha)
+            for (tokens in listOf(normal, liquid)) {
+                fun colors(t: NckikUiTokens) = with(t) {
+                    listOf(glassCard, glassCardStrong, glassFloating, glassSheet, glassElevated)
+                }
+                val moving = colors(tokens)
+                val still = colors(tokens.copy(lowMotion = true))
+                assertTrue(tokens.copy(lowMotion = true).glassFloating.alpha >= .83f)
+                assertTrue(moving.zip(still).all { (a, b) -> a.alpha < b.alpha })
+                assertTrue(moving.zip(colors(tokens.copy(ac = Color.Red))).all { (a, b) -> a != b })
+                for (palette in listOf(moving, still)) {
+                    assertTrue(palette.zipWithNext().all { (a, b) -> a.alpha < b.alpha })
+                }
+                assertTrue(tokens.glassBorderTop.alpha > tokens.glassBorderBottom.alpha)
+                assertTrue(tokens.badgeFill.alpha < tokens.glassCardStrong.alpha)
+            }
+        }
+    }
+
+    @Test
+    fun selectedTextKeepsContrastOnNeutralPanels() {
+        val gray = Color(0xFF696973)
+        val dark = Color(0xFF19191D)
+        val light = Color(0xFFF3F3F7)
+        val night = glassInk(gray, Color.White, dark)
+        val day = glassInk(gray, Color.Black, light)
+        assertTrue((night.luminance() + .05f) / (dark.luminance() + .05f) >= 8f)
+        assertTrue((light.luminance() + .05f) / (day.luminance() + .05f) >= 8f)
+        assertEquals(Color.Cyan, glassInk(Color.Cyan, Color.White, dark))
+    }
+
+    @Test
+    fun typographyScalesChineseLineHeightsWithText() {
+        for (scale in listOf(.85f, 1f, 1.25f)) {
+            with(systemTypography(scale)) {
+                val styles = listOf(headlineLarge, headlineSmall, titleLarge, titleMedium, titleSmall,
+                    bodyMedium, bodySmall, labelLarge, labelMedium, labelSmall)
+                assertEquals(listOf(32, 22, 22, 16, 15, 14, 13, 14, 12, 11).map { it.sp * scale },
+                    styles.map { it.fontSize })
+                assertEquals(listOf(38, 28, 28, 22, 20, 20, 18, 18, 16, 14).map { it.sp * scale },
+                    styles.map { it.lineHeight })
+                assertEquals(listOf(700, 600, 700, 600, 500, 400, 400, 500, 500, 500).map { FontWeight(it) },
+                    styles.map { it.fontWeight })
+            }
+        }
     }
 }
