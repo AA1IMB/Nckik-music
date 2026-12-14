@@ -497,7 +497,14 @@ private fun LibrarySourcePage(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val horizontalPadding = NckikSpacing.page
         val columnGap = NckikSpacing.md
-        val cardSize = ((maxWidth - horizontalPadding * 2 - columnGap) / 2).coerceIn(1.dp, 220.dp)
+        // 折叠屏、平板或横屏时自动扩展至 3~4 列，手机竖屏保持 2 列。
+        val availableWidth = (maxWidth - horizontalPadding * 2).coerceAtLeast(1.dp)
+        val columns = when {
+            availableWidth >= 820.dp -> 4
+            availableWidth >= 560.dp -> 3
+            else -> 2
+        }
+        val cardSize = ((availableWidth - columnGap * (columns - 1)) / columns).coerceIn(1.dp, 220.dp)
         LazyColumn(
             state = scrollState,
             modifier = Modifier.fillMaxSize(),
@@ -558,7 +565,7 @@ private fun LibrarySourcePage(
                     )
                 }
             }
-            items(featuredCards.chunked(2), key = { it.first().id }) { cards ->
+            items(featuredCards.chunked(columns), key = { it.first().id }) { cards ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = horizontalPadding),
                     horizontalArrangement = Arrangement.spacedBy(columnGap),

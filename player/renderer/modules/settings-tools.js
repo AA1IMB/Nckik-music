@@ -49,11 +49,11 @@ function applyImportedBackup(result) {
   saveTimer = null;
   const old = S.settings;
   const track = curTrack();
-  const previousBilBinding = bilLyricBindingOf(track);
+  const previousBinding = lyricBindingOf(track);
   S.settings = { ...old, ...result.settings, playlist: old.playlist };
   clearLyricPrefetch();
-  if (isBil(track) && (old.bilAutoLyric !== S.settings.bilAutoLyric
-      || JSON.stringify(previousBilBinding) !== JSON.stringify(bilLyricBindingOf(track)))) {
+  if (track && (old.bilAutoLyric !== S.settings.bilAutoLyric
+      || JSON.stringify(previousBinding) !== JSON.stringify(lyricBindingOf(track)))) {
     void readPlaybackLyrics(track, loadSeq, true).catch(() => {});
   }
   if (result.mode === 'overwrite' || (themeFont.filePath && !themeFont.face)) resetThemeFont();
@@ -244,6 +244,7 @@ function bindLanTransfer() {
         pending = null;
         if (receivedKind === 'theme') {
           S.settings.customTheme = result.theme;
+          if (result.glassStyle) S.settings.glassStyle = NckikCore.theme.normalizeGlassStyle(result.glassStyle);
           applyTheme();
           saveSettings();
           if (S.listsDirty) saveUserLists();

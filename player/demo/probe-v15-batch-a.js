@@ -448,8 +448,8 @@ async function probeFallbacks() {
   await js('closePops(); stopPlayback(); void 0');
 }
 
-const backupKeys = ['theme', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
-  'quality', 'lyricTrans', 'lyricOffsets', 'bilAutoLyric', 'bilLyricBindings', 'closeAction', 'taskbarProgress', 'lowMotion', 'dlyrLocked',
+const backupKeys = ['theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
+  'quality', 'lyricTrans', 'lyricOffsets', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings', 'closeAction', 'taskbarProgress', 'lowMotion', 'dlyrLocked',
   'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp', 'rgBypassBitPerfect',
   'autoSyncDirs', 'autoSourceFallback'];
 

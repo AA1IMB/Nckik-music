@@ -16,11 +16,14 @@ import com.nckik.music.core.Palette
 import com.nckik.music.core.Queue
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.AppSettingsState
+import com.nckik.music.data.BindingSaveResult
 import com.nckik.music.data.LocalLibraryScanner
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.data.LyricLine
 import com.nckik.music.data.LyricMatchStore
 import com.nckik.music.data.toOnlineTrack
+import com.nckik.music.data.trackSourceId
+import com.nckik.music.sources.OnlineTrack
 import com.nckik.music.sources.SourceRegistry
 import com.nckik.music.sources.coverUrl
 import com.nckik.music.sources.toLyricLines
@@ -172,6 +175,47 @@ class PlaybackController(
         player.playWhenReady = playWhenReady
     }
 
+    /** 弱网或在线取流失败时原地重试当前曲目。 */
+    fun retryCurrentTrack() {
+        val player = controller ?: return
+        val queue = PlaybackService.queueFlow.value
+        val index = player.currentMediaItemIndex
+        val track = queue.getOrNull(index)
+        if (track != null && track.isOnline && queue.size == player.mediaItemCount && track.id == player.currentMediaItem?.mediaId) {
+            val positionMs = player.currentPosition.coerceAtLeast(0L)
+            player.setMediaItems(queue.map(PlaybackService::requestItem), index, positionMs)
+            player.prepare()
+            player.play()
+        } else if (player.mediaItemCount > 0) {
+            player.prepare()
+            player.play()
+        }
+    }
+
+    /** 在播放队列内调整曲目顺序（不中断当前播放，提交前校验队列快照与曲目身份一致）。 */
+    fun moveQueueItem(fromIndex: Int, toIndex: Int, expectedTrackId: String? = null) {
+        val player = controller ?: return
+        val queue = PlaybackService.queueFlow.value
+        val count = player.mediaItemCount
+        if (count != queue.size || fromIndex == toIndex || fromIndex !in 0 until count || toIndex !in 0 until count) return
+        if (expectedTrackId != null) {
+            if (queue[fromIndex].id != expectedTrackId || player.getMediaItemAt(fromIndex).mediaId != expectedTrackId) return
+        }
+        player.moveMediaItem(fromIndex, toIndex)
+    }
+
+    /** 从当前播放队列移除指定位置曲目（提交前校验队列快照与曲目身份一致）。 */
+    fun removeQueueItem(index: Int, expectedTrackId: String? = null) {
+        val player = controller ?: return
+        val queue = PlaybackService.queueFlow.value
+        val count = player.mediaItemCount
+        if (count != queue.size || index !in 0 until count) return
+        if (expectedTrackId != null) {
+            if (queue[index].id != expectedTrackId || player.getMediaItemAt(index).mediaId != expectedTrackId) return
+        }
+        player.removeMediaItem(index)
+    }
+
     fun play() {
         val player = controller ?: return
         if (player.mediaItemCount == 0) return
@@ -267,6 +311,13 @@ class PlaybackController(
         if (mutableState.value.currentTrack?.id == trackId) reloadLyrics()
     }
 
+    /** 备份导入或扫描重绑后失效受影响曲目的内存歌词覆盖，并在命当前播放曲目时立即重载。 */
+    internal fun invalidateLyrics(trackIds: Set<String>) {
+        if (closed || trackIds.isEmpty()) return
+        for (id in trackIds) lyricOverrides.remove(id)
+        if (mutableState.value.currentTrack?.id in trackIds) reloadLyrics()
+    }
+
     private fun reloadLyrics() {
         lyricJob?.cancel()
         lyricJob = null
@@ -333,8 +384,13 @@ class PlaybackController(
         val queue = PlaybackService.queueFlow.value
         val index = player?.currentMediaItemIndex ?: -1
         val id = player?.currentMediaItem?.mediaId
-        val track = queue.getOrNull(index)?.takeIf { it.id == id }
         val previous = mutableState.value
+        // 移动/移除队列曲目时 MediaController 索引与 queueFlow 可能存在短暂异步差，按 mediaId 保底定位避免误清空当前曲目资源。
+        val track = queue.getOrNull(index)?.takeIf { it.id == id }
+            ?: id?.let { mediaId ->
+                previous.currentTrack?.takeIf { it.id == mediaId }
+                    ?: queue.firstOrNull { it.id == mediaId }
+            }
         val sameTrack = previous.currentTrack == track
         mutableState.value = previous.copy(
             isConnected = player != null,
@@ -454,6 +510,27 @@ class PlaybackController(
             automatic = {
                 sourceRegistry.autoMatchLyrics(track).takeIf { it.ok }?.data
                     ?.toLyricLines(track.startSec ?: 0.0).orEmpty()
+            },
+            resolveCandidate = { binding ->
+                // 跨端备份导入的轻量配词绑定（无离线正文）按 candidateId 懒加载并落盘缓存。
+                val candId = binding.candidateId ?: return@resolvePlaybackLyrics emptyList()
+                val sourceId = candId.trackSourceId()
+                if (sourceId == "local") return@resolvePlaybackLyrics emptyList()
+                val candidate = OnlineTrack(
+                    id = candId,
+                    sourceId = sourceId,
+                    title = binding.candidateTitle ?: track.title,
+                    artist = binding.candidateArtist ?: track.artist,
+                )
+                val resolved = sourceRegistry.fetchCandidateLyrics(candidate).takeIf { it.ok }?.data
+                    ?: return@resolvePlaybackLyrics emptyList()
+                val effective = if (binding.saveTr) resolved else resolved.copy(tr = "")
+                val lines = effective.toLyricLines(track.startSec ?: 0.0)
+                if (lines.isNotEmpty() && lyricMatches.saveResolvedForBinding(track.id, binding, effective) == BindingSaveResult.STALE) {
+                    // 联网期间用户已修改、切换译文或清除该曲目配词，丢弃过期结果；若仅磁盘缓存写入失败仍正常显示歌词。
+                    return@resolvePlaybackLyrics emptyList()
+                }
+                lines
             },
         )
 

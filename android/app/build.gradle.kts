@@ -30,8 +30,8 @@ android {
         applicationId = "com.nckik.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19004
-        versionName = "1.9.0-beta.5"
+        versionCode = 19005
+        versionName = "1.9.0-beta.6"
     }
 
     buildFeatures {

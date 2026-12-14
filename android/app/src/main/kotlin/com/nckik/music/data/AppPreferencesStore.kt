@@ -26,19 +26,8 @@ import kotlinx.serialization.json.put
 
 typealias UserLists = JsonObject
 
-// 跨端编解码器会过滤白名单外的设置，仅在 Android 端补回经过校验的材质字段。
-private fun JsonObject.withGlassStyle(settings: JsonObject): JsonObject {
-    val style = settings["glassStyle"] as? JsonPrimitive ?: return this
-    if (!style.isString || (style.content != "liquid" && style.content != "frosted")) return this
-    val common = getValue("settings") as JsonObject
-    return JsonObject(this + ("settings" to JsonObject(common + ("glassStyle" to style))))
-}
-
-internal fun decodeAndroidBackup(text: String): JsonObject {
-    val backup = PlaylistCodec.decodeBackup(text)
-    val raw = Json.parseToJsonElement(text.removePrefix("\uFEFF")) as JsonObject
-    return backup.withGlassStyle(raw.getValue("settings") as JsonObject)
-}
+// 共享核心 PlaylistCodec 已原生支持 glassStyle / hires / lyricBindings，无需额外旁路补丁。
+internal fun decodeAndroidBackup(text: String): JsonObject = PlaylistCodec.decodeBackup(text)
 
 /** 读写包含阻塞 I/O，请在后台线程调用。 */
 class AppPreferencesStore internal constructor(private val directory: File) {
@@ -117,6 +106,15 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     fun removeTrackFromCustomPlaylist(listId: String, trackId: String): UserLists =
         updatePlaylist(listId) { tracks, _ -> tracks.filterNot { it["id"] == JsonPrimitive(trackId) } }
 
+    fun renameCustomPlaylist(listId: String, name: String): UserLists = updateUserLists("playlists") { playlists, now ->
+        val title = name.trim().take(60)
+        require(title.isNotEmpty())
+        playlists.map { playlist ->
+            if (playlist["id"] != JsonPrimitive(listId)) playlist
+            else JsonObject(playlist + mapOf("name" to JsonPrimitive(title), "updatedAt" to now))
+        }
+    }
+
     fun deleteCustomPlaylist(listId: String): UserLists = updateUserLists("playlists") { playlists, _ ->
         playlists.filterNot { it["id"] == JsonPrimitive(listId) }
     }
@@ -161,20 +159,28 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         write(LIBRARY, trackListSerializer, tracks)
     }
 
-    fun exportBackupJson(tracks: List<LocalTrack>): String = synchronized(lock) {
-        val settings = toBackupSettings(loadSettings())
+    fun exportBackupJson(tracks: List<LocalTrack>, lyricBindings: JsonObject? = null): String = synchronized(lock) {
+        val baseSettings = toBackupSettings(loadSettings())
+        val settings = if (lyricBindings != null && lyricBindings.isNotEmpty()) {
+            JsonObject(baseSettings + ("lyricBindings" to lyricBindings))
+        } else baseSettings
         PlaylistCodec.createBackup(
             appVersion = BuildConfig.VERSION_NAME,
             exportedAt = System.currentTimeMillis(),
             settings = settings,
             userLists = loadUserLists(),
             library = backupLibrary(tracks),
-        ).withGlassStyle(settings).toString()
+        ).toString()
     }
 
-    fun importBackupJson(rawJson: String, tracks: List<LocalTrack>): JsonObject = synchronized(lock) {
+    fun importBackupJson(
+        rawJson: String,
+        tracks: List<LocalTrack>,
+        onLyricBindings: ((JsonObject) -> Unit)? = null,
+    ): JsonObject = synchronized(lock) {
         val backup = decodeAndroidBackup(rawJson)
-        val incomingLists = bindLocalTracks(backup.getValue("userLists") as JsonObject, tracks)
+        val library = backupLibrary(tracks)
+        val incomingLists = PlaylistCodec.bindBackupLocalTracks(backup.getValue("userLists") as JsonObject, library)
         val current = loadSettings()
         val incomingSettings = backup.getValue("settings") as JsonObject
         val merged = PlaylistCodec.mergeBackupSettings(toBackupSettings(current), incomingSettings, "merge")
@@ -182,17 +188,41 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         val nextLists = PlaylistCodec.mergeUserLists(loadUserLists(), incomingLists)
         saveUserLists(nextLists)
         saveSettings(nextSettings)
+        val combinedBindings = linkedMapOf<String, JsonObject>()
+        // 统一按 updatedAt 择新合并旧版 bilLyricBindings 与全来源 lyricBindings，避免较旧记录覆盖较新的清除/绑定。
+        fun mergeSourceMap(source: JsonObject?) {
+            val normalized = PlaylistCodec.normalizeLyricBindings(source, allowLocalPath = false)
+            for ((k, raw) in normalized) {
+                val row = raw as? JsonObject ?: continue
+                val incomingAt = (row["updatedAt"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+                val prevAt = (combinedBindings[k]?.get("updatedAt") as? JsonPrimitive)?.doubleOrNull ?: -1.0
+                if (combinedBindings[k] == null || incomingAt >= prevAt) {
+                    combinedBindings[k] = row
+                }
+            }
+        }
+        mergeSourceMap(merged["bilLyricBindings"] as? JsonObject)
+        mergeSourceMap(merged["lyricBindings"] as? JsonObject)
+        if (combinedBindings.isNotEmpty()) {
+            val rebound = PlaylistCodec.bindBackupLyricBindings(JsonObject(combinedBindings), library)
+            onLyricBindings?.invoke(rebound)
+        }
         PlaylistCodec.backupSummary(backup)
     }
 
     fun exportThemeJson(): String = synchronized(lock) {
-        Theme.encodeThemeFile(loadSettings().customTheme, BuildConfig.VERSION_NAME)
+        val current = loadSettings()
+        Theme.encodeThemeFile(current.customTheme, BuildConfig.VERSION_NAME, current.glassStyle)
     }
 
     fun importThemeJson(rawJson: String): CustomTheme = synchronized(lock) {
-        val theme = Theme.decodeThemeFile(rawJson)
-        saveSettings(loadSettings().copy(customTheme = theme))
-        theme
+        val decoded = Theme.decodeThemePackage(rawJson)
+        val current = loadSettings()
+        saveSettings(current.copy(
+            customTheme = decoded.theme,
+            glassStyle = decoded.glassStyle ?: current.glassStyle,
+        ))
+        decoded.theme
     }
 
     private fun toBackupSettings(settings: AppSettingsState): JsonObject = buildJsonObject {
@@ -255,7 +285,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         bindLocalTracks(lists, tracks).also { if (it != lists) saveUserLists(it) }
     }
 
-    private fun backupLibrary(tracks: List<LocalTrack>): List<JsonObject> = tracks.map { track ->
+    internal fun backupLibrary(tracks: List<LocalTrack>): List<JsonObject> = tracks.map { track ->
         buildJsonObject {
             put("path", track.id)
             put("title", track.title)

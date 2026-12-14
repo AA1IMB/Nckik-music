@@ -1,5 +1,6 @@
 package com.nckik.music.data
 
+import com.nckik.music.core.PlaylistCodec
 import com.nckik.music.sources.LyricSearchCandidate
 import com.nckik.music.sources.ResolvedLyrics
 import java.io.File
@@ -10,17 +11,27 @@ import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
 
 @Serializable
 data class LyricMatch(
     val lyrics: ResolvedLyrics = ResolvedLyrics(),
+    val trackId: String? = null,
     val candidateId: String? = null,
     val candidateTitle: String? = null,
     val candidateArtist: String? = null,
     val sourceLabel: String? = null,
+    val saveTr: Boolean = true,
     val cleared: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
+
+enum class BindingSaveResult { SAVED, STALE, IO_FAILED }
 
 internal fun lyricDigest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -61,12 +72,182 @@ class LyricMatchStore(filesDir: File, private val capacity: Int = 500) {
     fun saveMatch(trackId: String, lyrics: ResolvedLyrics, candidate: LyricSearchCandidate? = null) {
         require(lyrics.lrc.isNotBlank() || lyrics.yrc.isNotBlank())
         write(trackId, LyricMatch(
-            lyrics = lyrics, candidateId = candidate?.track?.id, candidateTitle = candidate?.track?.title,
-            candidateArtist = candidate?.track?.artist, sourceLabel = candidate?.sourceLabel,
+            lyrics = lyrics, trackId = trackId, candidateId = candidate?.track?.id,
+            candidateTitle = candidate?.track?.title, candidateArtist = candidate?.track?.artist,
+            sourceLabel = candidate?.sourceLabel,
         ))
     }
 
-    fun saveCleared(trackId: String) = write(trackId, LyricMatch(cleared = true))
+    @Synchronized
+    fun saveResolvedForBinding(trackId: String, binding: LyricMatch, lyrics: ResolvedLyrics): BindingSaveResult {
+        if (lyrics.lrc.isBlank() && lyrics.yrc.isBlank()) return BindingSaveResult.STALE
+        val current = loadWithoutTouch(trackId) ?: return BindingSaveResult.STALE
+        // 仅当磁盘记录仍与发起懒加载时的绑定完全一致（含 saveTr）时才回写，防止过期请求覆盖用户新配词或清除操作。
+        if (current.cleared ||
+            current.candidateId != binding.candidateId ||
+            current.updatedAtMs != binding.updatedAtMs ||
+            current.saveTr != binding.saveTr
+        ) {
+            return BindingSaveResult.STALE
+        }
+        return try {
+            write(trackId, current.copy(trackId = trackId, lyrics = lyrics, cleared = false))
+            BindingSaveResult.SAVED
+        } catch (_: IOException) {
+            // 磁盘空间不足等 I/O 失败仅跳过持久化缓存，不影响本次正常播放展示歌词。
+            BindingSaveResult.IO_FAILED
+        }
+    }
+
+    fun saveCleared(trackId: String) = write(trackId, LyricMatch(trackId = trackId, cleared = true))
+
+    @Synchronized
+    fun exportBindings(knownTrackIds: Collection<String> = emptyList()): JsonObject {
+        val digestToId = if (knownTrackIds.isEmpty()) emptyMap() else knownTrackIds.associateBy(::lyricDigest)
+        return PlaylistCodec.normalizeLyricBindings(buildJsonObject {
+            for (target in entries()) {
+                val entry = try {
+                    json.decodeFromString(LyricMatch.serializer(), target.readText())
+                } catch (_: IOException) {
+                    continue
+                } catch (_: SerializationException) {
+                    continue
+                }
+                // 兼容早期未落盘 trackId 的配词记录：按文件名摘要反查已知曲目 ID 并回填迁移。
+                val key = entry.trackId?.takeIf(String::isNotBlank)
+                    ?: digestToId[target.nameWithoutExtension]?.also { resolvedId ->
+                        write(resolvedId, entry.copy(trackId = resolvedId))
+                    }
+                    ?: continue
+                val row = if (entry.cleared) {
+                    buildJsonObject {
+                        put("disabled", true)
+                        put("updatedAt", entry.updatedAtMs)
+                    }
+                } else {
+                    val candId = entry.candidateId?.takeIf(String::isNotBlank) ?: continue
+                    buildJsonObject {
+                        put("key", candId)
+                        put("saveTr", entry.saveTr)
+                        put("title", entry.candidateTitle.orEmpty())
+                        put("artist", entry.candidateArtist.orEmpty())
+                        put("sourceLabel", entry.sourceLabel.orEmpty())
+                        put("updatedAt", entry.updatedAtMs)
+                    }
+                }
+                PlaylistCodec.normalizeLyricBinding(row)?.let { put(key, it) }
+            }
+        }, allowLocalPath = true)
+    }
+
+    @Synchronized
+    fun importBindings(bindings: JsonObject, updatedOut: MutableSet<String>? = null): Set<String> =
+        importBindingsInternal(bindings, evict = true, updatedOut = updatedOut)
+
+    private fun importBindingsInternal(
+        bindings: JsonObject,
+        evict: Boolean,
+        updatedOut: MutableSet<String>?,
+    ): Set<String> {
+        val cleaned = PlaylistCodec.normalizeLyricBindings(bindings, allowLocalPath = true)
+        val updated = linkedSetOf<String>()
+        for ((trackId, raw) in cleaned) {
+            val row = raw as? JsonObject ?: continue
+            val incomingTime = (row["updatedAt"] as? JsonPrimitive)?.doubleOrNull?.toLong()?.coerceAtLeast(0L) ?: 0L
+            val existing = loadWithoutTouch(trackId)
+            if (existing != null && incomingTime < existing.updatedAtMs) continue
+            val disabled = (row["disabled"] as? JsonPrimitive)?.booleanOrNull == true
+            if (disabled) {
+                write(trackId, LyricMatch(trackId = trackId, cleared = true, updatedAtMs = incomingTime), evict = evict) {
+                    updated += trackId
+                    updatedOut?.add(trackId)
+                }
+            } else {
+                val candId = (row["key"] as? JsonPrimitive)?.content ?: continue
+                val saveTr = (row["saveTr"] as? JsonPrimitive)?.booleanOrNull != false
+                val keepLyrics = if (existing != null && !existing.cleared && existing.candidateId == candId && existing.saveTr == saveTr) {
+                    existing.lyrics
+                } else ResolvedLyrics()
+                write(trackId, LyricMatch(
+                    lyrics = keepLyrics,
+                    trackId = trackId,
+                    candidateId = candId,
+                    candidateTitle = (row["title"] as? JsonPrimitive)?.content?.takeIf(String::isNotBlank),
+                    candidateArtist = (row["artist"] as? JsonPrimitive)?.content?.takeIf(String::isNotBlank),
+                    sourceLabel = (row["sourceLabel"] as? JsonPrimitive)?.content?.takeIf(String::isNotBlank),
+                    saveTr = saveTr,
+                    cleared = false,
+                    updatedAtMs = incomingTime,
+                ), evict = evict) {
+                    updated += trackId
+                    updatedOut?.add(trackId)
+                }
+            }
+        }
+        return updated
+    }
+
+    /** 曲库扫描完成后，将此前导入但尚未落地的 local:<sha256> 指纹记录重新绑定至本机曲目 ID。 */
+    @Synchronized
+    fun rebindLocalBindings(library: Iterable<JsonObject>, updatedOut: MutableSet<String>? = null): Set<String> {
+        val portableRows = linkedMapOf<String, JsonObject>()
+        for (target in entries()) {
+            val entry = try {
+                json.decodeFromString(LyricMatch.serializer(), target.readText())
+            } catch (_: IOException) {
+                continue
+            } catch (_: SerializationException) {
+                continue
+            }
+            val key = entry.trackId ?: continue
+            if (!PORTABLE_LOCAL_ID.matches(key)) continue
+            val row = if (entry.cleared) {
+                buildJsonObject {
+                    put("disabled", true)
+                    put("updatedAt", entry.updatedAtMs)
+                }
+            } else {
+                val candId = entry.candidateId?.takeIf(String::isNotBlank) ?: continue
+                buildJsonObject {
+                    put("key", candId)
+                    put("saveTr", entry.saveTr)
+                    put("title", entry.candidateTitle.orEmpty())
+                    put("artist", entry.candidateArtist.orEmpty())
+                    put("sourceLabel", entry.sourceLabel.orEmpty())
+                    put("updatedAt", entry.updatedAtMs)
+                }
+            }
+            PlaylistCodec.normalizeLyricBinding(row)?.let { portableRows[key] = it }
+        }
+        if (portableRows.isEmpty()) return emptySet()
+        val rebound = PlaylistCodec.bindBackupLyricBindings(JsonObject(portableRows), library)
+        val resolvedBindings = buildJsonObject {
+            for ((key, value) in rebound) {
+                if (!PORTABLE_LOCAL_ID.matches(key)) put(key, value)
+            }
+        }
+        if (resolvedBindings.isEmpty()) return emptySet()
+        // 视为同记录键迁移：先不触发容量淘汰，待已解析的旧指纹文件清理完毕后再统一检查容量，避免满载时误删无关曲目。
+        val updated = importBindingsInternal(resolvedBindings, evict = false, updatedOut = updatedOut)
+        val protectedFiles = updated.mapTo(hashSetOf()) { file(it) }
+        for (portableKey in portableRows.keys) {
+            if (portableKey !in rebound) remove(portableKey)
+        }
+        evictExcessLocked(protectedFiles)
+        return updated
+    }
+
+    private fun loadWithoutTouch(trackId: String): LyricMatch? {
+        val target = file(trackId)
+        if (!target.isFile) return null
+        return try {
+            json.decodeFromString(LyricMatch.serializer(), target.readText())
+        } catch (_: IOException) {
+            null
+        } catch (_: SerializationException) {
+            null
+        }
+    }
 
     @Synchronized
     fun remove(trackId: String) {
@@ -83,7 +264,7 @@ class LyricMatchStore(filesDir: File, private val capacity: Int = 500) {
     }
 
     @Synchronized
-    private fun write(trackId: String, entry: LyricMatch) {
+    private fun write(trackId: String, entry: LyricMatch, evict: Boolean = true, onCommitted: (() -> Unit)? = null) {
         Files.createDirectories(directory.toPath())
         val target = file(trackId)
         val pending = File.createTempFile("match-", ".tmp", directory)
@@ -93,14 +274,24 @@ class LyricMatchStore(filesDir: File, private val capacity: Int = 500) {
                 it.fd.sync()
             }
             Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            // 原子替换完成后立即回调记录已提交曲目 ID，避免后续缓存淘汰 I/O 异常导致调用方漏失效内存覆盖。
+            onCommitted?.invoke()
             touch(target)
-            val files = entries()
-            if (files.size > capacity) {
-                files.filterNot { it == target }.sortedBy { it.lastModified() }
-                    .take(files.size - capacity).forEach { Files.deleteIfExists(it.toPath()) }
-            }
+            if (evict) evictExcessLocked(setOf(target))
         } finally {
             pending.delete()
         }
+    }
+
+    private fun evictExcessLocked(keep: Set<File>) {
+        val files = entries()
+        if (files.size > capacity) {
+            files.filterNot { it in keep }.sortedBy { it.lastModified() }
+                .take(files.size - capacity).forEach { runCatching { Files.deleteIfExists(it.toPath()) } }
+        }
+    }
+
+    private companion object {
+        val PORTABLE_LOCAL_ID = Regex("^local:[a-f0-9]{64}$")
     }
 }

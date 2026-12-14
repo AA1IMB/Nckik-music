@@ -118,6 +118,7 @@ internal fun String.trimWire(): String = trim(Char::isWireSpace)
 object Theme {
     const val THEME_SCHEMA = "nckik-theme"
     const val THEME_SCHEMA_VERSION = 1
+    val GLASS_STYLES = listOf("frosted", "liquid")
     private const val TEXT_MIN_BG = 4.5
     private const val DARK = "#000000"
     private const val LIGHT = "#ffffff"
@@ -302,16 +303,23 @@ object Theme {
     internal fun portableTheme(raw: JsonElement?): JsonObject =
         JsonObject(codecJson.encodeToJsonElement(normalizeCustomTheme(raw)).jsonObject - setOf("bgImage", "fontFile"))
 
-    fun encodeThemeFile(customTheme: CustomTheme, appVersion: String = ""): String =
-        encodeThemeFile(codecJson.encodeToJsonElement(customTheme), appVersion)
+    fun normalizeGlassStyle(value: String?): String = if (value in GLASS_STYLES) value!! else "frosted"
 
-    fun encodeThemeFile(raw: JsonElement?, appVersion: String = ""): String =
-        codecJson.encodeToString(JsonObject.serializer(), JsonObject(linkedMapOf(
+    data class DecodedThemePackage(val theme: CustomTheme, val glassStyle: String? = null)
+
+    fun encodeThemeFile(customTheme: CustomTheme, appVersion: String = "", glassStyle: String? = null): String =
+        encodeThemeFile(codecJson.encodeToJsonElement(customTheme), appVersion, glassStyle)
+
+    fun encodeThemeFile(raw: JsonElement?, appVersion: String = "", glassStyle: String? = null): String {
+        val fields = linkedMapOf<String, JsonElement>(
             "schema" to JsonPrimitive(THEME_SCHEMA), "version" to JsonPrimitive(THEME_SCHEMA_VERSION),
             "appVersion" to JsonPrimitive(appVersion.takeIf(::validAppVersion).orEmpty()), "theme" to portableTheme(raw),
-        )))
+        )
+        if (glassStyle == "liquid") fields["glassStyle"] = JsonPrimitive("liquid")
+        return codecJson.encodeToString(JsonObject.serializer(), JsonObject(fields))
+    }
 
-    fun decodeThemeFile(text: String): CustomTheme {
+    fun decodeThemePackage(text: String): DecodedThemePackage {
         val parsed = try {
             parseWireJson(text)
         } catch (error: SerializationException) {
@@ -320,8 +328,14 @@ object Theme {
         val file = parsed as? JsonObject
         require(file != null && file["schema"].wireString() == THEME_SCHEMA) { "主题文件类型无效" }
         require(file["version"].wireNumber() == THEME_SCHEMA_VERSION.toDouble()) { "主题文件版本不受支持" }
-        require(file.keys.all { it in setOf("schema", "version", "appVersion", "theme") }) { "主题文件含有未知字段" }
+        require(file.keys.all { it in setOf("schema", "version", "appVersion", "theme", "glassStyle") }) { "主题文件含有未知字段" }
         require("appVersion" !in file || validAppVersion(file["appVersion"].wireString())) { "主题文件的应用版本无效" }
-        return parseTheme(file["theme"], strict = true)
+        val glass = if ("glassStyle" in file) {
+            file["glassStyle"].wireString()?.takeIf { it in GLASS_STYLES }
+                ?: throw IllegalArgumentException("主题字段值无效：glassStyle")
+        } else null
+        return DecodedThemePackage(parseTheme(file["theme"], strict = true), glass)
     }
+
+    fun decodeThemeFile(text: String): CustomTheme = decodeThemePackage(text).theme
 }

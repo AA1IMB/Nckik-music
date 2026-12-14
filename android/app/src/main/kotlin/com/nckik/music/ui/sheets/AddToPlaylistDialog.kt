@@ -178,3 +178,32 @@ internal fun NewLocalPlaylistDialog(onDismiss: () -> Unit, onCreate: (String) ->
         dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
+
+@Composable
+internal fun RenameLocalPlaylistDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+) {
+    var name by rememberSaveable(initialName) { mutableStateOf(initialName.take(60)) }
+    val trimmed = name.trim()
+    GlassDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("重命名歌单") },
+        text = {
+            GlassTextField(
+                value = name,
+                onValueChange = { name = it.take(60) },
+                singleLine = true,
+                label = { Text("歌单名称") },
+            )
+        },
+        confirmButton = {
+            GlassTextButton(
+                onClick = { onRename(trimmed) },
+                enabled = trimmed.isNotEmpty() && trimmed != initialName.trim(),
+            ) { Text("保存") }
+        },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}

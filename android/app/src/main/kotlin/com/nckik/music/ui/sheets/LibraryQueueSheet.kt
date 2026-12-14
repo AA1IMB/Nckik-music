@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -90,7 +91,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
-private data class TrackRow(val track: LocalTrack?, val reference: JsonObject? = null) {
+private data class TrackRow(
+    val track: LocalTrack?,
+    val reference: JsonObject? = null,
+    val queueIndex: Int? = null,
+) {
     val id get() = track?.id ?: reference?.text("id").orEmpty()
     val title get() = track?.title ?: reference?.text("title").orEmpty()
     val artist get() = track?.artist ?: reference?.text("artist").orEmpty()
@@ -117,6 +122,8 @@ private data class TrackActions(
     val fallback: (LocalTrack) -> Unit,
     val removeFavorite: ((JsonObject) -> Unit)? = null,
     val removeFromPlaylist: ((String) -> Unit)? = null,
+    val moveQueueItem: ((Int, Int, String) -> Unit)? = null,
+    val removeFromQueue: ((Int, String) -> Unit)? = null,
 )
 
 @Composable
@@ -147,6 +154,7 @@ fun LibraryQueueSheet(
     var addingTrack by remember { mutableStateOf<LocalTrack?>(null) }
     var fallbackTrack by remember { mutableStateOf<LocalTrack?>(null) }
     var creating by rememberSaveable { mutableStateOf(false) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     val favorites = remember(userLists) { userLists.rows("favorites") }
     val favoriteIds = remember(favorites) { favorites.mapTo(hashSetOf()) { it.text("id") } }
@@ -160,7 +168,7 @@ fun LibraryQueueSheet(
             else -> emptyList()
         }
         when (tab) {
-            0 -> queue.map { TrackRow(it) }
+            0 -> queue.mapIndexed { idx, it -> TrackRow(it, queueIndex = idx) }
             1 -> library.map { TrackRow(it) }
             else -> references.map { it.toTrackRow(tracksById) }
         }
@@ -171,6 +179,7 @@ fun LibraryQueueSheet(
     var onlineRevision by remember(source, loginRevision) { mutableIntStateOf(0) }
     val onlineLists = rememberOnlinePlaylists(source, loginRevision, loadOnline, onlineRevision, viewModel.sourceRegistry)
     val playlistOverviewState = rememberLazyListState()
+    val search = query.trim()
     val actions = TrackActions(
         play = { tracks, index -> onPlay(tracks, index, discovery) },
         favorite = { viewModel.toggleFavorite(it) },
@@ -180,6 +189,8 @@ fun LibraryQueueSheet(
         removeFromPlaylist = playlistId?.takeIf { tab == 3 && playlist != null }?.let { id ->
             { trackId -> viewModel.removeTrackFromCustomPlaylist(id, trackId) }
         },
+        moveQueueItem = if (tab == 0 && search.isEmpty()) viewModel::moveQueueItem else null,
+        removeFromQueue = if (tab == 0) viewModel::removeQueueItem else null,
     )
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -265,7 +276,22 @@ fun LibraryQueueSheet(
                             artworkTracks = remember(firstTrack) { listOfNotNull(firstTrack?.track) },
                             onBack = { playlistId = null; query = "" },
                         ) {
-                            GlassTextButton(onClick = { deleting = true }) { Text("删除歌单") }
+                            var menu by remember(playlistId) { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { menu = true }) {
+                                    Icon(NckikIcons.More, "歌单操作", tint = tokens.ctl)
+                                }
+                                GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    GlassDropdownMenuItem("重命名歌单") {
+                                        menu = false
+                                        renaming = true
+                                    }
+                                    GlassDropdownMenuItem("删除歌单") {
+                                        menu = false
+                                        deleting = true
+                                    }
+                                }
+                            }
                         }
                     } else if (recentOnly) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,7 +334,6 @@ fun LibraryQueueSheet(
                         }
                     }
                 }
-                val search = query.trim()
                 val results = remember(rows, search) { rows.filter { it.matches(search) } }
                 key(tab, playlistId, recentOnly) {
                     val listState = if (playlistOverview) playlistOverviewState else rememberLazyListState()
@@ -356,6 +381,15 @@ fun LibraryQueueSheet(
             NewLocalPlaylistDialog(onDismiss = { creating = false }) { name ->
                 viewModel.createCustomPlaylist(name)
                 creating = false
+            }
+        }
+        if (renaming && playlist != null) {
+            RenameLocalPlaylistDialog(
+                initialName = playlist.text("name"),
+                onDismiss = { renaming = false },
+            ) { name ->
+                viewModel.renameCustomPlaylist(playlist.text("id"), name)
+                renaming = false
             }
         }
         if (deleting && playlist != null) {
@@ -727,9 +761,18 @@ private fun LazyListScope.trackRows(
 ) {
     val queue = allRows.mapNotNull { it.track }
     val indices = queue.mapIndexed { index, track -> track.id to index }.toMap()
-    items(displayRows) { row ->
-        val index = indices[row.id]
-        TrackListRow(row, row.id == currentId, row.id in favoriteIds, actions, showPlay) {
+    itemsIndexed(displayRows) { _, row ->
+        // 当前队列在过滤前已记录原始下标，避免重复曲目在搜索后误删或误播末尾项。
+        val index = row.queueIndex ?: indices[row.id]
+        TrackListRow(
+            row = row,
+            current = row.id == currentId,
+            favorite = row.id in favoriteIds,
+            actions = actions,
+            showPlay = showPlay,
+            queueIndex = index,
+            queueSize = queue.size,
+        ) {
             if (index != null) actions.play(queue, index)
         }
     }
@@ -738,7 +781,7 @@ private fun LazyListScope.trackRows(
 @Composable
 private fun TrackListRow(
     row: TrackRow, current: Boolean, favorite: Boolean, actions: TrackActions,
-    showPlay: Boolean, onPlay: () -> Unit,
+    showPlay: Boolean, queueIndex: Int? = null, queueSize: Int = 0, onPlay: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
     val track = row.track
@@ -778,16 +821,37 @@ private fun TrackListRow(
             }
         }
         val fallback = row.fallbackTrack()
-        if (fallback != null || actions.removeFromPlaylist != null) {
-            var menu by remember(row.id) { mutableStateOf(false) }
+        val moveUpIndex = queueIndex?.takeIf { actions.moveQueueItem != null && it > 0 }
+        val moveDownIndex = queueIndex?.takeIf { actions.moveQueueItem != null && it < queueSize - 1 }
+        val removeQueueIndex = queueIndex?.takeIf { actions.removeFromQueue != null }
+        if (fallback != null || actions.removeFromPlaylist != null || moveUpIndex != null || moveDownIndex != null || removeQueueIndex != null) {
+            var menu by remember(row.id, queueIndex) { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl) }
                 GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (moveUpIndex != null) {
+                        GlassDropdownMenuItem("上移一位") {
+                            menu = false
+                            actions.moveQueueItem?.invoke(moveUpIndex, moveUpIndex - 1, row.id)
+                        }
+                    }
+                    if (moveDownIndex != null) {
+                        GlassDropdownMenuItem("下移一位") {
+                            menu = false
+                            actions.moveQueueItem?.invoke(moveDownIndex, moveDownIndex + 1, row.id)
+                        }
+                    }
                     if (track != null) {
                         GlassDropdownMenuItem("添加到歌单") { menu = false; actions.add(track) }
                     }
                     if (fallback != null) {
                         GlassDropdownMenuItem("手动跨源换源") { menu = false; actions.fallback(fallback) }
+                    }
+                    if (removeQueueIndex != null) {
+                        GlassDropdownMenuItem("移出队列") {
+                            menu = false
+                            actions.removeFromQueue?.invoke(removeQueueIndex, row.id)
+                        }
                     }
                     actions.removeFromPlaylist?.let { remove ->
                         GlassDropdownMenuItem("从歌单移除") { menu = false; remove(row.id) }

@@ -314,6 +314,15 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
                     store.saveLibraryCache(tracks)
                     store.rebindStoredLocalTracks(tracks)
                 }
+                // 先导入备份再扫描曲库时，同步重绑此前暂存的 local:<sha256> 配词指纹；部分失败时仍失效已落盘曲目。
+                val reboundLyrics = linkedSetOf<String>()
+                try {
+                    lyricWrites.withLock {
+                        io { lyricMatches.rebindLocalBindings(store.backupLibrary(tracks), reboundLyrics) }
+                    }
+                } finally {
+                    if (reboundLyrics.isNotEmpty()) playback.invalidateLyrics(reboundLyrics)
+                }
                 mutableState.update { it.copy(tracks = tracks, userLists = rebound) }
                 if (announce) notify("已扫描 ${tracks.size} 首曲目")
             }
@@ -775,8 +784,19 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     fun removeTrackFromCustomPlaylist(listId: String, trackId: String) =
         updateLists("移除曲目失败") { store.removeTrackFromCustomPlaylist(listId, trackId) }
 
+    fun renameCustomPlaylist(listId: String, name: String) =
+        updateLists("重命名歌单失败，请检查名称") { store.renameCustomPlaylist(listId, name) }
+
     fun deleteCustomPlaylist(listId: String) =
         updateLists("删除歌单失败") { store.deleteCustomPlaylist(listId) }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int, expectedTrackId: String? = null) =
+        playback.moveQueueItem(fromIndex, toIndex, expectedTrackId)
+
+    fun removeQueueItem(index: Int, expectedTrackId: String? = null) =
+        playback.removeQueueItem(index, expectedTrackId)
+
+    fun retryCurrentTrack() = playback.retryCurrentTrack()
 
     private fun updateLists(error: String, update: () -> UserLists) = operation(error) {
         val lists = io(update)
@@ -907,8 +927,18 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     suspend fun exportThemeJson(): String = writes.withLock { io { store.exportThemeJson() } }
 
     suspend fun exportBackupJson(): String = writes.withLock {
-        val tracks = uiState.value.tracks
-        io { store.exportBackupJson(tracks) }
+        val state = uiState.value
+        val tracks = state.tracks
+        val knownTrackIds = linkedSetOf<String>()
+        tracks.forEach { knownTrackIds += it.id }
+        state.playback.queue.forEach { knownTrackIds += it.id }
+        state.userLists.rows("favorites").forEach { it.text("id").takeIf(String::isNotBlank)?.let(knownTrackIds::add) }
+        state.userLists.rows("history").forEach { it.text("id").takeIf(String::isNotBlank)?.let(knownTrackIds::add) }
+        state.userLists.rows("playlists").forEach { list ->
+            list.rows("tracks").forEach { it.text("id").takeIf(String::isNotBlank)?.let(knownTrackIds::add) }
+        }
+        val bindings = lyricWrites.withLock { io { lyricMatches.exportBindings(knownTrackIds) } }
+        io { store.exportBackupJson(tracks, bindings) }
     }
 
     fun importThemeJson(text: String) = previewImport(FileType.Theme, text)
@@ -943,17 +973,23 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
 
     private suspend fun applyImport(pending: PendingImport): String {
         val current = uiState.value
+        val updatedLyricIds = linkedSetOf<String>()
         try {
-            io {
-                when (pending.type) {
-                    FileType.Theme -> store.importThemeJson(pending.text)
-                    FileType.Backup -> store.importBackupJson(pending.text, current.tracks)
+            when (pending.type) {
+                FileType.Theme -> io { store.importThemeJson(pending.text) }
+                FileType.Backup -> lyricWrites.withLock {
+                    io {
+                        store.importBackupJson(pending.text, current.tracks) { bindings ->
+                            lyricMatches.importBindings(bindings, updatedLyricIds)
+                        }
+                    }
                 }
             }
         } finally {
             val (settings, lists) = io { store.loadSettings() to store.loadUserLists() }
             mutableState.update { it.copy(settings = settings, userLists = lists) }
             applyPlaybackSettings(current.settings, settings)
+            if (updatedLyricIds.isNotEmpty()) playback.invalidateLyrics(updatedLyricIds)
         }
         return if (pending.type == FileType.Theme) "主题已导入" else "备份已合并"
     }

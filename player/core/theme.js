@@ -181,18 +181,22 @@
 
   const validAppVersion = value => typeof value === 'string'
     && (value === '' || /^[0-9a-z][0-9a-z.+-]{0,63}$/i.test(value));
+  const GLASS_STYLES = Object.freeze(['frosted', 'liquid']);
+  const normalizeGlassStyle = value => GLASS_STYLES.includes(value) ? value : 'frosted';
 
-  function encodeThemeFile(customTheme, appVersion = '') {
+  function encodeThemeFile(customTheme, appVersion = '', glassStyle) {
     const theme = normalizeCustomTheme(customTheme, { stripLocal: true });
     delete theme.bgImage;
     delete theme.fontFile;
-    return JSON.stringify({
+    const payload = {
       schema: THEME_SCHEMA, version: THEME_VERSION,
       appVersion: validAppVersion(appVersion) ? appVersion : '', theme
-    }, null, 2);
+    };
+    if (glassStyle === 'liquid') payload.glassStyle = 'liquid';
+    return JSON.stringify(payload, null, 2);
   }
 
-  function decodeThemeFile(text) {
+  function decodeThemePackage(text) {
     if (typeof text !== 'string') throw new Error('主题文件必须为 JSON 文本');
     let file;
     try {
@@ -202,17 +206,27 @@
     }
     if (!isRecord(file) || file.schema !== THEME_SCHEMA) throw new Error('主题文件类型无效');
     if (file.version !== THEME_VERSION) throw new Error('主题文件版本不受支持');
-    if (Object.keys(file).some(key => !['schema', 'version', 'appVersion', 'theme'].includes(key))) {
+    if (Object.keys(file).some(key => !['schema', 'version', 'appVersion', 'theme', 'glassStyle'].includes(key))) {
       throw new Error('主题文件含有未知字段');
     }
     if (Object.hasOwn(file, 'appVersion') && !validAppVersion(file.appVersion)) {
       throw new Error('主题文件的应用版本无效');
     }
-    return normalizeFields(file.theme, themeFields, DEFAULT_CUSTOM_THEME, true);
+    if (Object.hasOwn(file, 'glassStyle') && !GLASS_STYLES.includes(file.glassStyle)) {
+      throw new Error('主题字段值无效：glassStyle');
+    }
+    return {
+      theme: normalizeFields(file.theme, themeFields, DEFAULT_CUSTOM_THEME, true),
+      glassStyle: Object.hasOwn(file, 'glassStyle') ? file.glassStyle : null
+    };
+  }
+
+  function decodeThemeFile(text) {
+    return decodeThemePackage(text).theme;
   }
 
   return {
-    THEME_SCHEMA, THEME_VERSION, THEME_PRESETS, DEFAULT_CUSTOM_THEME, FONT_FAMILIES,
-    normalizeCustomTheme, resolveThemeTokens, encodeThemeFile, decodeThemeFile
+    THEME_SCHEMA, THEME_VERSION, THEME_PRESETS, DEFAULT_CUSTOM_THEME, FONT_FAMILIES, GLASS_STYLES,
+    normalizeGlassStyle, normalizeCustomTheme, resolveThemeTokens, encodeThemeFile, decodeThemeFile, decodeThemePackage
   };
 });

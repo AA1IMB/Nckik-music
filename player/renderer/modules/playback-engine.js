@@ -822,21 +822,31 @@ function getTrackDetail(track) {
   return request.catch(() => ({}));
 }
 
-async function readPlaybackLyrics(track, seq, atPosition = false) {
+function lyricReadMeta(track, opts = {}) {
+  const ignoreBinding = opts.ignoreBinding === true;
+  const binding = ignoreBinding ? undefined : lyricBindingOf(track);
+  const duration = Number(track.duration) || (opts.useCurrentDuration ? pbDuration() : 0);
+  return {
+    title: track.title,
+    artist: track.artist,
+    duration,
+    autoMatch: S.settings.bilAutoLyric !== false,
+    binding,
+    ...(ignoreBinding ? { ignoreBinding: true } : {})
+  };
+}
+
+async function readPlaybackLyrics(track, seq, atPosition = false, opts = {}) {
   const request = ++lyricReadSeq;
-  const cached = lyricPrefetch.get(track.path);
+  const cached = opts.ignoreBinding ? null : lyricPrefetch.get(track.path);
   lyricPrefetch.delete(track.path);
   const current = () => seq === loadSeq && request === lyricReadSeq && curTrack()?.path === track.path;
-  const binding = bilLyricBindingOf(track);
-  const meta = isBil(track) ? {
-    title: track.title, artist: track.artist, duration: Number(track.duration) || pbDuration(),
-    autoMatch: S.settings.bilAutoLyric !== false, binding
-  } : undefined;
+  const meta = lyricReadMeta(track, { ...opts, useCurrentDuration: true });
   let ly = cached || await window.api.trackLyric(track.path, meta).catch(() => null);
   if (!current()) return;
   let lyrics = buildLyrics(ly);
   const target = activeFallbackOf(track)?.targetId;
-  if (target && !lyrics.length && !binding && ly?.bilState !== 'disabled') {
+  if (target && !lyrics.length && !meta.binding && ly?.bilState !== 'disabled') {
     const alternative = await window.api.trackLyric(target).catch(() => null);
     if (!current()) return;
     const lines = buildLyrics(alternative);
@@ -853,12 +863,17 @@ function clearLyricPrefetch() {
 function prefetchLyrics(track) {
   if (lyricPrefetch.has(track.path) || !window.api?.trackLyric) return;
   const bilibili = isBil(track);
-  const binding = bilLyricBindingOf(track);
-  if (bilibili && !binding?.key) return;
+  const meta = lyricReadMeta(track);
+  if (bilibili && !meta.binding?.key) return;
   const revision = lyricPrefetchRevision;
   const file = track.path;
-  window.api.trackLyric(file, bilibili ? { binding } : undefined).then(ly => {
-    if (revision === lyricPrefetchRevision && (!bilibili || ly?.bilState === 'bound')) putPrefetch(lyricPrefetch, file, ly);
+  window.api.trackLyric(file, meta).then(ly => {
+    if (revision !== lyricPrefetchRevision) return;
+    // 仅在存在可解析歌词行或显式禁用状态时缓存预取结果，避免空词或纯元标签进入预取缓存。
+    const hasContent = buildLyrics(ly).length > 0 || ly?.bilState === 'disabled';
+    if (bilibili ? ly?.bilState === 'bound' : hasContent) {
+      putPrefetch(lyricPrefetch, file, ly);
+    }
   }).catch(() => {});
 }
 

@@ -6,7 +6,7 @@ const { isIPv4 } = require('node:net');
 const os = require('node:os');
 const qrcode = require('qrcode-generator');
 const { decodeBackup, backupSummary } = require('../core/playlist-codec');
-const { decodeThemeFile } = require('../core/theme');
+const { decodeThemeFile, decodeThemePackage } = require('../core/theme');
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TTL_MS = 180_000;
@@ -64,8 +64,9 @@ const themeSummary = ({ preset, accentMode, rhythm }) => ({ preset, accentMode, 
 function decodeUpload(raw, kind, backupOptions) {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
   if (kind === 'theme') {
-    const { bgImage, fontFile, ...payload } = decodeThemeFile(text);
-    return { payload, summary: themeSummary(payload) };
+    const decoded = decodeThemePackage(text);
+    const { bgImage, fontFile, ...payload } = decoded.theme;
+    return { payload, glassStyle: decoded.glassStyle, summary: themeSummary(payload) };
   }
   // 备份白名单允许忽略未知字段。先限制单个字段，防止大字符串被截断或忽略后仍通过校验。
   JSON.parse(text, (key, value) => {
@@ -187,10 +188,10 @@ function createLanTransfer({
         chunks.push(chunk);
       }
       if (active !== session || res.destroyed) return;
-      const { payload, summary } = decodeUpload(Buffer.concat(chunks, size), session.kind, backupOptions);
+      const { payload, glassStyle, summary } = decodeUpload(Buffer.concat(chunks, size), session.kind, backupOptions);
       if (Date.now() >= session.details.expiresAt) return closeSession(session, 'expired');
       const details = { sessionId: session.id, kind: session.kind, summary };
-      pending = { details, payload, applying: false };
+      pending = { details, payload, glassStyle, applying: false };
       closeSession(session, 'received', { summary }, res);
       respond(res, 200, { ok: true, kind: session.kind, summary });
     } catch {
@@ -326,8 +327,8 @@ function createLanTransfer({
     if (!received || received.applying) throw new Error('没有可应用的待确认数据');
     received.applying = true;
     try {
-      const { details, payload } = received;
-      const result = details.kind === 'backup' ? await applyBackupPayload({ payload, mode }) : await applyThemePayload({ payload });
+      const { details, payload, glassStyle } = received;
+      const result = details.kind === 'backup' ? await applyBackupPayload({ payload, mode }) : await applyThemePayload({ payload, glassStyle });
       if (result.ok) pending = null;
       return result;
     } finally {

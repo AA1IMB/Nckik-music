@@ -252,10 +252,10 @@ function openDrawer(el, settingsPane) {
 /* ------------------------------------------------------------------ 设置 */
 /* 读不到设置（磁盘只读 / IPC 异常）时的兜底：界面必须能开，不能因为一份配置白屏 */
 const FALLBACK_SETTINGS = {
-  theme: 'auto', volume: 0.78, sinkId: '', muted: false,
+  theme: 'auto', glassStyle: 'frosted', volume: 0.78, sinkId: '', muted: false,
   lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true, quality: 'exhigh',
   lyricTrans: true, autoCheckUpdate: true, playlist: [], playMode: 'seq', playPos: null,
-  bilAutoLyric: true, bilLyricBindings: {},
+  bilAutoLyric: true, bilLyricBindings: {}, lyricBindings: {},
   usbExclusive: false, exclusiveDeviceId: '', gapless: false,
   replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true, watchDirs: [], autoSyncDirs: true, autoSourceFallback: false
 };
@@ -1435,9 +1435,12 @@ function bind() {
   $('#swBilLyric').onclick = () => {
     S.settings.bilAutoLyric = S.settings.bilAutoLyric === false;
     syncBilLyricToggle();
-    saveSettings();
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (!backupState.importing) window.api.setSettings(S.settings);
+    clearLyricPrefetch();
     const track = curTrack();
-    if (isBil(track) && !bilLyricBindingOf(track)) void readPlaybackLyrics(track, loadSeq, true).catch(() => {});
+    if (track && !lyricBindingOf(track)) void readPlaybackLyrics(track, loadSeq, true).catch(() => {});
   };
   const swAutoUpd = $('#swAutoUpd');
   if (swAutoUpd) {

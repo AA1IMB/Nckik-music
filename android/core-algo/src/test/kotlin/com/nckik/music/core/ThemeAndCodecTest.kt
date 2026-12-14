@@ -273,9 +273,9 @@ class ThemeAndCodecTest {
     @Test
     fun backupSettingsAllowlistAndMerge() {
         val keys = """
-            theme customTheme volume shuffle repeat muted lat lon city globalKeys quality lyricTrans lyricOffsets
+            theme glassStyle customTheme volume shuffle repeat muted lat lon city globalKeys quality lyricTrans lyricOffsets
             closeAction taskbarProgress lowMotion dlyrLocked dlyrStyle keyMap usbExclusive gapless replayGain
-            rgPreamp rgBypassBitPerfect autoSyncDirs autoSourceFallback bilAutoLyric bilLyricBindings
+            rgPreamp rgBypassBitPerfect autoSyncDirs autoSourceFallback bilAutoLyric bilLyricBindings lyricBindings
         """.trim().split(Regex("\\s+"))
         assertEquals(keys, PlaylistCodec.BACKUP_SETTINGS_ALLOWLIST)
         val all = JsonObject(PlaylistCodec.DEFAULT_BACKUP_SETTINGS + obj("""{"sinkId":"device","cookie":"private","watchDirs":[]}"""))
@@ -308,5 +308,40 @@ class ThemeAndCodecTest {
         assertEquals("auto", overwritten.value("theme"))
         assertEquals("", overwritten.child("customTheme").value("bgImage"))
         assertEquals("", overwritten.child("customTheme").value("fontFile"))
+    }
+
+    @Test
+    fun glassStyleHiResAndUnifiedLyricBindingsRoundTrip() {
+        val liquidJson = Theme.encodeThemeFile(CustomTheme(preset = "oled"), "1.9.0", "liquid")
+        assertEquals("liquid", obj(liquidJson).value("glassStyle"))
+        assertEquals("liquid", Theme.decodeThemePackage(liquidJson).glassStyle)
+        assertFalse("glassStyle" in obj(Theme.encodeThemeFile(CustomTheme(preset = "oled"), "1.9.0", "frosted")))
+        assertThrows(IllegalArgumentException::class.java) {
+            Theme.decodeThemePackage("""{"schema":"nckik-theme","version":1,"theme":{},"glassStyle":"crystal"}""")
+        }
+
+        val winPath = """C:\音乐\落日回声.flac"""
+        val winTrack = obj("""{"path":"C:\\音乐\\落日回声.flac","title":"落日回声","artist":"Nckik","album":"Afterglow","duration":218}""")
+        val settings = obj("""
+            {"glassStyle":"liquid","quality":"hires","lyricBindings":{
+              "C:\\音乐\\落日回声.flac":{"key":"ne:12345","saveTr":true,"title":"落日回声","artist":"Nckik","sourceLabel":"网易云","updatedAt":20},
+              "ne:998":{"disabled":true,"updatedAt":30},
+              "C:\\未入库.flac":{"disabled":true,"updatedAt":50}
+            }}
+        """)
+        val backup = PlaylistCodec.createBackup("1.9.0", 2000, settings, null, listOf(winTrack))
+        assertEquals("liquid", backup.child("settings").value("glassStyle"))
+        assertEquals("hires", backup.child("settings").value("quality"))
+        // 核查解析后的绑定键与字段，确保本机 Windows 路径未泄露且未入库曲目已被剥离。
+        val exportedBindings = backup.child("settings").child("lyricBindings")
+        assertEquals(2, exportedBindings.size)
+        assertFalse(winPath in exportedBindings.keys)
+        assertFalse("""C:\未入库.flac""" in exportedBindings.keys)
+        assertTrue(exportedBindings.keys.all { it.startsWith("local:") || it == "ne:998" })
+        val decoded = PlaylistCodec.decodeBackup(backup.toString())
+        val androidTrack = JsonObject(winTrack + ("path" to JsonPrimitive("content://media/external/audio/media/9")))
+        val rebound = PlaylistCodec.bindBackupLyricBindings(decoded.child("settings")["lyricBindings"], listOf(androidTrack))
+        assertEquals("ne:12345", PlaylistCodec.lyricBindingFor(rebound, "content://media/external/audio/media/9")?.value("key"))
+        assertEquals("true", PlaylistCodec.lyricBindingFor(rebound, "ne:998")?.value("disabled"))
     }
 }

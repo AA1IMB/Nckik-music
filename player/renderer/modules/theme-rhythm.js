@@ -106,6 +106,7 @@ function applyTheme() {
   const tone = contrast(tokens.fg, '#000000') > contrast(tokens.fg, '#ffffff') ? 'dark' : 'light';
   body.dataset.theme = mode;
   body.dataset.tone = tone;
+  body.dataset.glass = NckikCore.theme.normalizeGlassStyle(st.glassStyle);
   for (const [key, value] of Object.entries({
     '--base': tokens.base, '--panel': tokens.panel, '--fg': tokens.fg, '--r': tokens.radius + 'px',
     '--acA1': (tone === 'dark' ? .34 : .26) * tokens.glowStrength,
@@ -142,6 +143,10 @@ function syncThemeButton(button, active, attribute) {
 
 function syncThemeControls(tokens) {
   const theme = S.settings.customTheme;
+  const glassStyle = NckikCore.theme.normalizeGlassStyle(S.settings.glassStyle);
+  for (const button of $$('#segGlassStyle button')) {
+    syncThemeButton(button, button.dataset.value === glassStyle, 'aria-pressed');
+  }
   for (const [id, key] of Object.entries(themeSegments)) {
     const value = (isRhythmField(key) ? theme.rhythm : theme)[key];
     for (const button of $$('#' + id + ' button')) {
@@ -192,6 +197,13 @@ function bindThemeSettings() {
   }
   for (const [id, key] of Object.entries(themeSegments)) {
     for (const button of $$('#' + id + ' button')) button.onclick = () => change(key, button.dataset.value);
+  }
+  for (const button of $$('#segGlassStyle button')) {
+    button.onclick = () => {
+      S.settings.glassStyle = NckikCore.theme.normalizeGlassStyle(button.dataset.value);
+      applyTheme();
+      saveSettings();
+    };
   }
   for (const [id, key] of Object.entries(themeColors)) {
     $('#' + id).oninput = event => change(key, event.target.value);
@@ -258,7 +270,10 @@ function bindThemeSettings() {
   });
   $('#btnThemeBgClear').onclick = run(() => change('bgImage', ''));
   $('#btnThemeExport').onclick = run(async () => {
-    const result = await window.api.exportTheme({ customTheme: S.settings.customTheme });
+    const result = await window.api.exportTheme({
+      customTheme: S.settings.customTheme,
+      glassStyle: NckikCore.theme.normalizeGlassStyle(S.settings.glassStyle)
+    });
     if (!result.canceled) status.textContent = result.ok ? '主题已导出' : result.error;
   });
   $('#btnThemeImport').onclick = run(async () => {
@@ -266,12 +281,14 @@ function bindThemeSettings() {
     if (result.canceled) return;
     if (result.ok) {
       resetThemeFont();
+      if (result.glassStyle) S.settings.glassStyle = NckikCore.theme.normalizeGlassStyle(result.glassStyle);
       commit(result.theme);
     }
     status.textContent = result.ok ? '主题已导入' : result.error;
   });
   $('#btnThemeReset').onclick = run(() => {
     resetThemeFont();
+    S.settings.glassStyle = 'frosted';
     commit(undefined);
     status.textContent = '已恢复默认外观';
   });

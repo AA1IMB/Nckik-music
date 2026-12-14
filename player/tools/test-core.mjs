@@ -422,6 +422,46 @@ group('哔哩哔哩歌词设置备份', () => {
     [500, undefined, undefined, { disabled: true, updatedAt: 501 }]);
 });
 
+group('跨端玻璃材质、Hi-Res 与全来源配词记忆互通', () => {
+  const { createBackup, decodeBackup, mergeBackupSettings, bindBackupLyricBindings, lyricBindingFor } = playlist;
+  const hashFn = text => createHash('sha256').update(text).digest('hex');
+  const defaultSettings = { glassStyle: 'frosted', quality: 'exhigh', lyricBindings: {}, bilAutoLyric: true, bilLyricBindings: {} };
+  const options = { defaultSettings, normalizeDlyrStyle, normalizeKeyMap, hashFn };
+  const localPath = 'C:\\音乐\\落日回声.flac';
+  const localTrack = { path: localPath, title: '落日回声', artist: 'Nckik', album: 'Afterglow', duration: 218 };
+  const bound = { key: 'ne:12345', saveTr: true, title: '落日回声', artist: 'Nckik', sourceLabel: '网易云', updatedAt: 20 };
+  const disabled = { disabled: true, updatedAt: 30 };
+
+  // 主题文件支持携带液态玻璃材质并在默认毛玻璃时保持向后兼容
+  const liquidJson = theme.encodeThemeFile({ preset: 'oled' }, '1.7.6', 'liquid');
+  eq('导出液态玻璃主题携带 glassStyle', JSON.parse(liquidJson).glassStyle, 'liquid');
+  eq('解包主题文件同时读取材质', theme.decodeThemePackage(liquidJson).glassStyle, 'liquid');
+  eq('默认毛玻璃导出不冗余写出 glassStyle', Object.hasOwn(JSON.parse(theme.encodeThemeFile({ preset: 'oled' }, '1.7.6', 'frosted')), 'glassStyle'), false);
+  throws('拒绝非法主题材质', () => theme.decodeThemePackage('{"schema":"nckik-theme","version":1,"theme":{},"glassStyle":"crystal"}'), /glassStyle/);
+
+  // 备份支持 glassStyle、quality=hires 与全来源 lyricBindings（含本地路径指纹脱敏与回绑）
+  const backup = createBackup({
+    appVersion: '1.7.6', exportedAt: 2000,
+    settings: {
+      glassStyle: 'liquid', quality: 'hires',
+      lyricBindings: { [localPath]: bound, 'ne:998': disabled, 'qq:00112233': bound, 'C:\\未入库.flac': bound }
+    },
+    library: [localTrack], userLists: {}
+  }, options);
+  eq('备份保留液态玻璃与 Hi-Res 音质', [backup.settings.glassStyle, backup.settings.quality], ['liquid', 'hires']);
+  eq('本地配词路径脱敏为可移植指纹并丢弃未入库路径', JSON.stringify(backup).includes('落日回声.flac'), false);
+  const decoded = decodeBackup(JSON.stringify(backup), options);
+  eq('备份往返保留三项跨端配词绑定', Object.keys(decoded.settings.lyricBindings).length, 3);
+  const rebound = bindBackupLyricBindings(decoded.settings.lyricBindings, [{ ...localTrack, path: 'content://media/external/audio/media/9' }], hashFn);
+  eq('目标端按元数据指纹回绑本地配词', lyricBindingFor(rebound, 'content://media/external/audio/media/9')?.key, 'ne:12345');
+  eq('在线曲目保留清除状态', lyricBindingFor(rebound, 'ne:998')?.disabled, true);
+  const merged = mergeBackupSettings(
+    { lyricBindings: { 'ne:998': { ...bound, updatedAt: 10 }, 'qq:00112233': { ...bound, key: 'qq:87654321', updatedAt: 50 } } },
+    { lyricBindings: decoded.settings.lyricBindings }, 'merge', defaultSettings
+  );
+  eq('合并全来源配词按时间戳择新', [merged.lyricBindings['ne:998'].disabled, merged.lyricBindings['qq:00112233'].key], [true, 'qq:87654321']);
+});
+
 group('播放队列', () => {
   const {
     isTrialPlayback, trialInfo, rankFallbackCandidates, buildShufflePool, pickShuffleId,

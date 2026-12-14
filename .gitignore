@@ -41,3 +41,8 @@ android/.idea/
 android/*.iml
 *.jks
 *.keystore
+
+# 宣传片大体积渲染成品与录屏素材不入库（仅跟踪 promo/ 脚本与说明文档）
+promo/**/*.mp4
+promo/**/*.jpg
+promo/**/__pycache__/

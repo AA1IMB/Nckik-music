@@ -1,0 +1,841 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Nckik's music — Apple Keynote Film Stage</title>
+<style>
+@font-face {
+  font-family: 'AppleKeynoteSC';
+  src: url('file:///C:/Windows/Fonts/NotoSansSC-VF.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: block;
+}
+@font-face {
+  font-family: 'KeynoteMono';
+  src: url('file:///C:/Windows/Fonts/consola.ttf') format('truetype');
+  font-weight: 400;
+  font-display: block;
+}
+@font-face {
+  font-family: 'KeynoteMono';
+  src: url('file:///C:/Windows/Fonts/consolab.ttf') format('truetype');
+  font-weight: 700;
+  font-display: block;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: #000;
+  font-family: 'Segoe UI', 'AppleKeynoteSC', 'Microsoft YaHei UI', sans-serif;
+  color: #f5f5f7;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  user-select: none;
+}
+
+#stage {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  perspective: 2200px;
+  perspective-origin: 50% 50%;
+}
+
+#glBg {
+  position: absolute;
+  inset: 0;
+  width: 1920px;
+  height: 1080px;
+  display: block;
+}
+
+#fxCanvas {
+  position: absolute;
+  inset: 0;
+  width: 1920px;
+  height: 1080px;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  will-change: transform, opacity, filter;
+}
+
+/* ==================== Apple Keynote 排版体系 ==================== */
+.kicker {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.64);
+}
+.kicker.accent-red { color: #ff6b52; }
+.kicker.accent-cyan { color: #54d2ff; }
+.kicker.accent-violet { color: #9c8cff; }
+.kicker.dark { color: #6e6e73; }
+
+.hero-title {
+  font-size: 112px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1.04;
+  background: linear-gradient(180deg, #ffffff 0%, #ffffff 58%, #9fa3b0 100%);
+  -webkit-background-clip: text;
+  color: transparent;
+}
+.section-title {
+  font-size: 64px;
+  font-weight: 760;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  background: linear-gradient(180deg, #ffffff 0%, #ffffff 62%, #a6aab8 100%);
+  -webkit-background-clip: text;
+  color: transparent;
+}
+.section-title.dark {
+  background: linear-gradient(180deg, #1d1d1f 0%, #1d1d1f 70%, #515154 100%);
+  -webkit-background-clip: text;
+  color: transparent;
+}
+.section-sub {
+  font-size: 26px;
+  font-weight: 450;
+  letter-spacing: -0.01em;
+  line-height: 1.48;
+  color: rgba(245, 245, 247, 0.72);
+}
+.section-sub.dark {
+  color: #515154;
+}
+.mono-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 20px;
+  border-radius: 999px;
+  font-family: 'KeynoteMono', 'Segoe UI', 'AppleKeynoteSC', monospace;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.90);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(18px);
+}
+.mono-pill.light {
+  color: #1d1d1f;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(0, 0, 0, 0.09);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.06);
+}
+.dot-live {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff453a;
+  box-shadow: 0 0 12px #ff453a;
+}
+
+/* ==================== Act 1: Cold Open ==================== */
+#act1 {
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+#prismLogo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 240px;
+  height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#act1Text {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+/* ==================== 硬件 3D 渲染器 ==================== */
+.device-stage {
+  z-index: 8;
+}
+
+/* Windows 精工无边框显示器模型 */
+.win-rig {
+  position: absolute;
+  z-index: 2;
+  width: 1120px;
+  height: 665px;
+  border-radius: 22px;
+  padding: 10px;
+  background: linear-gradient(145deg, rgba(255,255,255,0.28) 0%, rgba(150,158,175,0.14) 24%, rgba(35,38,48,0.85) 60%, rgba(255,255,255,0.16) 100%);
+  box-shadow:
+    0 55px 130px rgba(0, 0, 0, 0.78),
+    0 18px 40px rgba(0, 0, 0, 0.55),
+    inset 0 1px 1px rgba(255, 255, 255, 0.42);
+  will-change: transform, opacity;
+}
+.win-rig.light-shadow {
+  background: linear-gradient(145deg, rgba(255,255,255,0.95) 0%, rgba(212,216,224,0.92) 48%, rgba(165,170,180,0.88) 100%);
+  box-shadow:
+    0 42px 95px rgba(15, 23, 42, 0.22),
+    0 12px 30px rgba(15, 23, 42, 0.10),
+    inset 0 1px 1px rgba(255, 255, 255, 0.95);
+}
+.win-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0a0a0d;
+}
+.win-screen img, .win-screen canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.screen-glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(118deg, transparent 28%, rgba(255,255,255,0.11) 46%, rgba(255,255,255,0.03) 54%, transparent 66%);
+  mix-blend-mode: screen;
+}
+
+/* Windows 悬浮子卡片（统一队列 / 二级设置 / Hi-Res 输出） */
+.win-float-card {
+  position: absolute;
+  z-index: 5;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    0 40px 100px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+  background: #121218;
+  will-change: transform, opacity;
+}
+.win-float-card img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Android 钛金属旗舰手机模型 */
+.phone-rig {
+  position: absolute;
+  z-index: 4;
+  width: 344px;
+  height: 742px;
+  border-radius: 54px;
+  padding: 11px;
+  background: linear-gradient(140deg, #e2e4ea 0%, #686d78 18%, #26282e 45%, #585d68 78%, #cfd3dc 100%);
+  box-shadow:
+    0 52px 120px rgba(0, 0, 0, 0.82),
+    0 14px 36px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1.5px rgba(255, 255, 255, 0.34);
+  will-change: transform, opacity;
+}
+.phone-rig.light-shadow {
+  box-shadow:
+    0 38px 86px rgba(15, 23, 42, 0.24),
+    0 10px 26px rgba(15, 23, 42, 0.12),
+    inset 0 0 0 1.5px rgba(255, 255, 255, 0.55);
+}
+/* 物理按键 */
+.phone-rig::before {
+  content: '';
+  position: absolute;
+  right: -3.5px;
+  top: 170px;
+  width: 3.5px;
+  height: 68px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #b8bdc7, #555963);
+}
+.phone-rig::after {
+  content: '';
+  position: absolute;
+  right: -3.5px;
+  top: 262px;
+  width: 3.5px;
+  height: 108px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #b8bdc7, #555963);
+}
+.phone-bezel {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 44px;
+  background: #000;
+  padding: 4px;
+  overflow: hidden;
+}
+.phone-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 40px;
+  overflow: hidden;
+  background: #08080a;
+}
+.phone-screen canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.phone-camera {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 38%, #2a3350 0%, #090b12 58%, #000 100%);
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.08);
+  z-index: 4;
+}
+
+/* ==================== 字幕与标题浮层 ==================== */
+.copy-block {
+  position: absolute;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  will-change: transform, opacity, filter;
+}
+
+/* 材质对照标签 */
+.phone-tag {
+  position: absolute;
+  z-index: 16;
+  text-align: center;
+  width: 380px;
+}
+.phone-tag .tag-name {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+.phone-tag .tag-desc {
+  margin-top: 6px;
+  font-size: 19px;
+  color: rgba(245, 245, 247, 0.68);
+}
+
+/* ==================== 液态玻璃 2.4x 光学放大镜 ==================== */
+#glassLoupe {
+  position: absolute;
+  z-index: 18;
+  width: 248px;
+  height: 248px;
+  border-radius: 50%;
+  padding: 5px;
+  background: linear-gradient(135deg, rgba(255,255,255,0.78) 0%, rgba(120,210,255,0.52) 45%, rgba(255,140,110,0.45) 100%);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.72),
+    0 0 42px rgba(84, 210, 255, 0.28);
+  will-change: transform, opacity;
+}
+#glassLoupeInner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #0c0d12;
+}
+#loupeCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#loupeBadge {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fff;
+  background: rgba(8, 10, 16, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  white-space: nowrap;
+}
+
+/* ==================== Act 4: WASAPI 芯片级架构图 ==================== */
+#wasapiStage {
+  z-index: 12;
+}
+.wasapi-pipeline {
+  position: absolute;
+  left: 112px;
+  top: 410px;
+  width: 1080px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pipe-node {
+  width: 236px;
+  padding: 24px 22px;
+  border-radius: 24px;
+  background: linear-gradient(160deg, rgba(22, 24, 34, 0.88) 0%, rgba(12, 13, 20, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255,255,255,0.22);
+}
+.pipe-node.highlight {
+  background: linear-gradient(150deg, rgba(58, 24, 22, 0.92) 0%, rgba(22, 18, 36, 0.94) 100%);
+  border-color: rgba(255, 130, 100, 0.58);
+  box-shadow: 0 24px 66px rgba(255, 86, 56, 0.28), inset 0 1px 0 rgba(255,255,255,0.34);
+}
+.pipe-tag {
+  font-family: 'KeynoteMono', monospace;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #ff7e62;
+  text-transform: uppercase;
+}
+.pipe-title {
+  margin-top: 8px;
+  font-size: 26px;
+  font-weight: 760;
+  color: #fff;
+  letter-spacing: -0.02em;
+}
+.pipe-meta {
+  margin-top: 6px;
+  font-size: 16px;
+  color: rgba(245, 245, 247, 0.68);
+  line-height: 1.4;
+}
+.pipe-arrow {
+  width: 42px;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.2), rgba(255,120,88,0.9));
+  position: relative;
+}
+.pipe-arrow::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  top: -4px;
+  width: 10px;
+  height: 10px;
+  border-top: 2px solid #ff8c72;
+  border-right: 2px solid #ff8c72;
+  transform: rotate(45deg);
+}
+#wasapiMetrics {
+  position: absolute;
+  left: 112px;
+  top: 632px;
+  width: 1080px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+}
+.metric-box {
+  padding: 22px 24px;
+  border-radius: 22px;
+  background: rgba(15, 17, 25, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.metric-num {
+  font-family: 'KeynoteMono', 'Segoe UI', sans-serif;
+  font-size: 33px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #fff;
+  white-space: nowrap;
+}
+.metric-lbl {
+  margin-top: 6px;
+  font-size: 17px;
+  color: rgba(245, 245, 247, 0.64);
+}
+
+/* ==================== Act 8: Apple Keynote Bento Grid ==================== */
+#bentoStage {
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 68px;
+}
+#bentoHeader {
+  text-align: center;
+  margin-bottom: 34px;
+}
+#bentoGrid {
+  width: 1680px;
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  grid-template-rows: 340px 310px;
+  gap: 22px;
+}
+.bento-tile {
+  position: relative;
+  border-radius: 30px;
+  padding: 34px 36px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: linear-gradient(155deg, rgba(22, 24, 34, 0.88) 0%, rgba(11, 12, 18, 0.94) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 26px 68px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  will-change: transform, opacity, filter;
+}
+.bento-tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0.9;
+  pointer-events: none;
+}
+.bento-t1 { grid-column: span 4; }
+.bento-t1::before { background: radial-gradient(circle at 88% 12%, rgba(255, 92, 58, 0.34), transparent 62%); }
+.bento-t2 { grid-column: span 3; }
+.bento-t2::before { background: radial-gradient(circle at 82% 16%, rgba(48, 209, 255, 0.32), transparent 62%); }
+.bento-t3 { grid-column: span 5; }
+.bento-t3::before { background: radial-gradient(circle at 20% 85%, rgba(130, 110, 255, 0.34), transparent 58%), radial-gradient(circle at 84% 18%, rgba(48, 209, 255, 0.28), transparent 56%); }
+.bento-t4 { grid-column: span 3; }
+.bento-t4::before { background: radial-gradient(circle at 85% 85%, rgba(168, 120, 255, 0.28), transparent 65%); }
+.bento-t5 { grid-column: span 3; }
+.bento-t5::before { background: radial-gradient(circle at 85% 20%, rgba(255, 190, 74, 0.26), transparent 65%); }
+.bento-t6 { grid-column: span 3; }
+.bento-t6::before { background: radial-gradient(circle at 20% 85%, rgba(255, 96, 136, 0.28), transparent 65%); }
+.bento-t7 { grid-column: span 3; }
+.bento-t7::before { background: radial-gradient(circle at 85% 85%, rgba(52, 211, 153, 0.28), transparent 65%); }
+
+.bento-kicker {
+  position: relative;
+  font-family: 'KeynoteMono', 'AppleKeynoteSC', sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.56);
+}
+.bento-big {
+  position: relative;
+  font-size: 62px;
+  font-weight: 820;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  background: linear-gradient(180deg, #ffffff 0%, #cfd4e2 100%);
+  -webkit-background-clip: text;
+  color: transparent;
+}
+.bento-big.sm { font-size: 44px; line-height: 1.14; }
+.bento-big.flame {
+  background: linear-gradient(135deg, #ff9966 0%, #ff4e3a 100%);
+  -webkit-background-clip: text;
+}
+.bento-big.cyan {
+  background: linear-gradient(135deg, #8ce8ff 0%, #36b5ff 100%);
+  -webkit-background-clip: text;
+}
+.bento-desc {
+  position: relative;
+  font-size: 20px;
+  line-height: 1.45;
+  color: rgba(245, 245, 247, 0.72);
+}
+
+/* ==================== Act 9: 经典苹果收尾锁版 ==================== */
+#finaleStage {
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+}
+#finaleQrWrap {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 18px 28px 18px 18px;
+  border-radius: 26px;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(20px);
+}
+#finaleQrCanvas {
+  width: 112px;
+  height: 112px;
+  border-radius: 14px;
+  background: #fff;
+  display: block;
+}
+</style>
+</head>
+<body>
+<div id="stage">
+  <!-- WebGL2 演播室光影与液态玻璃着色器主画布 -->
+  <canvas id="glBg" width="1920" height="1080"></canvas>
+  <!-- 2D 电影粒子 / 示波器 / 局域网光束画布 -->
+  <canvas id="fxCanvas" width="1920" height="1080"></canvas>
+
+  <!-- Act 1: Cold Open 液态玻璃 N 标志与片名 -->
+  <div id="act1" class="layer" style="opacity:0">
+    <div id="prismLogo">
+      <svg width="160" height="160" viewBox="0 0 290 365" fill="none">
+        <defs>
+          <linearGradient id="nGrad" x1="0" y1="0" x2="290" y2="365" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFFFF"/>
+            <stop offset="52%" stop-color="#FFE4DC"/>
+            <stop offset="100%" stop-color="#FF5B42"/>
+          </linearGradient>
+        </defs>
+        <polygon points="0,0 72,0 221,244 221,0 290,0 290,365 216,365 68,126 68,365 0,365" fill="url(#nGrad)"/>
+      </svg>
+    </div>
+    <div id="act1Text" style="opacity:0">
+      <div class="kicker accent-red">INTRODUCING</div>
+      <div class="hero-title">Nckik′s music</div>
+      <div class="section-sub" style="font-size:34px;color:rgba(245,245,247,0.82)">音乐，本该如此纯粹。</div>
+    </div>
+  </div>
+
+  <!-- 主硬件舞台：Windows 显示器 + 悬浮真实功能卡 + 三台 Android 钛金属手机 -->
+  <div id="devicesLayer" class="layer device-stage">
+    <!-- Windows 主显示器 -->
+    <div id="winRig" class="win-rig" style="opacity:0">
+      <div class="win-screen">
+        <img id="winImgDark" alt="">
+        <img id="winImgLight" alt="" style="opacity:0">
+        <img id="winImgOrbit" alt="" style="opacity:0">
+        <canvas id="winOverlay" width="1280" height="760"></canvas>
+        <div class="screen-glare" id="winGlare"></div>
+      </div>
+    </div>
+
+    <!-- Windows 真实功能浮窗卡片 -->
+    <div id="cardQueue" class="win-float-card" style="width:398px;height:298px;opacity:0">
+      <img id="imgQueue" alt="">
+    </div>
+    <div id="cardSettings" class="win-float-card" style="width:860px;height:640px;opacity:0">
+      <img id="imgSettings" alt="">
+    </div>
+    <div id="cardQuality" class="win-float-card" style="width:320px;height:644px;opacity:0">
+      <img id="imgQuality" alt="">
+    </div>
+
+    <!-- Android 主机（Hero / Stage / Settings / LAN Sync） -->
+    <div id="phoneMain" class="phone-rig" style="opacity:0">
+      <div class="phone-bezel">
+        <div class="phone-camera"></div>
+        <div class="phone-screen">
+          <canvas id="phoneMainCanvas" width="540" height="1200"></canvas>
+          <div class="screen-glare"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Android 双材质对比左机（毛玻璃） -->
+    <div id="phoneLeft" class="phone-rig" style="opacity:0">
+      <div class="phone-bezel">
+        <div class="phone-camera"></div>
+        <div class="phone-screen">
+          <canvas id="phoneLeftCanvas" width="540" height="1200"></canvas>
+          <div class="screen-glare"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Android 双材质对比右机（液态玻璃） -->
+    <div id="phoneRight" class="phone-rig" style="opacity:0">
+      <div class="phone-bezel">
+        <div class="phone-camera"></div>
+        <div class="phone-screen">
+          <canvas id="phoneRightCanvas" width="540" height="1200"></canvas>
+          <div class="screen-glare"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Act 6 液态玻璃 2.4x 光学放大镜 -->
+  <div id="glassLoupe" style="opacity:0">
+    <div id="glassLoupeInner">
+      <canvas id="loupeCanvas" width="240" height="240"></canvas>
+      <div id="loupeBadge">AGSL 实时边缘折射 2.4×</div>
+    </div>
+  </div>
+
+  <!-- Act 4: WASAPI 独占架构与实时指标 -->
+  <div id="wasapiStage" class="layer" style="opacity:0">
+    <div class="wasapi-pipeline">
+      <div class="pipe-node" id="pn0">
+        <div class="pipe-tag">01 · SOURCE</div>
+        <div class="pipe-title">无损音源</div>
+        <div class="pipe-meta">本地 FLAC / CUE 分轨<br>四大在线 Hi-Res 音频流</div>
+      </div>
+      <div class="pipe-arrow"></div>
+      <div class="pipe-node highlight" id="pn1">
+        <div class="pipe-tag">02 · NATIVE C++20</div>
+        <div class="pipe-title">nckik-audio</div>
+        <div class="pipe-meta">零分配 16 段遥测<br>原生双缓冲 Gapless</div>
+      </div>
+      <div class="pipe-arrow"></div>
+      <div class="pipe-node" id="pn2">
+        <div class="pipe-tag">03 · EXCLUSIVE</div>
+        <div class="pipe-title">WASAPI 独占</div>
+        <div class="pipe-meta">绕过系统混音器<br>事件驱动直通 USB DAC</div>
+      </div>
+      <div class="pipe-arrow"></div>
+      <div class="pipe-node" id="pn3">
+        <div class="pipe-tag">04 · OUTPUT</div>
+        <div class="pipe-title">位完美直通</div>
+        <div class="pipe-meta">24-bit · 96–192 kHz<br>100% Bit-Perfect 旁路</div>
+      </div>
+    </div>
+    <div id="wasapiMetrics">
+      <div class="metric-box">
+        <div class="metric-num" style="color:#ff7e62">24-bit / 96 kHz</div>
+        <div class="metric-lbl">原始采样率与位深硬件直出</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-num">0.0 ms</div>
+        <div class="metric-lbl">同规格曲目双缓冲零间隙衔接</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-num" style="color:#54d2ff">100%</div>
+        <div class="metric-lbl">全链路音质旁路 · 律动零损耗</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通用动态章节文案区（由 stage.js 精确编排位置、入场弹簧与透明度） -->
+  <div id="copyCenterTop" class="copy-block" style="left:0;right:0;top:64px;align-items:center;text-align:center;opacity:0">
+    <div id="ctKicker" class="kicker"></div>
+    <div id="ctTitle" class="section-title"></div>
+    <div id="ctSub" class="section-sub"></div>
+    <div id="ctPill" class="mono-pill" style="display:none"></div>
+  </div>
+
+  <div id="copySide" class="copy-block" style="left:112px;top:118px;width:620px;opacity:0">
+    <div id="csKicker" class="kicker"></div>
+    <div id="csTitle" class="section-title"></div>
+    <div id="csSub" class="section-sub"></div>
+    <div id="csPills" style="display:flex;flex-wrap:wrap;gap:12px;margin-top:10px"></div>
+  </div>
+
+  <!-- Act 6 双机底部说明标签 -->
+  <div id="tagLeft" class="phone-tag" style="left:368px;top:928px;opacity:0">
+    <div class="tag-name">毛玻璃 · Frosted</div>
+    <div class="tag-desc">细腻柔润磨砂，全天候温和护眼</div>
+  </div>
+  <div id="tagRight" class="phone-tag" style="left:1172px;top:928px;opacity:0">
+    <div class="tag-name" style="color:#7be0ff">液态玻璃 · Liquid Glass</div>
+    <div class="tag-desc">Android 13+ AGSL 实时边缘折射与镜面高光</div>
+  </div>
+
+  <!-- Act 8: Apple Keynote Bento Grid -->
+  <div id="bentoStage" class="layer" style="opacity:0">
+    <div id="bentoHeader">
+      <div class="kicker accent-cyan">AT A GLANCE</div>
+      <div class="section-title" style="margin-top:8px">一切，为好音乐而生。</div>
+    </div>
+    <div id="bentoGrid">
+      <div class="bento-tile bento-t1" id="bt0">
+        <div class="bento-kicker">WINDOWS · C++20 AUDIO</div>
+        <div class="bento-big flame">WASAPI<br>独占直通</div>
+        <div class="bento-desc">原生双缓冲 Gapless · 100% 位完美旁路 · 3D 封面与三特效音乐律动</div>
+      </div>
+      <div class="bento-tile bento-t2" id="bt1">
+        <div class="bento-kicker">ANDROID · ARM64-V8A</div>
+        <div class="bento-big cyan">2.5 MB</div>
+        <div class="bento-desc">Kotlin + Jetpack Compose + Media3 轻盈原生正式签名包</div>
+      </div>
+      <div class="bento-tile bento-t3" id="bt2">
+        <div class="bento-kicker">DUAL GLASS ENGINE · ANDROID 13+</div>
+        <div class="bento-big">毛玻璃 · 液态玻璃</div>
+        <div class="bento-desc">AGSL 实时曲面折射、RGB 色散、双悬浮玻璃胶囊与无染色渐进边缘模糊，双材质一键切换</div>
+      </div>
+      <div class="bento-tile bento-t4" id="bt3">
+        <div class="bento-kicker">UNIFIED LIBRARY</div>
+        <div class="bento-big sm">四大音源<br>+ 本地无损</div>
+        <div class="bento-desc">网易云 · QQ 音乐 · 哔哩哔哩 · 酷狗统一队列混排与账号歌单直写</div>
+      </div>
+      <div class="bento-tile bento-t5" id="bt4">
+        <div class="bento-kicker">HI-RES LOSSLESS</div>
+        <div class="bento-big sm">24-bit<br>FLAC 直出</div>
+        <div class="bento-desc">灰歌与试听片段跨源智能换源，音质无感热切</div>
+      </div>
+      <div class="bento-tile bento-t6" id="bt5">
+        <div class="bento-kicker">LYRICS & MEMORY</div>
+        <div class="bento-big sm">逐字双语<br>配词记忆</div>
+        <div class="bento-desc">LRC / YRC 逐字高亮与外文翻译，自动持久记忆每一首配词</div>
+      </div>
+      <div class="bento-tile bento-t7" id="bt6">
+        <div class="bento-kicker">OPEN ECOSYSTEM</div>
+        <div class="bento-big sm">7 组黄金向量<br>局域网互传</div>
+        <div class="bento-desc">585+ 自动化校验 · 一次性二维码脱敏迁移 · MIT 协议开源</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Act 9: 标志性苹果收尾锁版 -->
+  <div id="finaleStage" class="layer" style="opacity:0">
+    <svg width="86" height="108" viewBox="0 0 290 365" fill="none">
+      <polygon points="0,0 72,0 221,244 221,0 290,0 290,365 216,365 68,126 68,365 0,365" fill="url(#nGrad)"/>
+    </svg>
+    <div class="hero-title" style="font-size:102px">Nckik′s music</div>
+    <div class="section-sub" style="font-size:28px;color:rgba(245,245,247,0.78)">把喜欢的歌，放在一起。</div>
+    <div class="mono-pill" style="margin-top:4px">
+      <span class="dot-live"></span>
+      <span>Windows v1.7.5  ·  Android v1.9.0-beta.5  ·  MIT Open Source</span>
+    </div>
+    <div id="finaleQrWrap">
+      <canvas id="finaleQrCanvas" width="224" height="224"></canvas>
+      <div style="text-align:left">
+        <div style="font-size:22px;font-weight:700;color:#fff">扫码前往 GitHub Releases</div>
+        <div style="margin-top:6px;font-family:'KeynoteMono',monospace;font-size:16px;color:rgba(255,255,255,0.68)">github.com/AA1IMB/Nckik-music/releases</div>
+        <div style="margin-top:10px;font-size:15px;color:#7be0ff">Windows 安装版 / 免安装版 · Android 2.5 MB 正式签名包</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="./shaders.js"></script>
+<script src="./stage.js"></script>
+</body>
+</html>

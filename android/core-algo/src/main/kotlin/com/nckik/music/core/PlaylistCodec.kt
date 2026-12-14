@@ -24,10 +24,10 @@ object PlaylistCodec {
     const val USER_LISTS_VERSION = 2
 
     val BACKUP_SETTINGS_ALLOWLIST = listOf(
-        "theme", "customTheme", "volume", "shuffle", "repeat", "muted", "lat", "lon", "city", "globalKeys",
+        "theme", "glassStyle", "customTheme", "volume", "shuffle", "repeat", "muted", "lat", "lon", "city", "globalKeys",
         "quality", "lyricTrans", "lyricOffsets", "closeAction", "taskbarProgress", "lowMotion",
         "dlyrLocked", "dlyrStyle", "keyMap", "usbExclusive", "gapless", "replayGain", "rgPreamp",
-        "rgBypassBitPerfect", "autoSyncDirs", "autoSourceFallback", "bilAutoLyric", "bilLyricBindings",
+        "rgBypassBitPerfect", "autoSyncDirs", "autoSourceFallback", "bilAutoLyric", "bilLyricBindings", "lyricBindings",
     )
 
     private val bilTrackId = Regex("""bil:BV[0-9A-Za-z]{10}(?::\d+)?""")
@@ -503,9 +503,66 @@ object PlaylistCodec {
         return (bindings[key] ?: bindings["$base:0"] ?: bindings[base]) as? JsonObject
     }
 
+    /** 全来源统一配词绑定规范化，兼容线上曲目 ID、可移植本地指纹及设备本地路径。 */
+    fun normalizeLyricBinding(raw: JsonElement?): JsonObject? = normalizeBilLyricBinding(raw)
+
+    fun normalizeLyricBindings(raw: JsonElement?, allowLocalPath: Boolean = false): JsonObject = JsonObject(
+        raw.record().entries.mapNotNull { (key, value) ->
+            val validKey = onlineTrackId.matches(key) || portableLocalId.matches(key) ||
+                (allowLocalPath && validListId(key) && pathLikeId.containsMatchIn(key))
+            if (!validKey) null else normalizeLyricBinding(value)?.let { key to it }
+        }.sortedByDescending { it.second.number("updatedAt") }.take(500).toMap(),
+    )
+
+    fun lyricBindingFor(bindings: JsonObject, key: String): JsonObject? {
+        if (key.isEmpty()) return null
+        (bindings[key] as? JsonObject)?.let { return it }
+        return if (bilTrackId.matches(key)) bilLyricBindingFor(bindings, key) else null
+    }
+
+    fun portableLyricBindings(
+        raw: JsonElement?,
+        library: Iterable<JsonObject> = emptyList(),
+        hashFn: (String) -> String = ::sha256,
+    ): JsonObject {
+        val localIds = libraryPaths(library).associate { (path, track) -> path to localBackupId(track, hashFn) }
+        val mapped = linkedMapOf<String, JsonObject>()
+        for ((key, value) in raw.record()) {
+            val targetKey = if (pathLikeId.containsMatchIn(key)) localIds[key] ?: continue else key
+            val binding = normalizeLyricBinding(value) ?: continue
+            val prev = mapped[targetKey]
+            if (prev == null || binding.number("updatedAt") >= prev.number("updatedAt")) mapped[targetKey] = binding
+        }
+        return normalizeLyricBindings(JsonObject(mapped))
+    }
+
+    fun bindBackupLyricBindings(
+        bindings: JsonElement?,
+        library: Iterable<JsonObject>?,
+        hashFn: (String) -> String = ::sha256,
+    ): JsonObject {
+        val cleaned = normalizeLyricBindings(bindings, allowLocalPath = true)
+        if (library == null) return cleaned
+        val known = mutableMapOf<String, String>()
+        for ((path, track) in libraryPaths(library)) {
+            val id = localBackupId(track, hashFn)
+            val prev = known.putIfAbsent(id, path)
+            if (prev != null && prev != path) known[id] = ""
+        }
+        val rebound = linkedMapOf<String, JsonObject>()
+        for ((key, value) in cleaned) {
+            val row = value.record()
+            val targetKey = if (portableLocalId.matches(key)) known[key].orEmpty().ifEmpty { key } else key
+            val prev = rebound[targetKey]
+            if (prev == null || row.number("updatedAt") >= prev.number("updatedAt")) rebound[targetKey] = row
+        }
+        return normalizeLyricBindings(JsonObject(rebound), allowLocalPath = true)
+    }
+
     private val settingEnums = mapOf(
-        "theme" to setOf("auto", "dark", "light"), "repeat" to setOf("off", "one", "all"),
-        "quality" to setOf("standard", "higher", "exhigh", "lossless"), "closeAction" to setOf("exit", "tray"),
+        "theme" to setOf("auto", "dark", "light"), "glassStyle" to setOf("frosted", "liquid"),
+        "repeat" to setOf("off", "one", "all"),
+        "quality" to setOf("standard", "higher", "exhigh", "lossless", "hires"), "closeAction" to setOf("exit", "tray"),
         "replayGain" to setOf("off", "track", "album"),
     )
     private val settingRanges = mapOf("volume" to 0.0..1.0, "lat" to -89.9..89.9, "lon" to -180.0..180.0, "rgPreamp" to -6.0..6.0)
@@ -542,6 +599,7 @@ object PlaylistCodec {
 
     val DEFAULT_BACKUP_SETTINGS: JsonObject = buildJsonObject {
         put("theme", "auto")
+        put("glassStyle", "frosted")
         put("customTheme", codecJson.encodeToJsonElement(CustomTheme.serializer(), Theme.DEFAULT_CUSTOM_THEME))
         put("volume", 0.78)
         put("shuffle", false)
@@ -569,6 +627,7 @@ object PlaylistCodec {
         put("autoSourceFallback", false)
         put("bilAutoLyric", true)
         put("bilLyricBindings", emptyObject)
+        put("lyricBindings", emptyObject)
     }
 
     fun backupSettings(raw: JsonObject, options: BackupOptions = BackupOptions()): JsonObject = buildJsonObject {
@@ -586,6 +645,7 @@ object PlaylistCodec {
                     }
                 }
                 key == "bilLyricBindings" && value is JsonObject -> normalizeBilLyricBindings(value)
+                key == "lyricBindings" && value is JsonObject -> normalizeLyricBindings(value)
                 key == "customTheme" && value is JsonObject -> Theme.portableTheme(value)
                 key == "dlyrStyle" && value is JsonObject -> options.normalizeDlyrStyle(value)
                 key == "keyMap" && value is JsonObject -> options.normalizeKeyMap(JsonObject(value.filterValues(::isBackupAccelerator)))
@@ -705,10 +765,13 @@ object PlaylistCodec {
         options: BackupOptions = BackupOptions(),
     ): JsonObject {
         val playMode = settings.text("playMode")
-        val current = if (playMode in setOf("seq", "one", "shuffle")) JsonObject(settings + mapOf(
+        val withMode = if (playMode in setOf("seq", "one", "shuffle")) JsonObject(settings + mapOf(
             "shuffle" to JsonPrimitive(playMode == "shuffle"),
             "repeat" to JsonPrimitive(if (playMode == "one") "one" else "off"),
         )) else settings
+        val current = if (withMode["lyricBindings"] is JsonObject) {
+            JsonObject(withMode + ("lyricBindings" to portableLyricBindings(withMode["lyricBindings"], library, options.hashFn)))
+        } else withMode
         return buildJsonObject {
             put("schema", BACKUP_SCHEMA)
             put("version", BACKUP_VERSION)
@@ -864,6 +927,16 @@ object PlaylistCodec {
                 if (old == null || row.record().number("updatedAt") >= old.record().number("updatedAt")) bindings[key] = row
             }
             settings["bilLyricBindings"] = normalizeBilLyricBindings(JsonObject(bindings))
+        }
+        if (mode == "merge" && ("lyricBindings" in incoming || "lyricBindings" in current)) {
+            val bindings = normalizeLyricBindings(current["lyricBindings"], allowLocalPath = true).toMutableMap()
+            val incomingBil = if ("bilLyricBindings" in incoming) normalizeBilLyricBindings(incoming["bilLyricBindings"]) else emptyObject
+            val incomingAll = if ("lyricBindings" in incoming) normalizeLyricBindings(incoming["lyricBindings"], allowLocalPath = true) else emptyObject
+            for ((key, row) in incomingBil.entries + incomingAll.entries) {
+                val old = bindings[key]
+                if (old == null || row.record().number("updatedAt") >= old.record().number("updatedAt")) bindings[key] = row
+            }
+            settings["lyricBindings"] = normalizeLyricBindings(JsonObject(bindings), allowLocalPath = true)
         }
         if (mode == "overwrite" || "shuffle" in incoming || "repeat" in incoming) {
             val oldMode = current.text("playMode")

@@ -181,6 +181,65 @@
     const base = key.replace(/:\d+$/, '');
     return bindings?.[key] || bindings?.[base + ':0'] || bindings?.[base];
   }
+
+  // 全来源统一配词绑定（兼容网易云 / QQ / 哔哩哔哩 / 酷狗及可移植本地指纹 local:<sha256>）
+  const normalizeLyricBinding = normalizeBilLyricBinding;
+
+  function normalizeLyricBindings(value, { allowLocalPath = false } = {}) {
+    const entries = [];
+    for (const [key, row] of Object.entries(isRecord(value) ? value : {})) {
+      const validKey = onlineTrackId.test(key) || portableLocalId.test(key)
+        || (allowLocalPath && validListId(key) && pathLikeId.test(key));
+      if (!validKey) continue;
+      const binding = normalizeLyricBinding(row);
+      if (binding) entries.push([key, binding]);
+    }
+    return Object.fromEntries(entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 500));
+  }
+
+  function lyricBindingFor(bindings, key) {
+    const id = textField(key);
+    if (!id || !isRecord(bindings)) return;
+    if (Object.hasOwn(bindings, id)) return bindings[id];
+    if (bilTrackId.test(id)) return bilLyricBindingFor(bindings, id);
+  }
+
+  function portableLyricBindings(value, library, hashFn) {
+    const raw = isRecord(value) ? value : {};
+    const localIds = new Map();
+    if (typeof hashFn === 'function') {
+      for (const track of Array.isArray(library) ? library : []) {
+        if (isRecord(track) && pathLikeId.test(track.path || '')) localIds.set(track.path, localBackupId(track, hashFn));
+      }
+    }
+    const mapped = {};
+    for (const [key, row] of Object.entries(raw)) {
+      const targetKey = pathLikeId.test(key) ? localIds.get(key) : key;
+      if (!targetKey) continue;
+      const binding = normalizeLyricBinding(row);
+      if (!binding) continue;
+      if (!mapped[targetKey] || binding.updatedAt >= mapped[targetKey].updatedAt) mapped[targetKey] = binding;
+    }
+    return normalizeLyricBindings(mapped);
+  }
+
+  function bindBackupLyricBindings(bindings, library, hashFn) {
+    const cleaned = normalizeLyricBindings(bindings, { allowLocalPath: true });
+    if (!Array.isArray(library) || typeof hashFn !== 'function') return cleaned;
+    const known = new Map();
+    for (const track of library) {
+      if (!isRecord(track) || !pathLikeId.test(track.path || '')) continue;
+      const id = localBackupId(track, hashFn);
+      if (!known.has(id)) known.set(id, track.path);
+      else if (known.get(id) !== track.path) known.set(id, '');
+    }
+    const rebound = {};
+    for (const [key, row] of Object.entries(cleaned)) {
+      const targetKey = portableLocalId.test(key) ? (known.get(key) || key) : key;
+      if (!rebound[targetKey] || row.updatedAt >= rebound[targetKey].updatedAt) rebound[targetKey] = row;
+    }
+    return normalizeLyricBindings(rebound, { allowLocalPath: true });
+  }
   const validListId = id => typeof id === 'string' && !!id.trim() && !/[\x00-\x1f]|^\s*data:/i.test(id);
   const listSources = new Map([['ne', 'netease'], ['bil', 'bilibili'], ['qq', 'qqapp'], ['kg', 'kugou']]);
 
@@ -283,18 +342,18 @@
   }
 
   const BACKUP_SETTINGS_ALLOWLIST = Object.freeze([
-    'theme', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
+    'theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
     'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
     'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
-    'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback', 'bilAutoLyric', 'bilLyricBindings'
+    'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings'
   ]);
 
   const onlineTrackId = /^(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*$/i;
   const pathLikeId = /[\\/]|^(?:[a-z]:|file:)/i;
   const portableLocalId = /^local:[a-f0-9]{64}$/;
   const backupSettingEnums = {
-    theme: ['auto', 'dark', 'light'], repeat: ['off', 'one', 'all'],
-    quality: ['standard', 'higher', 'exhigh', 'lossless'], closeAction: ['exit', 'tray'],
+    theme: ['auto', 'dark', 'light'], glassStyle: ['frosted', 'liquid'], repeat: ['off', 'one', 'all'],
+    quality: ['standard', 'higher', 'exhigh', 'lossless', 'hires'], closeAction: ['exit', 'tray'],
     replayGain: ['off', 'track', 'album']
   };
   const backupSettingRanges = { volume: [0, 1], lat: [-89.9, 89.9], lon: [-180, 180], rgPreamp: [-6, 6] };
@@ -327,6 +386,8 @@
           .map(([id, offset]) => [id, Math.max(-15, Math.min(15, offset))]));
       } else if (key === 'bilLyricBindings' && isRecord(value)) {
         settings.bilLyricBindings = normalizeBilLyricBindings(value);
+      } else if (key === 'lyricBindings' && isRecord(value)) {
+        settings.lyricBindings = normalizeLyricBindings(value);
       } else if (key === 'customTheme' && isRecord(value)) {
         const cleaned = theme.normalizeCustomTheme(value, { stripLocal: true });
         delete cleaned.bgImage;
@@ -491,6 +552,9 @@
       current.shuffle = current.playMode === 'shuffle';
       current.repeat = current.playMode === 'one' ? 'one' : 'off';
     }
+    if (isRecord(current.lyricBindings)) {
+      current.lyricBindings = portableLyricBindings(current.lyricBindings, library, options?.hashFn);
+    }
     return {
       schema: 'nckik-backup', version: 1, appVersion, exportedAt,
       settings: backupSettings(current, options),
@@ -522,6 +586,19 @@
       }
       settings.bilLyricBindings = normalizeBilLyricBindings(bindings);
     }
+    if (mode === 'merge' && (Object.hasOwn(incoming, 'lyricBindings') || Object.hasOwn(current, 'lyricBindings'))) {
+      const bindings = normalizeLyricBindings(current.lyricBindings, { allowLocalPath: true });
+      const incomingAll = Object.hasOwn(incoming, 'lyricBindings')
+        ? normalizeLyricBindings(incoming.lyricBindings, { allowLocalPath: true })
+        : {};
+      const incomingBil = Object.hasOwn(incoming, 'bilLyricBindings')
+        ? normalizeBilLyricBindings(incoming.bilLyricBindings)
+        : {};
+      for (const [key, row] of [...Object.entries(incomingBil), ...Object.entries(incomingAll)]) {
+        if (!bindings[key] || row.updatedAt >= bindings[key].updatedAt) bindings[key] = row;
+      }
+      settings.lyricBindings = normalizeLyricBindings(bindings, { allowLocalPath: true });
+    }
     if (mode === 'overwrite' || Object.hasOwn(incoming, 'shuffle') || Object.hasOwn(incoming, 'repeat')) {
       const shuffle = incoming.shuffle ?? (mode === 'merge' && current.playMode
         ? current.playMode === 'shuffle' : settings.shuffle);
@@ -538,6 +615,7 @@
     textField, durationSeconds, isRecord, normalizePlaylistFileItems, encodePlaylist, decodePlaylist,
     normalizeUserLists, normalizeFallbackCandidates, excludedFallbackSources,
     normalizeBilLyricBinding, normalizeBilLyricBindings, bilLyricBindingFor,
+    normalizeLyricBinding, normalizeLyricBindings, lyricBindingFor, portableLyricBindings, bindBackupLyricBindings,
     backupSettings, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, mergeUserLists, mergeBackupSettings
   };
 });

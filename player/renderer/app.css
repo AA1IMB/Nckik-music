@@ -341,8 +341,9 @@ body.rhy-ambient:not(.low-motion) .cover {
   min-width: 0;
   overflow: hidden;
   padding-top: 8px;
-  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 12%, #000 88%, transparent 100%);
-  mask-image: linear-gradient(180deg, transparent 0, #000 12%, #000 88%, transparent 100%);
+  /* 纯透明平滑渐隐遮罩（三次 smoothstep 曲线近似），边缘过渡柔和且绝不产生色带染色 */
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, .24) 4.5%, rgba(0, 0, 0, .78) 9.5%, #000 13.5%, #000 86.5%, rgba(0, 0, 0, .78) 90.5%, rgba(0, 0, 0, .24) 95.5%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, .24) 4.5%, rgba(0, 0, 0, .78) 9.5%, #000 13.5%, #000 86.5%, rgba(0, 0, 0, .78) 90.5%, rgba(0, 0, 0, .24) 95.5%, transparent 100%);
 }
 .ln-inner {
   position: relative;
@@ -1552,6 +1553,52 @@ button:focus-visible,
 input:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--ac, #8ab4ff) 78%, var(--fg));
   outline-offset: 2px;
+}
+
+/* ---------------- 双材质玻璃体系（毛玻璃 / 液态玻璃）与无染色渐进滚动边缘 ---------------- */
+.pl-body,
+#libList,
+#setBody {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0px, rgba(0, 0, 0, .55) 8px, #000 18px, #000 calc(100% - 18px), rgba(0, 0, 0, .55) calc(100% - 8px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0px, rgba(0, 0, 0, .55) 8px, #000 18px, #000 calc(100% - 18px), rgba(0, 0, 0, .55) calc(100% - 8px), transparent 100%);
+}
+body[data-glass="liquid"]:not(.low-motion) .pop,
+body[data-glass="liquid"]:not(.low-motion) .drawer,
+body[data-glass="liquid"]:not(.low-motion) #dSet,
+body[data-glass="liquid"]:not(.low-motion) .lyr-tools,
+body[data-glass="liquid"]:not(.low-motion) .idn-pop,
+body[data-glass="liquid"]:not(.low-motion) .fs-exit {
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  -webkit-backdrop-filter: blur(26px) saturate(1.85) brightness(1.06);
+  backdrop-filter: blur(26px) saturate(1.85) brightness(1.06);
+  border-color: rgba(255, 255, 255, .24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .36),
+    inset 1px 0 0 rgba(255, 255, 255, .14),
+    inset 0 -1px 0 rgba(255, 255, 255, .08),
+    0 24px 64px rgba(0, 0, 0, .42);
+}
+body[data-glass="liquid"][data-tone="light"]:not(.low-motion) .pop,
+body[data-glass="liquid"][data-tone="light"]:not(.low-motion) .drawer,
+body[data-glass="liquid"][data-tone="light"]:not(.low-motion) #dSet,
+body[data-glass="liquid"][data-tone="light"]:not(.low-motion) .lyr-tools,
+body[data-glass="liquid"][data-tone="light"]:not(.low-motion) .idn-pop,
+body[data-glass="liquid"][data-tone="light"]:not(.low-motion) .fs-exit {
+  background: color-mix(in srgb, var(--panel) 68%, rgba(255, 255, 255, .32));
+  -webkit-backdrop-filter: blur(26px) saturate(1.65) brightness(1.04);
+  backdrop-filter: blur(26px) saturate(1.65) brightness(1.04);
+  border-color: rgba(255, 255, 255, .72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .88),
+    inset 1px 0 0 rgba(255, 255, 255, .45),
+    inset 0 -1px 0 rgba(0, 0, 0, .06),
+    0 20px 52px rgba(15, 23, 42, .16);
+}
+body[data-glass="liquid"]:not(.low-motion) .seg,
+body[data-glass="liquid"]:not(.low-motion) .group,
+body[data-glass="liquid"]:not(.low-motion) .sleep-chip {
+  background: color-mix(in srgb, var(--field) 66%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16);
 }
 
 /* 省电 / 低动效模式：去掉非当前句模糊和大半径玻璃滤镜，减轻集显与高分屏 GPU 合成负担 */

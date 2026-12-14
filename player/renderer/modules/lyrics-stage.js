@@ -143,10 +143,18 @@ function curLyricOffset() {
   return Number.isFinite(v) ? clamp(Math.round(v * 10) / 10, -15, 15) : 0;
 }
 
-const canMatchLyrics = k => isLocalFile(k) || isBil(k);
+const canMatchLyrics = k => !!(k && k.path);
 const bilBindingKey = track => isBil(track) ? favoriteId(track.path) : '';
-const bilLyricBindingOf = track => NckikCore.playlistCodec.bilLyricBindingFor(S.settings?.bilLyricBindings, bilBindingKey(track));
+const lyricBindingKey = track => track?.path ? favoriteId(track.path) : '';
+const lyricBindingOf = track => {
+  const key = lyricBindingKey(track);
+  if (!key) return undefined;
+  return NckikCore.playlistCodec.lyricBindingFor(S.settings?.lyricBindings, key)
+    || (isBil(track) ? NckikCore.playlistCodec.bilLyricBindingFor(S.settings?.bilLyricBindings, key) : undefined);
+};
+const bilLyricBindingOf = track => lyricBindingOf(track);
 const BIL_LYRIC_DISABLED_HINT = '已关闭该视频的在线歌词 · 可点下方手动匹配';
+const LYRIC_DISABLED_HINT = '已清除该曲目的配词 · 可点下方手动匹配或恢复默认';
 
 function paintLyricTools() {
   const box = $('#lyrTools');
@@ -463,8 +471,10 @@ function applyTransVisibility() {
 
 function lyricHint(k, ly) {
   if (ly?.note) return ly.note;
-  if (isBil(k)) return bilLyricBindingOf(k)?.disabled ? BIL_LYRIC_DISABLED_HINT : '哔哩哔哩视频暂无歌词 · 可在线匹配';
-  return isNet(k) ? '该曲目暂无歌词' : '暂无歌词 · 同目录放置同名 .lrc 即可';
+  const binding = lyricBindingOf(k);
+  if (binding?.disabled) return isBil(k) ? BIL_LYRIC_DISABLED_HINT : LYRIC_DISABLED_HINT;
+  if (isBil(k)) return '哔哩哔哩视频暂无歌词 · 可在线匹配';
+  return isNet(k) ? '该曲目暂无歌词 · 可在线匹配' : '暂无歌词 · 同目录放置同名 .lrc 或点击在线匹配';
 }
 
 function setLyrHint(k, ly) {
@@ -497,8 +507,12 @@ function finishLyricMatch(restore = true) {
 }
 
 function paintLyricMatch(match, status) {
-  if (match.bilibili && bilLyricBindingOf(curTrack())?.disabled && !match.preview) {
-    status = '已关闭该视频的在线歌词 · ' + status;
+  const binding = lyricBindingOf(curTrack());
+  if (binding?.disabled && !match.preview) {
+    status = (match.bilibili ? '已关闭该视频的在线歌词 · ' : '已清除该曲目配词 · ') + status;
+  } else if (binding?.key && !match.preview && !match.pending) {
+    const label = [binding.sourceLabel, binding.title].filter(Boolean).join(' · ');
+    if (label) status = '当前记忆：' + label + ' · ' + status;
   }
   $('#lyrMatchStatus').textContent = status;
   syncLyricMatchClear(match);
@@ -514,10 +528,15 @@ function paintLyricMatch(match, status) {
 
 function syncLyricMatchClear(match) {
   const clear = $('#lyrMatchClear');
-  const binding = match.bilibili ? bilLyricBindingOf(curTrack()) : null;
+  const restore = $('#lyrMatchRestore');
+  const binding = lyricBindingOf(curTrack());
   const lyrics = match.original?.lyrics || S.lyrics;
-  clear.hidden = !match.bilibili || binding?.disabled === true || (!lyrics.length && !binding?.key);
+  clear.hidden = binding?.disabled === true || (!lyrics.length && !binding?.key);
   clear.disabled = match.saving;
+  if (restore) {
+    restore.hidden = !binding;
+    restore.disabled = match.saving;
+  }
 }
 
 function renderLyricCandidates(match) {
@@ -588,7 +607,7 @@ async function previewLyricMatch(item) {
     renderLyrics();
     renderFrameOnce();
     renderFmtPopover();
-    status = match.bilibili ? '正在预览 · 绑定后下次播放自动加载' : '正在预览 · 保存后下次播放自动加载';
+    status = match.local ? '正在预览 · 保存并记住后下次播放自动加载' : '正在预览 · 记住配词后下次播放自动加载';
   } catch (e) {
     status = e.message;
   }
@@ -597,15 +616,27 @@ async function previewLyricMatch(item) {
   paintLyricMatch(match, status);
 }
 
-function commitBilLyricBinding(track, binding, ly, message) {
-  const key = bilBindingKey(track);
-  const base = key.replace(/:\d+$/, '');
-  const bindings = { ...S.settings.bilLyricBindings, [key]: { ...binding, updatedAt: Date.now() } };
-  for (const legacy of [base, base + ':0']) {
-    if (legacy !== key) delete bindings[legacy];
+function commitLyricBinding(track, binding, ly, message) {
+  const key = lyricBindingKey(track);
+  if (!key) return;
+  const record = { ...binding, updatedAt: Date.now() };
+  const nextAll = { ...S.settings.lyricBindings, [key]: record };
+  if (isBil(track)) {
+    const base = key.replace(/:\d+$/, '');
+    const nextBil = { ...S.settings.bilLyricBindings, [key]: record };
+    for (const legacy of [base, base + ':0']) {
+      if (legacy !== key) {
+        delete nextBil[legacy];
+        delete nextAll[legacy];
+      }
+    }
+    S.settings.bilLyricBindings = NckikCore.playlistCodec.normalizeBilLyricBindings(nextBil);
   }
-  S.settings.bilLyricBindings = NckikCore.playlistCodec.normalizeBilLyricBindings(bindings);
-  saveSettings();
+  S.settings.lyricBindings = NckikCore.playlistCodec.normalizeLyricBindings(nextAll, { allowLocalPath: true });
+  // 立即同步设置到主进程，避免 200ms 防抖窗口内紧接着的 track:lyric 读到过期绑定。
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!backupState.importing) window.api.setSettings(S.settings);
   ++lyricReadSeq;
   clearLyricPrefetch();
   finishLyricMatch(false);
@@ -613,10 +644,37 @@ function commitBilLyricBinding(track, binding, ly, message) {
   toast(message);
 }
 
+function restoreDefaultLyricMatch() {
+  const track = curTrack();
+  if (!lyricMatch || lyricMatch.path !== track?.path) return;
+  const key = lyricBindingKey(track);
+  if (!key) return;
+  const nextAll = { ...S.settings.lyricBindings };
+  delete nextAll[key];
+  if (isBil(track)) {
+    const base = key.replace(/:\d+$/, '');
+    const nextBil = { ...S.settings.bilLyricBindings };
+    for (const k of [key, base, base + ':0']) {
+      delete nextBil[k];
+      delete nextAll[k];
+    }
+    S.settings.bilLyricBindings = NckikCore.playlistCodec.normalizeBilLyricBindings(nextBil);
+  }
+  S.settings.lyricBindings = NckikCore.playlistCodec.normalizeLyricBindings(nextAll, { allowLocalPath: true });
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!backupState.importing) window.api.setSettings(S.settings);
+  clearLyricPrefetch();
+  finishLyricMatch(false);
+  void readPlaybackLyrics(track, loadSeq, true, { ignoreBinding: true }).catch(() => {});
+  toast('已恢复默认歌词');
+}
+
 function clearBilLyricMatch() {
   const track = curTrack();
-  if (!lyricMatch?.bilibili || lyricMatch.path !== track?.path || $('#lyrMatchClear').hidden) return;
-  commitBilLyricBinding(track, { disabled: true }, { note: BIL_LYRIC_DISABLED_HINT }, '已清除该视频的在线歌词');
+  if (!lyricMatch || lyricMatch.path !== track?.path || $('#lyrMatchClear').hidden) return;
+  const note = isBil(track) ? BIL_LYRIC_DISABLED_HINT : LYRIC_DISABLED_HINT;
+  commitLyricBinding(track, { disabled: true }, { note }, isBil(track) ? '已清除该视频的在线歌词' : '已清除该曲目配词');
 }
 
 async function saveLyricMatch() {
@@ -624,16 +682,15 @@ async function saveLyricMatch() {
   const playing = curTrack();
   if (!match?.preview || match.pending || match.saving || playing?.path !== match.path) return;
   const saveTr = $('#lyrMatchSaveTr').checked;
-  if (match.bilibili) {
-    const { key, title, artist, sourceLabel, text, yrc, tr } = match.preview;
-    commitBilLyricBinding(playing, { key, title, artist, sourceLabel, saveTr },
+  const { key, title, artist, sourceLabel, text, yrc, tr } = match.preview;
+  if (!match.local) {
+    commitLyricBinding(playing, { key, title, artist, sourceLabel, saveTr },
       { text, yrc, tr: saveTr ? tr : '', source: sourceLabel + ' · 已绑定' },
       saveTr && tr ? '已绑定歌词和译文' : '已绑定歌词');
     return;
   }
   match.saving = true;
   paintLyricMatch(match, '正在保存歌词…');
-  const { text, tr } = match.preview;
   let r;
   try {
     r = await window.api.lyricSaveSidecar({ audioPath: match.path, text, tr, saveTr });
@@ -645,6 +702,10 @@ async function saveLyricMatch() {
     } else toast('保存歌词失败：' + e.message);
     return;
   }
+  // 本地曲目写旁挂 .lrc 的同时记录持久化配词绑定，保留逐字 yrc 并支持跨端备份迁移。
+  const nextAll = { ...S.settings.lyricBindings, [lyricBindingKey(playing)]: { key, title, artist, sourceLabel, saveTr, updatedAt: Date.now() } };
+  S.settings.lyricBindings = NckikCore.playlistCodec.normalizeLyricBindings(nextAll, { allowLocalPath: true });
+  saveSettings();
   if (lyricMatch === match) finishLyricMatch(false);
   lyricPrefetch.delete(match.path);
   lyricPrefetchRevision++;
@@ -654,11 +715,11 @@ async function saveLyricMatch() {
     try { await readPlaybackLyrics(track, seq, true); }
     catch {
       if (seq === loadSeq) showPlaybackLyrics(track, {
-        text, tr: r.trPath ? tr : '', source: r.lrcPath.split(/[\\/]/).pop()
+        text, yrc, tr: r.trPath ? tr : '', source: r.lrcPath.split(/[\\/]/).pop()
       }, seq, true);
     }
   }
-  toast(r.trPath ? '已保存歌词和译文' : '已保存歌词');
+  toast(r.trPath ? '已保存并记住歌词与译文' : '已保存并记住歌词');
 }
 
 function placeLyricMatch(pop) {
@@ -679,6 +740,7 @@ function openLyricMatch(anchor) {
   openPop(pop, anchor);
   if (!pop.classList.contains('show')) return;
   const bilibili = isBil(track);
+  const local = isLocalFile(track);
   const rawTitle = String(track.title || '').trim();
   const rawArtist = String(track.artist || '').trim().replace(/^未知艺人$/, '');
   const parsed = bilibili ? NckikCore.lyrics.cleanBilibiliLyricQuery(rawTitle, rawArtist) : null;
@@ -686,14 +748,14 @@ function openLyricMatch(anchor) {
   const artist = parsed ? parsed.artist : rawArtist;
   const query = parsed ? parsed.query || rawTitle : [title, artist].filter(Boolean).join(' ');
   lyricMatch = {
-    path: track.path, title, artist, query, bilibili, duration: Number(track.duration) || pbDuration(),
+    path: track.path, title, artist, query, bilibili, local, duration: Number(track.duration) || pbDuration(),
     request: 0, items: [], pending: false, saving: false, original: null, preview: null
   };
   const input = $('#lyrMatchQuery');
   input.value = query;
-  $('#lyrMatchTrLabel').textContent = bilibili ? '显示译文' : '同时保存译文 .zh.lrc';
-  $('#lyrMatchSave').textContent = bilibili ? '绑定歌词' : '保存为 .lrc';
-  $('#lyrMatchSaveTr').checked = !bilibili || bilLyricBindingOf(track)?.saveTr !== false;
+  $('#lyrMatchTrLabel').textContent = local ? '同时保存译文 .zh.lrc' : '显示译文';
+  $('#lyrMatchSave').textContent = local ? '保存为 .lrc' : '绑定歌词';
+  $('#lyrMatchSaveTr').checked = local || lyricBindingOf(track)?.saveTr !== false;
   void searchLyricMatch();
   input.focus({ preventScroll: true });
 }
@@ -708,6 +770,7 @@ function bindLyricMatch() {
     if (key) void previewLyricMatch(lyricMatch?.items.find(item => item.key === key));
   };
   $('#lyrMatchCancel').onclick = () => finishLyricMatch();
+  $('#lyrMatchRestore').onclick = restoreDefaultLyricMatch;
   $('#lyrMatchClear').onclick = clearBilLyricMatch;
   $('#lyrMatchSave').onclick = () => { void saveLyricMatch(); };
 }

@@ -17,6 +17,7 @@ internal suspend fun resolvePlaybackLyrics(
     autoMatch: Boolean,
     original: suspend () -> List<LyricLine>,
     automatic: suspend () -> List<LyricLine>,
+    resolveCandidate: (suspend (LyricMatch) -> List<LyricLine>)? = null,
 ): PlaybackLyrics {
     // 空列表是明确的清除选择，只有未命中时才继续查询下一层。
     if (override != null) return PlaybackLyrics(override, remembered = true)
@@ -24,6 +25,10 @@ internal suspend fun resolvePlaybackLyrics(
         if (entry.cleared) return PlaybackLyrics(emptyList(), remembered = true)
         val lines = entry.lyrics.toLyricLines(offset)
         if (lines.isNotEmpty()) return PlaybackLyrics(lines, remembered = true)
+        if (!entry.candidateId.isNullOrBlank() && resolveCandidate != null) {
+            val fetched = resolveCandidate(entry)
+            if (fetched.isNotEmpty()) return PlaybackLyrics(fetched, remembered = true)
+        }
     }
     val lines = original()
     if (lines.isNotEmpty() || !autoMatch) return PlaybackLyrics(lines)

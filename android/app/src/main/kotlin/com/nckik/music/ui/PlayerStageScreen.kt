@@ -14,6 +14,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.asPaddingValues
@@ -31,13 +33,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -112,6 +114,7 @@ import com.nckik.music.ui.components.GlassCircleButton
 import com.nckik.music.ui.components.GlassDropdownMenu
 import com.nckik.music.ui.components.GlassDropdownMenuItem
 import com.nckik.music.ui.components.GlassOutlinedButton
+import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.LyricsStream
 import com.nckik.music.ui.components.PlayerBackdrop
 import com.nckik.music.ui.components.PlayerTimeline
@@ -335,6 +338,10 @@ fun PlayerStageScreen(
                 onScan = settingsActions.onScan,
                 onAddFolder = settingsActions.onAddFolder,
                 onMatchOnlineLyrics = { track?.let(viewModel::openLyricMatch) },
+                onRetry = {
+                    noteInteraction()
+                    viewModel.retryCurrentTrack()
+                },
             )
         }
     }
@@ -533,6 +540,7 @@ private fun MorphingStage(
     onScan: () -> Unit,
     onAddFolder: () -> Unit,
     onMatchOnlineLyrics: () -> Unit,
+    onRetry: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
     val playback = state.playback
@@ -673,6 +681,9 @@ private fun MorphingStage(
                         }
                         stageState.SaveableStateProvider("wideControls") {
                             Column(Modifier.widthIn(max = 600.dp).fillMaxWidth()) {
+                                playback.error?.let { message ->
+                                    PlaybackErrorPill(message, ink, onRetry)
+                                }
                                 PlayerTimeline(playback, track, ink, rhythmFrame, lowMotion, onSeek, onInteraction)
                                 TransportRow(playback, ink, onMode, onPrevious, onPlayPause, onNext, onQueue)
                             }
@@ -833,7 +844,7 @@ private fun MorphingStage(
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .navigationBarsPadding().safeDrawingPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(start = gutter, end = gutter, bottom = dockBottom),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -844,6 +855,9 @@ private fun MorphingStage(
                             .then(controlsFade),
                     ) {
                         if (track != null) {
+                            playback.error?.let { message ->
+                                PlaybackErrorPill(message, ink, onRetry)
+                            }
                             PlayerTimeline(playback, track, ink, rhythmFrame, lowMotion, onSeek, onInteraction)
                             TransportRow(playback, ink, onMode, onPrevious, onPlayPause, onNext, onQueue)
                         } else {
@@ -853,7 +867,8 @@ private fun MorphingStage(
                 }
             }
             Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().safeDrawingPadding()
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(start = gutter, end = gutter, bottom = (dockBottom - utilityHeight) / 2)
                     .then(controlsFade),
                 contentAlignment = Alignment.Center,
@@ -1053,6 +1068,36 @@ private fun TrackHeader(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaybackErrorPill(
+    message: String,
+    ink: Color,
+    onRetry: () -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    val shape = tokens.controlShape
+    // 播放页错误提示条跟随舞台明暗前景色 ink，确保深浅专辑背景上都保持高对比度。
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = NckikSpacing.xs)
+            .clip(shape)
+            .background(ink.copy(alpha = .12f))
+            .border(1.dp, ink.copy(alpha = .22f), shape)
+            .padding(start = NckikSpacing.sm, end = NckikSpacing.xxs, top = NckikSpacing.xxs, bottom = NckikSpacing.xxs),
+        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            message,
+            Modifier.weight(1f),
+            color = ink.copy(alpha = .92f),
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        GlassTextButton(onClick = onRetry) { Text("重试", color = ink) }
     }
 }
 

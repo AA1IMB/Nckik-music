@@ -9,7 +9,7 @@ const { waitForJSONWrites, writeJSONBatch } = require('../storage');
 const { DEFAULT_KEY_MAP, normalizeKeyMap, normalizeDlyrStyle } = require('../renderer/settings-m7');
 const themeCore = require('../core/theme.js');
 const {
-  normalizeUserLists, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, mergeUserLists, mergeBackupSettings
+  normalizeUserLists, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, bindBackupLyricBindings, mergeUserLists, mergeBackupSettings
 } = require('../core/playlist-codec.js');
 const { IMG_EXT, IMG_MIME, localPathKey } = require('./local-library');
 const { DEFAULT_SETTINGS, normalizeSettings, writeTextFiles } = require('./system-ipc');
@@ -58,11 +58,15 @@ function registerBackupThemeIpc(ctx) {
     await waitForJSONWrites(backupProfilePaths);
     const current = normalizeSettings(readBackupProfile(settingsPath, {}));
     const lists = normalizeUserLists(readBackupProfile(userListsPath, null));
+    const library = readBackupLibrary();
     const settings = mergeBackupSettings(current, payload.settings, mode, DEFAULT_SETTINGS);
+    if (settings.lyricBindings) {
+      settings.lyricBindings = bindBackupLyricBindings(settings.lyricBindings, library, backupOptions.hashFn);
+    }
     const playPos = readPlayPosFile();
     if (playPos && (playPos.at || 0) >= (settings.playPos?.at || 0)) settings.playPos = playPos;
     const nextSettings = normalizeSettings(settings);
-    const imported = bindBackupLocalTracks(payload.userLists, readBackupLibrary(), backupOptions.hashFn);
+    const imported = bindBackupLocalTracks(payload.userLists, library, backupOptions.hashFn);
     const nextLists = mode === 'merge' ? mergeUserLists(lists, imported) : imported;
     writeJSONBatch([
       { path: settingsPath, value: nextSettings, pretty: true },
@@ -95,18 +99,24 @@ function registerBackupThemeIpc(ctx) {
   const localThemeImage = filePath => localThemePath(filePath) && IMG_EXT.has(path.extname(filePath).toLowerCase());
   const localThemeFont = filePath => localThemePath(filePath) && fontSignatures.has(path.extname(filePath).toLowerCase());
 
-  async function exportThemeJson(customTheme, version = APP_VERSION) {
+  async function exportThemeJson(customTheme, version = APP_VERSION, glassStyle) {
     await waitForJSONWrites([settingsPath]);
-    return themeCore.encodeThemeFile(customTheme ?? readBackupProfile(settingsPath, {}).customTheme, version) + '\n';
+    const profile = readBackupProfile(settingsPath, {});
+    return themeCore.encodeThemeFile(
+      customTheme ?? profile.customTheme,
+      version,
+      glassStyle ?? profile.glassStyle
+    ) + '\n';
   }
 
-  async function applyThemePayload({ payload }) {
+  async function applyThemePayload({ payload, glassStyle }) {
     await waitForJSONWrites([settingsPath]);
     const settings = normalizeSettings(readBackupProfile(settingsPath, {}));
     const { bgImage, fontFile } = settings.customTheme;
     settings.customTheme = { ...payload, bgImage, fontFile };
+    if (glassStyle) settings.glassStyle = themeCore.normalizeGlassStyle(glassStyle);
     writeJSONBatch([{ path: settingsPath, value: settings, pretty: true }]);
-    return { ok: true, theme: settings.customTheme };
+    return { ok: true, theme: settings.customTheme, glassStyle: settings.glassStyle };
   }
 
   ipcMain.handle('theme:export', async (_e, opts) => {
@@ -122,7 +132,7 @@ function registerBackupThemeIpc(ctx) {
       }
       if (!filePath.toLowerCase().endsWith(THEME_EXT)) throw new Error('主题文件扩展名无效');
       const themeVersion = typeof app?.getVersion === 'function' ? app.getVersion() : APP_VERSION;
-      await writeTextFiles([[filePath, await exportThemeJson(opts?.customTheme, themeVersion)]]);
+      await writeTextFiles([[filePath, await exportThemeJson(opts?.customTheme, themeVersion, opts?.glassStyle)]]);
       return { ok: true, filePath };
     } catch (error) { return backupError(error); }
   });
@@ -138,8 +148,8 @@ function registerBackupThemeIpc(ctx) {
         [filePath] = result.filePaths;
       }
       if (!filePath.toLowerCase().endsWith(THEME_EXT)) throw new Error('主题文件扩展名无效');
-      const theme = themeCore.decodeThemeFile(await fsp.readFile(filePath, 'utf8'));
-      return { ok: true, theme, filePath };
+      const decoded = themeCore.decodeThemePackage(await fsp.readFile(filePath, 'utf8'));
+      return { ok: true, theme: decoded.theme, glassStyle: decoded.glassStyle, filePath };
     } catch (error) { return backupError(error); }
   });
 

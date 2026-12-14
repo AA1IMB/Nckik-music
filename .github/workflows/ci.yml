@@ -89,6 +89,9 @@ jobs:
       - name: 运行 core-algo 黄金向量与核心单元测试
         run: ./gradlew :core-algo:test --no-daemon
 
+      - name: 运行 Android App 单元测试与 Release Lint 门禁
+        run: ./gradlew :app:testDebugUnitTest :app:lintVitalRelease --no-daemon
+
       - name: 构建 arm64-v8a Release APK 并检查体积门禁
         run: |
           ./gradlew :app:assembleRelease --no-daemon
