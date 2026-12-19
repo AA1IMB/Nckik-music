@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import com.nckik.music.audio.normalizeLyricOffsetSec
 import com.nckik.music.audio.stablePlaybackPositionSec
 import com.nckik.music.core.Lyrics
 import com.nckik.music.data.LyricLine
@@ -45,20 +46,22 @@ internal class LyricTimeline(private val lines: List<LyricLine>, clipStartSec: D
 }
 
 @Stable
-internal class LyricClock(private val timeline: LyricTimeline, initialSec: Double) {
+internal class LyricClock(private val timeline: LyricTimeline, initialSec: Double, lyricOffsetSec: Double = 0.0) {
+    // 先在原始播放位置上消除抖动，再叠加偏移，允许首句延后到零秒之后。
+    private val offsetSec = normalizeLyricOffsetSec(lyricOffsetSec)
     private var positionSec by mutableDoubleStateOf(initialSec)
-    var activeSlot by mutableIntStateOf(timeline.slotAt(initialSec))
+    var activeSlot by mutableIntStateOf(timeline.slotAt(initialSec + offsetSec))
         private set
 
     fun update(sampleSec: Double, playing: Boolean) {
         val next = stablePlaybackPositionSec(positionSec, sampleSec, playing)
         if (next == positionSec) return
         positionSec = next
-        activeSlot = timeline.slotAt(next)
+        activeSlot = timeline.slotAt(next + offsetSec)
     }
 
     // 切行和绘制可能相隔一帧。旧行在重组前也不能拿新行的时间推进或倒退。
-    fun positionFor(slot: Int): Double? = if (slot == activeSlot) positionSec else null
+    fun positionFor(slot: Int): Double? = if (slot == activeSlot) positionSec + offsetSec else null
 }
 
 @Composable
@@ -70,9 +73,12 @@ internal fun rememberLyricClock(
     playing: Boolean,
     lowMotion: Boolean,
     readPositionSec: (() -> Double?)?,
+    lyricOffsetSec: Double = 0.0,
 ): LyricClock {
-    // 切歌、换词或显式跳转直接用新位置起步，不继承上一段的单调下限。
-    val clock = remember(timeline, trackId, seekRevision) { LyricClock(timeline, positionSec) }
+    // 微调即使小于防抖阈值也要立即生效，暂停时也从新位置绘制。
+    val clock = remember(timeline, trackId, seekRevision, lyricOffsetSec) {
+        LyricClock(timeline, positionSec, lyricOffsetSec)
+    }
     if (playing && !lowMotion && readPositionSec != null) {
         val fallback by rememberUpdatedState(positionSec)
         LaunchedEffect(clock, readPositionSec) {

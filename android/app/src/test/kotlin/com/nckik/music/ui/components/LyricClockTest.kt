@@ -12,6 +12,42 @@ class LyricClockTest {
     private val timeline = LyricTimeline(lines, 0.0)
 
     @Test
+    fun offsetAppliesOnceToInitialFrameTickerAndPausedSeeks() {
+        val clock = LyricClock(timeline, 9.9, lyricOffsetSec = .1)
+        assertEquals(1, clock.activeSlot)
+        assertEquals(10.0, clock.positionFor(1)!!, 1e-9)
+        clock.update(9.927, playing = true)
+        assertEquals(10.027, clock.positionFor(1)!!, 1e-9)
+        clock.update(9.8, playing = false)
+        assertEquals(9.9, clock.positionFor(0)!!, 1e-9)
+        val delayed = LyricClock(timeline, 10.0, lyricOffsetSec = -.1)
+        assertEquals(9.9, delayed.positionFor(0)!!, 1e-9)
+        delayed.update(10.01, playing = true)
+        assertEquals(9.91, delayed.positionFor(0)!!, 1e-9)
+    }
+
+    @Test
+    fun offsetChangeCanReverseHighlightInsideTheJitterWindow() {
+        val wipe = LyricWipe(lines.first())
+        val before = LyricClock(timeline, 5.0)
+        assertEquals(1.5f, wipe.drawProgress(before.positionFor(0), 10.0), 1e-6f)
+        val after = LyricClock(timeline, 5.0, lyricOffsetSec = -.1)
+        assertEquals(1.47f, wipe.drawProgress(after.positionFor(0), 10.0), 1e-6f)
+        val intro = LyricClock(timeline, .1, lyricOffsetSec = -1.0)
+        intro.update(.2, playing = true)
+        assertEquals(-1, intro.activeSlot)
+        assertNull(intro.positionFor(0))
+    }
+
+    @Test
+    fun tappingALineReversesBothClipStartAndNormalizedOffset() {
+        assertEquals(3700L, lyricSeekPositionMs(16.0, 12.0, .27))
+        assertEquals(4300L, lyricSeekPositionMs(16.0, 12.0, -.27))
+        assertEquals(0L, lyricSeekPositionMs(12.0, 12.0, 1.0))
+        assertEquals(19000L, lyricSeekPositionMs(16.0, 12.0, -30.0))
+    }
+
+    @Test
     fun smallCorrectionsCannotReverseTheWipeOrReactivateThePreviousLine() {
         val clock = LyricClock(timeline, 9.97)
         for (sample in listOf(9.94, 9.82, 9.96, 9.621, Double.NaN)) {

@@ -105,6 +105,8 @@ import com.nckik.music.audio.AudioOutputHelper
 import com.nckik.music.audio.AudioOutputKind
 import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.audio.RhythmFrame
+import com.nckik.music.audio.formatLyricOffsetLabel
+import com.nckik.music.data.AppSettingsState
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
@@ -199,6 +201,7 @@ fun PlayerStageScreen(
         openAccountCategory = false
         overlay = StageOverlay.Settings
     }
+    val toggleDesktopLyrics = { viewModel.toggleDesktopLyrics(settingsActions.onRequestOverlayPermission) }
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
     val playlistDetail by viewModel.playlistDetail.collectAsState()
     val lyricMatch by viewModel.lyricMatch.collectAsState()
@@ -332,8 +335,9 @@ fun PlayerStageScreen(
                 collapseEnabled = playerCanGoBack && !canReturnToPlayer,
                 onCollapse = { playerExpanded = false },
                 onQueue = { openQueue(false) },
-                onSettings = openSettings,
-                onAddToPlaylist = { addingTrack = it },
+                moreMenu = {
+                    TrackMenu(track, state.settings, ink, viewModel, toggleDesktopLyrics, openSettings) { addingTrack = it }
+                },
                 onLibrary = { openQueue(true) },
                 onScan = settingsActions.onScan,
                 onAddFolder = settingsActions.onAddFolder,
@@ -386,6 +390,8 @@ fun PlayerStageScreen(
                 initialAccountCategory = openAccountCategory,
                 scanning = state.scanning,
                 onUpdate = { viewModel.updateSettings(it) },
+                onToggleDesktopLyrics = toggleDesktopLyrics,
+                onUpdateDesktopLyrics = viewModel::updateDesktopLyrics,
                 onGatewayEnabled = viewModel::setCustomGatewayEnabled,
                 onGatewayUrl = viewModel::setCustomGatewayUrl,
                 onLogin = openLogin,
@@ -534,8 +540,7 @@ private fun MorphingStage(
     collapseEnabled: Boolean,
     onCollapse: () -> Unit,
     onQueue: () -> Unit,
-    onSettings: () -> Unit,
-    onAddToPlaylist: (LocalTrack) -> Unit,
+    moreMenu: @Composable () -> Unit,
     onLibrary: () -> Unit,
     onScan: () -> Unit,
     onAddFolder: () -> Unit,
@@ -546,6 +551,7 @@ private fun MorphingStage(
     val playback = state.playback
     val track = playback.currentTrack
     val trackId = track?.id
+    val lyricOffset = state.settings.lyricOffsets[trackId] ?: 0.0
     val seekRevision = playback.seekRevision
     val readPositionSec = remember(trackId, seekRevision, readLyricPositionSec) {
         trackId?.let { id -> { readLyricPositionSec(id, seekRevision) } }
@@ -640,7 +646,7 @@ private fun MorphingStage(
                         )
                     }
                     TrackHeader(
-                        track, ink, favorite, onFavorite, onSettings, onAddToPlaylist, onMatchOnlineLyrics, 1f,
+                        track, ink, favorite, onFavorite, moreMenu, 1f,
                         Modifier.widthIn(max = 420.dp).fillMaxWidth().height(headerHeight),
                     )
                     BottomUtilityBar(
@@ -655,15 +661,12 @@ private fun MorphingStage(
                 ) {
                     if (track != null) {
                         val clipStart = track.startSec ?: 0.0
-                        val clipEnd = track.endSec
-                        val lyrics = remember(playback.lyrics, clipStart, clipEnd) {
-                            if (clipStart == 0.0 && clipEnd == null) playback.lyrics
-                            else playback.lyrics.filter { it.t >= clipStart && (clipEnd == null || it.t < clipEnd) }
-                        }
                         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                             val feather = (maxHeight * .14f).coerceAtMost(32.dp)
                             LyricsStream(
-                                lines = lyrics,
+                                lines = playback.lyrics,
+                                lyricOffsetSec = lyricOffset,
+                                showTranslation = state.settings.lyricShowTranslation,
                                 positionSec = playback.lyricPositionSec,
                                 trackId = trackId,
                                 seekRevision = seekRevision,
@@ -752,16 +755,13 @@ private fun MorphingStage(
                 Box(Modifier.fillMaxSize())
             } else {
                 val clipStart = track?.startSec ?: 0.0
-                val clipEnd = track?.endSec
-                val lyrics = remember(playback.lyrics, clipStart, clipEnd) {
-                    if (clipStart == 0.0 && clipEnd == null) playback.lyrics
-                    else playback.lyrics.filter { it.t >= clipStart && (clipEnd == null || it.t < clipEnd) }
-                }
                 val lyricsBlur = if (canBlur && transition > 0f) Modifier.blur((transition * 7f).dp) else Modifier
                 val headerClearance = headerBottom + NckikSpacing.sm
                 val dockClearance = dockInset + NckikSpacing.sm
                 LyricsStream(
-                    lines = lyrics,
+                    lines = playback.lyrics,
+                    lyricOffsetSec = lyricOffset,
+                    showTranslation = state.settings.lyricShowTranslation,
                     positionSec = playback.lyricPositionSec,
                     trackId = trackId,
                     seekRevision = seekRevision,
@@ -833,7 +833,7 @@ private fun MorphingStage(
         // 大封面先收拢，标题再向上贴合缩略图，避免文字横穿封面。
         val headerRise = eased * eased * eased * eased
         TrackHeader(
-            track, ink, favorite, onFavorite, onSettings, onAddToPlaylist, onMatchOnlineLyrics, eased,
+            track, ink, favorite, onFavorite, moreMenu, eased,
             Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
                 x = safeLeft + headerLeft,
                 y = safeTop + lerp(coverTop + mainSize + titleGap * gapScale, miniTop, headerRise),
@@ -1017,9 +1017,7 @@ private fun TrackHeader(
     ink: Color,
     favorite: Boolean,
     onFavorite: () -> Unit,
-    onSettings: () -> Unit,
-    onAddToPlaylist: (LocalTrack) -> Unit,
-    onMatchOnlineLyrics: () -> Unit,
+    moreMenu: @Composable () -> Unit,
     progress: Float,
     modifier: Modifier,
 ) {
@@ -1053,24 +1051,75 @@ private fun TrackHeader(
                 if (favorite) "取消红心" else "添加红心", onFavorite, heartTint,
             )
         }
-        var expanded by remember(track?.id) { mutableStateOf(false) }
-        Box {
-            GlassCircleButton(NckikIcons.More, "更多操作", { expanded = true }, ink)
-            GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                if (track != null) {
-                    GlassDropdownMenuItem("添加到歌单") {
-                        expanded = false
-                        onAddToPlaylist(track)
+        moreMenu()
+    }
+}
+
+@Composable
+private fun TrackMenu(
+    track: LocalTrack?,
+    settings: AppSettingsState,
+    ink: Color,
+    viewModel: MainViewModel,
+    onToggleDesktopLyrics: () -> Unit,
+    onSettings: () -> Unit,
+    onAddToPlaylist: (LocalTrack) -> Unit,
+) {
+    val desktop = settings.desktopLyrics
+    var expanded by remember(track?.id) { mutableStateOf(false) }
+    var adjusting by remember(track?.id) { mutableStateOf(false) }
+    Box {
+        GlassCircleButton(NckikIcons.More, "更多操作", { adjusting = false; expanded = true }, ink)
+        GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (adjusting && track != null) {
+                // 原地收成一行按钮，连续点击时保持菜单打开，方便对照当前歌词。
+                val offset = settings.lyricOffsets[track.id] ?: 0.0
+                Text("歌词偏移微调", Modifier.padding(horizontal = NckikSpacing.md),
+                    style = MaterialTheme.typography.titleSmall, color = LocalNckikTheme.current.fg)
+                Row(Modifier.padding(horizontal = NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                    GlassTextButton({ viewModel.adjustLyricOffset(track.id, -.1) }, enabled = offset > -15.0) {
+                        Text("−0.1s")
                     }
-                    GlassDropdownMenuItem("在线配词") {
-                        expanded = false
-                        onMatchOnlineLyrics()
+                    GlassTextButton(
+                        { viewModel.resetLyricOffset(track.id) },
+                        Modifier.widthIn(min = 80.dp).semantics { contentDescription = "重置歌词偏移" },
+                    ) { Text(formatLyricOffsetLabel(offset)) }
+                    GlassTextButton({ viewModel.adjustLyricOffset(track.id, .1) }, enabled = offset < 15.0) {
+                        Text("+0.1s")
                     }
                 }
-                GlassDropdownMenuItem("设置") {
+                Text("正值提前，点击中间数值重置", Modifier.padding(horizontal = NckikSpacing.md),
+                    style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
+                return@GlassDropdownMenu
+            }
+            if (track != null) {
+                GlassDropdownMenuItem("添加到歌单") {
                     expanded = false
-                    onSettings()
+                    onAddToPlaylist(track)
                 }
+                GlassDropdownMenuItem("在线配词") {
+                    expanded = false
+                    viewModel.openLyricMatch(track)
+                }
+                GlassDropdownMenuItem(if (settings.lyricShowTranslation) "隐藏双语译文" else "显示双语译文") {
+                    expanded = false
+                    viewModel.updateSettings { it.copy(lyricShowTranslation = !it.lyricShowTranslation) }
+                }
+                GlassDropdownMenuItem("歌词偏移微调") { adjusting = true }
+            }
+            GlassDropdownMenuItem(if (desktop.enabled) "关闭桌面歌词" else "开启桌面歌词") {
+                expanded = false
+                onToggleDesktopLyrics()
+            }
+            if (desktop.locked) {
+                GlassDropdownMenuItem("解锁桌面歌词") {
+                    expanded = false
+                    viewModel.updateDesktopLyrics { it.copy(locked = false) }
+                }
+            }
+            GlassDropdownMenuItem("设置") {
+                expanded = false
+                onSettings()
             }
         }
     }

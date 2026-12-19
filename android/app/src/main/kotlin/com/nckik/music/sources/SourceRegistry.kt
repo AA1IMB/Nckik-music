@@ -1,6 +1,7 @@
 package com.nckik.music.sources
 
 import android.os.SystemClock
+import com.nckik.music.audio.UnplayableTrackAction
 import com.nckik.music.core.Lyrics
 import com.nckik.music.core.Queue
 import com.nckik.music.data.AppPreferencesStore
@@ -28,6 +29,50 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal data class StreamSelection(val stream: ResolvedStream, val fallbackSource: MusicSourceId? = null)
+
+internal class StreamResolver(
+    private val resolveStream: suspend (OnlineTrack, String) -> SourceResult<ResolvedStream>,
+    private val findS2Fallback: suspend (OnlineTrack) -> SourceResult<List<OnlineTrack>>,
+    private val sourceFor: (OnlineTrack) -> MusicSourceId?,
+) {
+    suspend fun resolveStreamWithFallback(
+        track: LocalTrack, quality: String, autoFallback: Boolean,
+    ): SourceResult<StreamSelection> =
+        resolveStreamWithAction(track, quality, UnplayableTrackAction.fromSetting(null, autoFallback))
+
+    suspend fun resolveStreamWithAction(
+        track: LocalTrack, quality: String, action: UnplayableTrackAction,
+    ): SourceResult<StreamSelection> {
+        val original = track.toOnlineTrack()
+        val primary = withTimeoutOrNull(17_000) { resolveStream(original, quality) }
+            ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "在线取流超时，请重试")
+        val stream = primary.httpsStream()?.takeIf { original.playable }
+            ?.let { it.copy(isTrial = it.isTrial || original.isTrial) }
+        if (stream != null && !stream.isTrial) return SourceResult(true, StreamSelection(stream))
+
+        if (action == UnplayableTrackAction.Fallback) {
+            val fallback = withTimeoutOrNull(24_000) {
+                for (candidate in findS2Fallback(original).data.orEmpty()) {
+                    if (!candidate.playable || candidate.isTrial) continue
+                    val resolved = resolveStream(candidate, quality).httpsStream() ?: continue
+                    if (!resolved.isTrial) return@withTimeoutOrNull StreamSelection(resolved, sourceFor(candidate))
+                }
+                null
+            }
+            if (fallback != null) return SourceResult(true, fallback)
+            // 换源未找到完整版时，保留原音源的试听能力。
+            if (stream != null) return SourceResult(true, StreamSelection(stream))
+        }
+        val message = if (stream != null) "当前曲目仅支持试听" else primary.message.ifBlank { "当前曲目没有可用的在线音频" }
+        return SourceResult(false, code = SourceErrorCode.UNPLAYABLE, message = message)
+    }
+
+    private fun SourceResult<ResolvedStream>.httpsStream(): ResolvedStream? {
+        val stream = data?.takeIf { ok } ?: return null
+        val url = stream.url.webUrl()?.replaceFirst("http://", "https://") ?: return null
+        return stream.copy(url = url)
+    }
+}
 
 internal fun defaultLyricMatchQuery(title: String, artist: String, isBilibili: Boolean): String {
     val name = title.trim()
@@ -185,34 +230,15 @@ class SourceRegistry(
     private fun providerFor(track: OnlineTrack): SourceProvider? =
         get(track.id) ?: providers.values.firstOrNull { it.source.id == track.sourceId }
 
+    private val streamResolver = StreamResolver(::resolveStream, ::findS2Fallback) { providerFor(it)?.source }
+
     internal suspend fun resolveStreamWithFallback(
         track: LocalTrack, quality: String, autoFallback: Boolean,
-    ): SourceResult<StreamSelection> {
-        val original = track.toOnlineTrack()
-        val primary = withTimeoutOrNull(17_000) { resolveStream(original, quality) }
-            ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "在线取流超时，请重试")
-        val stream = primary.httpsStream()?.takeIf { original.playable }?.let { it.copy(isTrial = it.isTrial || original.isTrial) }
-        if (stream == null || (autoFallback && stream.isTrial)) {
-            val fallback = withTimeoutOrNull(24_000) {
-                for (candidate in findS2Fallback(original).data.orEmpty()) {
-                    if (candidate.isTrial) continue
-                    val resolved = resolveStream(candidate, quality).httpsStream() ?: continue
-                    if (!resolved.isTrial) return@withTimeoutOrNull StreamSelection(resolved, providerFor(candidate)?.source)
-                }
-                null
-            }
-            if (fallback != null) return SourceResult(true, fallback)
-        }
-        return if (stream != null) SourceResult(true, StreamSelection(stream))
-        else SourceResult(false, code = if (primary.ok) SourceErrorCode.UNPLAYABLE else primary.code,
-            message = primary.message.ifBlank { "当前曲目没有可用的在线音频" })
-    }
+    ): SourceResult<StreamSelection> = streamResolver.resolveStreamWithFallback(track, quality, autoFallback)
 
-    private fun SourceResult<ResolvedStream>.httpsStream(): ResolvedStream? {
-        val stream = data?.takeIf { ok } ?: return null
-        val url = stream.url.webUrl()?.replaceFirst("http://", "https://") ?: return null
-        return stream.copy(url = url)
-    }
+    internal suspend fun resolveStreamWithAction(
+        track: LocalTrack, quality: String, action: UnplayableTrackAction,
+    ): SourceResult<StreamSelection> = streamResolver.resolveStreamWithAction(track, quality, action)
 
     suspend fun fetchLyrics(track: OnlineTrack): SourceResult<ResolvedLyrics> = when (val provider = providerFor(track)) {
         bilibili -> matchBilibiliLyric(track.title, track.artist, track.durationSec)

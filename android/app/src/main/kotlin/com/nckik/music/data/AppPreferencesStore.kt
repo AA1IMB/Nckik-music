@@ -2,6 +2,8 @@ package com.nckik.music.data
 
 import android.content.Context
 import com.nckik.music.BuildConfig
+import com.nckik.music.audio.DesktopLyricConfig
+import com.nckik.music.audio.UnplayableTrackAction
 import com.nckik.music.core.CustomTheme
 import com.nckik.music.core.PlaylistCodec
 import com.nckik.music.core.Queue
@@ -34,11 +36,17 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     constructor(context: Context) : this(context.filesDir)
 
     fun loadSettings(): AppSettingsState = synchronized(lock) {
-        read(SETTINGS, AppSettingsState.serializer()) ?: AppSettingsState()
+        read(SETTINGS, AppSettingsState.serializer())?.normalizedSettings() ?: AppSettingsState()
     }
 
     fun saveSettings(settings: AppSettingsState) = synchronized(lock) {
-        write(SETTINGS, AppSettingsState.serializer(), settings)
+        write(SETTINGS, AppSettingsState.serializer(), settings.normalizedSettings())
+    }
+
+    // 悬浮窗可能在界面销毁后继续运行，只修改最新设置中的桌面歌词部分。
+    internal fun saveDesktopLyrics(config: DesktopLyricConfig, isCurrent: () -> Boolean) = synchronized(lock) {
+        val current = loadSettings()
+        if (isCurrent() && current.desktopLyrics != config) saveSettings(current.copy(desktopLyrics = config))
     }
 
     fun loadAccountsDisplayState(): AccountsDisplayState = synchronized(lock) {
@@ -160,7 +168,9 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     }
 
     fun exportBackupJson(tracks: List<LocalTrack>, lyricBindings: JsonObject? = null): String = synchronized(lock) {
-        val baseSettings = toBackupSettings(loadSettings())
+        val library = backupLibrary(tracks)
+        val current = loadSettings()
+        val baseSettings = toBackupSettings(current, PlaylistCodec.portableLyricOffsets(current.lyricOffsets, library))
         val settings = if (lyricBindings != null && lyricBindings.isNotEmpty()) {
             JsonObject(baseSettings + ("lyricBindings" to lyricBindings))
         } else baseSettings
@@ -169,7 +179,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             exportedAt = System.currentTimeMillis(),
             settings = settings,
             userLists = loadUserLists(),
-            library = backupLibrary(tracks),
+            library = library,
         ).toString()
     }
 
@@ -184,7 +194,12 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         val current = loadSettings()
         val incomingSettings = backup.getValue("settings") as JsonObject
         val merged = PlaylistCodec.mergeBackupSettings(toBackupSettings(current), incomingSettings, "merge")
-        val nextSettings = fromBackupSettings(merged, current)
+        val offsets = (incomingSettings["lyricOffsets"] as? JsonObject)?.mapValues { (_, value) ->
+            (value as JsonPrimitive).doubleOrNull ?: 0.0
+        }.orEmpty()
+        val nextSettings = fromBackupSettings(merged, current).copy(
+            lyricOffsets = mergeLyricOffsets(current.lyricOffsets, PlaylistCodec.bindBackupLyricOffsets(offsets, library)),
+        )
         val nextLists = PlaylistCodec.mergeUserLists(loadUserLists(), incomingLists)
         saveUserLists(nextLists)
         saveSettings(nextSettings)
@@ -225,7 +240,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         decoded.theme
     }
 
-    private fun toBackupSettings(settings: AppSettingsState): JsonObject = buildJsonObject {
+    private fun toBackupSettings(settings: AppSettingsState, offsets: Map<String, Double> = emptyMap()): JsonObject = buildJsonObject {
         put("theme", settings.themeMode)
         put("glassStyle", settings.glassStyle)
         put("lat", settings.autoLat)
@@ -235,7 +250,11 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         put("rgPreamp", settings.rgPreamp)
         put("gapless", settings.gapless)
         put("lowMotion", settings.lowMotion)
-        put("autoSourceFallback", settings.autoFallback)
+        put("autoSourceFallback", settings.trackAction == UnplayableTrackAction.Fallback)
+        put("lyricTrans", settings.lyricShowTranslation)
+        if (offsets.isNotEmpty()) put("lyricOffsets", buildJsonObject {
+            for ((id, offset) in offsets) put(id, offset)
+        })
         put("bilAutoLyric", settings.bilAutoLyric)
         put("quality", if (settings.streamQuality == "high") "exhigh" else settings.streamQuality)
         put("shuffle", settings.playMode == "shuffle")
@@ -264,7 +283,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             rgPreamp = value("rgPreamp")?.doubleOrNull ?: current.rgPreamp,
             gapless = value("gapless")?.booleanOrNull ?: current.gapless,
             lowMotion = value("lowMotion")?.booleanOrNull ?: current.lowMotion,
-            autoFallback = value("autoSourceFallback")?.booleanOrNull ?: current.autoFallback,
+            lyricShowTranslation = value("lyricTrans")?.booleanOrNull ?: current.lyricShowTranslation,
             bilAutoLyric = value("bilAutoLyric")?.booleanOrNull ?: current.bilAutoLyric,
             streamQuality = when (value("quality")?.content) {
                 "standard" -> "standard"
@@ -274,7 +293,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
                 else -> current.streamQuality
             },
             playMode = mode,
-        )
+        ).withTrackAction(UnplayableTrackAction.fromSetting(null, value("autoSourceFallback")?.booleanOrNull ?: current.autoFallback))
     }
 
     internal fun bindLocalTracks(lists: UserLists, tracks: List<LocalTrack>): UserLists =

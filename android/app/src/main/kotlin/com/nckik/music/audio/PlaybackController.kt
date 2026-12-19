@@ -3,6 +3,8 @@ package com.nckik.music.audio
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Looper
 import android.util.LruCache
 import androidx.annotation.MainThread
@@ -14,6 +16,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.nckik.music.core.Palette
 import com.nckik.music.core.Queue
+import com.nckik.music.core.Theme
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.AppSettingsState
 import com.nckik.music.data.BindingSaveResult
@@ -99,6 +102,22 @@ internal class PlaybackPositionClock {
     }
 }
 
+internal fun playMode(player: Player): String = when {
+    player.shuffleModeEnabled -> "shuffle"
+    player.repeatMode == Player.REPEAT_MODE_ONE -> "one"
+    player.repeatMode == Player.REPEAT_MODE_ALL -> "loop"
+    else -> "seq"
+}
+
+internal fun shouldLoadLyrics(uiVisible: Boolean, desktopEnabled: Boolean, playing: Boolean): Boolean =
+    uiVisible || (desktopEnabled && playing)
+
+internal fun LocalTrack.clipLyrics(lines: List<LyricLine>): List<LyricLine> {
+    val start = startSec ?: 0.0
+    return if (start == 0.0 && endSec == null) lines
+    else lines.filter { it.t >= start && (endSec == null || it.t < endSec) }
+}
+
 /** 在主线程创建和调用。界面进入或离开前台时调用 setUiVisible。 */
 @MainThread
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -133,6 +152,7 @@ class PlaybackController(
     private var ticker: Job? = null
     private var coverJob: Job? = null
     private var lyricJob: Job? = null
+    private var desktopTypeface: Typeface? = null
     private var rememberedLyrics = false
     private var showingAutoLyrics = false
     // 仅在主线程访问。空列表也表示一次手动选择，切歌后仍优先于原词和自动匹配。
@@ -172,6 +192,9 @@ class PlaybackController(
             PlaybackService.updateGapless(it.gapless)
             PlaybackService.updateLowLatencyAudio(it.lowLatencyAudio)
             PlaybackService.updateLiveUpdates(it.liveUpdatesEnabled)
+            PlaybackService.updateUnplayableAction(it.trackAction)
+            PlaybackService.updateDesktopLyricConfig(it.desktopLyrics)
+            syncDesktopAppearance()
         }
         scope.launch { PlaybackService.queueFlow.collect { syncState() } }
         scope.launch { PlaybackService.errorDetailFlow.collect { syncState() } }
@@ -335,14 +358,41 @@ class PlaybackController(
         val refreshLyrics = this.settings.bilAutoLyric != settings.bilAutoLyric && track != null &&
             !rememberedLyrics && track.id !in lyricOverrides &&
             (current.lyrics.isEmpty() || showingAutoLyrics || track.toOnlineTrack().sourceId == "bilibili")
+        val refreshAppearance = this.settings.customTheme != settings.customTheme ||
+            this.settings.themeMode != settings.themeMode || !this.settings.desktopLyrics.enabled && settings.desktopLyrics.enabled
         this.settings = settings
+        PlaybackService.updateUnplayableAction(settings.trackAction)
+        PlaybackService.updateDesktopLyricConfig(settings.desktopLyrics)
+        if (refreshAppearance) syncDesktopAppearance()
         PlaybackService.updateReplayGain(settings.replayGain, settings.rgPreamp)
         PlaybackService.updateGapless(settings.gapless)
         PlaybackService.updateLowLatencyAudio(settings.lowLatencyAudio)
         PlaybackService.updateLiveUpdates(settings.liveUpdatesEnabled)
         if (mutableState.value.playMode != settings.playMode) setPlayMode(settings.playMode)
-        if (refreshLyrics) reloadLyrics()
+        if (refreshLyrics) reloadLyrics() else {
+            syncDesktopTrack()
+            updateAssets(track)
+        }
         updateRhythm()
+    }
+
+    internal fun updateDesktopTypeface(typeface: Typeface?) {
+        desktopTypeface = typeface
+        syncDesktopAppearance()
+    }
+
+    private fun syncDesktopAppearance() {
+        val accent = Theme.resolveThemeTokens(settings.customTheme, settings.themeMode, mutableState.value.coverAccent).accent
+        PlaybackService.updateDesktopLyricAppearance(Color.parseColor(accent), desktopTypeface)
+    }
+
+    private fun syncDesktopTrack() {
+        val state = mutableState.value
+        val track = state.currentTrack ?: return
+        PlaybackService.updateDesktopLyricTrack(
+            track.id, state.lyrics, track.startSec ?: 0.0, state.durationSec,
+            settings.lyricOffsets[track.id] ?: 0.0, track.title,
+        )
     }
 
     internal fun applyMatchedLyrics(track: LocalTrack, lines: List<LyricLine>) {
@@ -353,7 +403,8 @@ class PlaybackController(
         lyricJob?.cancel()
         rememberedLyrics = true
         showingAutoLyrics = false
-        mutableState.value = mutableState.value.copy(lyrics = lines)
+        mutableState.value = mutableState.value.copy(lyrics = track.clipLyrics(lines))
+        syncDesktopTrack()
     }
 
     internal fun clearMatchedLyrics(track: LocalTrack) = applyMatchedLyrics(track, emptyList())
@@ -376,6 +427,7 @@ class PlaybackController(
         rememberedLyrics = false
         showingAutoLyrics = false
         mutableState.value = mutableState.value.copy(lyrics = emptyList())
+        syncDesktopTrack()
         updateAssets(mutableState.value.currentTrack)
     }
 
@@ -424,13 +476,6 @@ class PlaybackController(
         skipTo(index)
     }
 
-    private fun playMode(player: Player): String = when {
-        player.shuffleModeEnabled -> "shuffle"
-        player.repeatMode == Player.REPEAT_MODE_ONE -> "one"
-        player.repeatMode == Player.REPEAT_MODE_ALL -> "loop"
-        else -> "seq"
-    }
-
     private fun syncState() {
         val player = controller
         val queue = PlaybackService.queueFlow.value
@@ -461,8 +506,8 @@ class PlaybackController(
             cover = previous.cover.takeIf { sameTrack },
             coverAccent = previous.coverAccent.takeIf { sameTrack },
             error = if (player == null) previous.error else if (player.playerError != null) {
-                PlaybackService.errorDetailFlow.value ?: if (track?.isOnline == true) "在线音频播放失败"
-                else player.playerError?.localizedMessage
+                // 自动跳过时服务会清空错误，只显示跳过提示，不闪现重试条。
+                PlaybackService.errorDetailFlow.value ?: player.playerError?.localizedMessage?.takeUnless { track?.isOnline == true }
             } else null,
         )
         if (!sameTrack) {
@@ -472,7 +517,9 @@ class PlaybackController(
             lyricJob = null
             coverJob?.cancel()
             coverJob = null
+            syncDesktopAppearance()
         }
+        if (!sameTrack || settings.desktopLyrics.enabled || previous.durationSec != mutableState.value.durationSec) syncDesktopTrack()
         updateAssets(track)
         updateTicker()
         updateRhythm()
@@ -509,19 +556,14 @@ class PlaybackController(
 
     private fun updateAssets(track: LocalTrack?) {
         if (track == null) return
-        if (!uiVisible) {
-            if (lyricJob?.isActive == true) {
-                lyricJob?.cancel()
-                lyricJob = null
-            }
-            // 失败的远端封面仅在下次进入前台或切歌后重试，普通播放事件不会重复请求。
-            if (coverJob?.isActive == true || (mutableState.value.cover == null && !track.coverUrl.isNullOrBlank())) {
-                coverJob?.cancel()
-                coverJob = null
-            }
-            return
+        val desktop = settings.desktopLyrics.enabled
+        val loadLyricsNow = shouldLoadLyrics(uiVisible, desktop, mutableState.value.isPlaying)
+        // 开启悬浮窗后，暂停或短暂缓冲时让在途请求完成。完成的任务也标记本曲已尝试过。
+        if (!uiVisible && !desktop && lyricJob?.isActive == true) {
+            lyricJob?.cancel()
+            lyricJob = null
         }
-        if (lyricJob == null && !rememberedLyrics) {
+        if (loadLyricsNow && lyricJob == null && !rememberedLyrics) {
             val override = lyricOverrides[track.id]
             val autoMatch = settings.bilAutoLyric
             lyricJob = scope.launch {
@@ -529,9 +571,19 @@ class PlaybackController(
                 if (mutableState.value.currentTrack?.id != track.id) return@launch
                 showingAutoLyrics = lyrics.automatic
                 rememberedLyrics = lyrics.remembered
-                mutableState.value = mutableState.value.copy(lyrics = lyrics.lines)
+                mutableState.value = mutableState.value.copy(lyrics = track.clipLyrics(lyrics.lines))
+                syncDesktopTrack()
             }
         }
+        if (!uiVisible && (!desktop || settings.customTheme.accentMode != "cover")) {
+            // 失败的远端封面仅在下次进入前台或切歌后重试，普通播放事件不会重复请求。
+            if (coverJob?.isActive == true || (mutableState.value.cover == null && !track.coverUrl.isNullOrBlank())) {
+                coverJob?.cancel()
+                coverJob = null
+            }
+            return
+        }
+        if (!loadLyricsNow) return
         if (coverJob == null) {
             coverJob = scope.launch {
                 // 请求大图时先沿用列表缩略图，避免弱网等待期间封面空白。
@@ -546,6 +598,7 @@ class PlaybackController(
                 }
                 if (mutableState.value.currentTrack?.id == track.id) {
                     mutableState.value = mutableState.value.copy(cover = cover, coverAccent = accent)
+                    syncDesktopAppearance()
                 }
             }
         }

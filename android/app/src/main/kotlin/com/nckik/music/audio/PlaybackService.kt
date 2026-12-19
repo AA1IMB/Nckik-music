@@ -8,16 +8,19 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.util.LruCache
+import androidx.annotation.MainThread
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.BitmapLoader
@@ -43,6 +46,7 @@ import com.nckik.music.core.ReplayGain
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.LocalLibraryScanner
 import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.LyricLine
 import com.nckik.music.sources.SourceRegistry
 import com.nckik.music.sources.coverUrl
 import com.nckik.music.storage.RemoteArtworkLoader
@@ -84,6 +88,10 @@ class PlaybackService : MediaSessionService() {
     private var sleepBoundaryArmed = false
     private lateinit var sourceRegistry: SourceRegistry
     private lateinit var preferences: AppPreferencesStore
+    @Volatile private var unplayableAction = UnplayableTrackAction.Fallback
+    private val skipGuard = UnplayableSkipGuard()
+    private lateinit var desktopLyricOverlay: DesktopLyricOverlay
+    private var desktopTrackId: String? = null
     private val historyWrites = Channel<LocalTrack>(Channel.UNLIMITED)
     private var recordedTrack: LocalTrack? = null
 
@@ -102,6 +110,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         preferences = AppPreferencesStore(applicationContext)
         val savedSettings = preferences.loadSettings()
+        unplayableAction = actionOverride ?: savedSettings.trackAction
         bufferSizes = LowLatencyBufferSizeProvider(lowLatencyOverride ?: savedSettings.lowLatencyAudio)
         sourceRegistry = SourceRegistry(SecureCredentialStore(applicationContext), preferences)
         scope.launch(Dispatchers.IO) {
@@ -151,8 +160,24 @@ class PlaybackService : MediaSessionService() {
             incomingArtworkTracks[uri] ?: queuedArtworkTracks[uri]
         }
         islandPresenter = IslandPresenter(this, player, openActivity, liveUpdatesOverride ?: savedSettings.liveUpdatesEnabled)
+        desktopLyricOverlay = DesktopLyricOverlay(
+            context = this,
+            readPositionSec = ::desktopPositionSec,
+            onYFractionChanged = { y -> changeDesktopLyrics { it.copy(yFraction = y) } },
+            onRequestLockToggle = { locked -> changeDesktopLyrics { it.copy(locked = locked) } },
+            onRequestClose = { changeDesktopLyrics { it.copy(enabled = false) } },
+        )
+        val config = desktopLyricConfigState.value ?: savedSettings.desktopLyrics
+        desktopLyricConfigState.value = config
+        desktopLyricOverlay.updateConfig(config)
+        desktopAppearance?.let { (accent, font) -> desktopLyricOverlay.updateAppearance(accent, font) }
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
+                if (player.playbackState == Player.STATE_READY && player.isPlaying) {
+                    skipGuard.reset()
+                    errorDetailState.value = null
+                }
+                syncDesktopPlayback()
                 updateArtwork()
                 islandPresenter.refresh()
                 val track = player.currentMediaItem?.localConfiguration?.tag as? LocalTrack
@@ -165,6 +190,7 @@ class PlaybackService : MediaSessionService() {
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
+                skipGuard.reset()
                 val items = List(player.mediaItemCount, player::getMediaItemAt)
                 val uris = items.mapNotNullTo(hashSetOf()) {
                     it.localConfiguration?.uri?.takeIf { uri -> uri.scheme == ONLINE_SCHEME }
@@ -185,17 +211,33 @@ class PlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 synchronized(streamRequests) { updateActiveStream(mediaItem) }
+                syncDesktopPlayback()
                 applyReplayGain()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                syncDesktopPlayback()
                 updateRhythm()
             }
 
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
+            ) {
+                syncDesktopPlayback()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
                 val root = error.cause
-                if ((player.currentMediaItem?.localConfiguration?.tag as? LocalTrack)?.isOnline == true) {
-                    errorDetailState.value = (root as? StreamResolutionException)?.message ?: "在线音频播放失败，请重试或跨源换源"
+                val track = currentTrack()
+                if (track?.isOnline == true) {
+                    val resolution = generateSequence(root) { it.cause }.filterIsInstance<StreamResolutionException>().firstOrNull()
+                    if (unplayableAction == UnplayableTrackAction.Skip &&
+                        (resolution != null || isStreamFailure(error.errorCode))
+                    ) {
+                        skipUnplayable(track)
+                    } else {
+                        errorDetailState.value = resolution?.message ?: "在线音频播放失败，请重试或跨源换源"
+                    }
                     return
                 }
                 val detail = buildString {
@@ -247,6 +289,59 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
+    private fun currentTrack(): LocalTrack? = player.currentMediaItem?.localConfiguration?.tag as? LocalTrack
+
+    private fun desktopPositionSec(): Double =
+        player.currentPosition.coerceAtLeast(0L) / 1000.0 + (currentTrack()?.startSec ?: 0.0)
+
+    private fun syncDesktopPlayback() {
+        val track = currentTrack()
+        if (track?.id != desktopTrackId) {
+            desktopTrackId = track?.id
+            desktopLyricOverlay.updateTrack(
+                emptyList(), track?.startSec ?: 0.0, track?.durationSec ?: 0.0, 0.0, track?.title.orEmpty(),
+            )
+        }
+        desktopLyricOverlay.updatePlayback(player.isPlaying, desktopPositionSec())
+    }
+
+    private fun changeDesktopLyrics(transform: (DesktopLyricConfig) -> DesktopLyricConfig) {
+        val next = transform(desktopLyricConfigState.value ?: return).normalized()
+        updateDesktopLyricConfig(next)
+        scope.launch(Dispatchers.IO) {
+            try {
+                preferences.saveDesktopLyrics(next) { desktopLyricConfigState.value == next }
+            } catch (_: IOException) {
+                fallbackNotices.tryEmit("桌面歌词设置保存失败")
+            }
+        }
+    }
+
+    private fun skipUnplayable(track: LocalTrack) {
+        val decision = skipGuard.onUnplayable(
+            queueSize = player.mediaItemCount,
+            currentIndex = player.currentMediaItemIndex,
+            currentTrackId = track.id,
+            playMode = playMode(player),
+            nextShuffledIndex = player.nextMediaItemIndex,
+            trackIdAt = { player.getMediaItemAt(it).mediaId },
+        )
+        when (decision) {
+            is SkipDecision.SkipTo -> {
+                fallbackNotices.tryEmit(buildSkippedTrackNotice(track.title))
+                errorDetailState.value = null
+                player.seekToDefaultPosition(decision.index)
+                player.prepare()
+                player.play()
+            }
+            is SkipDecision.Stop -> {
+                errorDetailState.value = decision.reason
+                // 出错后播放器已进入空闲状态，取消继续播放意图并保留错误供手动重试。
+                player.pause()
+            }
+        }
+    }
+
     private fun updateActiveStream(item: MediaItem?) {
         activeStreamUri = item?.localConfiguration?.uri?.takeIf { it.scheme == ONLINE_SCHEME }
         streamQualityLabelState.value = activeStreamUri?.let { streamRequests[it]?.qualityLabel }.orEmpty()
@@ -259,7 +354,7 @@ class PlaybackService : MediaSessionService() {
         val result = runBlocking {
             val settings = preferences.loadSettings()
             withTimeoutOrNull(45_000) {
-                sourceRegistry.resolveStreamWithFallback(request.track, settings.streamQuality, settings.autoFallback)
+                sourceRegistry.resolveStreamWithAction(request.track, settings.streamQuality, unplayableAction)
             }
         }
         val selection = result?.data ?: throw StreamResolutionException(
@@ -285,6 +380,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         activeService = null
+        desktopLyricOverlay.destroy()
         islandPresenter.updateEnabled(false)
         processor.enabled = false
         historyWrites.close()
@@ -373,6 +469,12 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             playerCommand: Int,
         ): Int {
+            // 只有外部的播放、重试和切歌命令经过会话。自动跳过直接调用播放器，不能重置本轮记录。
+            when (playerCommand) {
+                Player.COMMAND_PREPARE, Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> skipGuard.reset()
+            }
             if (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP ||
                 playerCommand == Player.COMMAND_CHANGE_MEDIA_ITEMS || playerCommand == Player.COMMAND_SET_MEDIA_ITEM
             ) clearPendingGap()
@@ -466,6 +568,42 @@ class PlaybackService : MediaSessionService() {
         private var gaplessEnabled = true
         private var lowLatencyOverride: Boolean? = null
         private var liveUpdatesOverride: Boolean? = null
+        private var actionOverride: UnplayableTrackAction? = null
+        private val desktopLyricConfigState = MutableStateFlow<DesktopLyricConfig?>(null)
+        val desktopLyricConfigFlow: StateFlow<DesktopLyricConfig?> = desktopLyricConfigState.asStateFlow()
+        private var desktopAppearance: Pair<Int, Typeface?>? = null
+
+        @MainThread
+        fun updateUnplayableAction(action: UnplayableTrackAction) {
+            actionOverride = action
+            activeService?.unplayableAction = action
+        }
+
+        @MainThread
+        fun updateDesktopLyricConfig(config: DesktopLyricConfig) {
+            val next = config.normalized()
+            desktopLyricConfigState.value = next
+            activeService?.desktopLyricOverlay?.updateConfig(next)
+        }
+
+        @MainThread
+        fun updateDesktopLyricTrack(
+            trackId: String?, lines: List<LyricLine>, clipStartSec: Double, durationSec: Double,
+            offsetSec: Double, fallbackTitle: String,
+        ) {
+            val service = activeService ?: return
+            // 控制器与服务的切歌回调可能交错，旧曲目的异步结果不得覆盖新标题。
+            if (trackId != service.currentTrack()?.id) return
+            service.desktopTrackId = trackId
+            service.desktopLyricOverlay.updateTrack(lines, clipStartSec, durationSec, offsetSec, fallbackTitle)
+            service.syncDesktopPlayback()
+        }
+
+        @MainThread
+        fun updateDesktopLyricAppearance(accentColor: Int, typeface: Typeface?) {
+            desktopAppearance = accentColor to typeface
+            activeService?.desktopLyricOverlay?.updateAppearance(accentColor, typeface)
+        }
 
         fun setRhythmEnabled(client: Any, enabled: Boolean) {
             if (enabled) rhythmClients.add(client) else rhythmClients.remove(client)
@@ -506,6 +644,20 @@ class PlaybackService : MediaSessionService() {
             }).build())
             .build()
     }
+}
+
+// 网络、资源及容器错误属于取流失败。音频设备、系统和渲染器故障仍交给重试条处理。
+internal fun isStreamFailure(code: Int): Boolean = when (code) {
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+    PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> true
+    else -> false
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)

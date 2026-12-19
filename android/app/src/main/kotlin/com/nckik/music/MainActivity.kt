@@ -1,10 +1,12 @@
 package com.nckik.music
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -24,6 +26,7 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.nckik.music.audio.RhythmFrame
+import com.nckik.music.storage.CustomFontStore
 import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.PlayerStageScreen
 import com.nckik.music.ui.audioPermission
@@ -67,6 +70,20 @@ class MainActivity : ComponentActivity() {
         readDocument(it, viewModel::importThemeJson)
     }
 
+    private val openFont = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importCustomFont)
+    }
+
+    private fun requestOverlayPermission() {
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (_: ActivityNotFoundException) {
+            viewModel.onOverlayPermissionRequestFailed()
+        } catch (_: SecurityException) {
+            viewModel.onOverlayPermissionRequestFailed()
+        }
+    }
+
     private val openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
         readDocument(it, viewModel::importBackupJson)
     }
@@ -98,6 +115,15 @@ class MainActivity : ComponentActivity() {
             onExportTheme = { saveTheme.launch("nckik.nckik-theme.json") },
             onImportBackup = { openBackup.launch(jsonMimeTypes) },
             onExportBackup = { saveBackup.launch("nckik.nckik-backup.json") },
+            onImportFont = {
+                try {
+                    openFont.launch(CustomFontStore.fontPickerMimeTypes())
+                } catch (_: ActivityNotFoundException) {
+                    viewModel.notify("无法打开文件选择器，请检查系统文件管理器")
+                }
+            },
+            onResetFont = viewModel::resetCustomFont,
+            onRequestOverlayPermission = ::requestOverlayPermission,
         )
 
         setContent {
@@ -107,7 +133,8 @@ class MainActivity : ComponentActivity() {
                 derivedStateOf(structuralEqualityPolicy()) { collected.value.copy(rhythmFrame = RhythmFrame.SILENT) }
             }
             val rhythmFrame = remember { { collected.value.rhythmFrame } }
-            NckikTheme(state.settings, state.playback.coverAccent) {
+            val customFontFamily by viewModel.customFontFamily.collectAsState()
+            NckikTheme(state.settings, state.playback.coverAccent, customFontFamily = customFontFamily) {
                 PlayerStageScreen(state, rhythmFrame, viewModel, actions)
                 state.importPreview?.let { message ->
                     GlassDialog(
@@ -131,6 +158,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.setUiVisible(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onOverlayPermissionMaybeChanged()
     }
 
     override fun onStop() {

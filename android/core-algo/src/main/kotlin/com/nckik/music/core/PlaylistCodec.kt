@@ -543,12 +543,7 @@ object PlaylistCodec {
     ): JsonObject {
         val cleaned = normalizeLyricBindings(bindings, allowLocalPath = true)
         if (library == null) return cleaned
-        val known = mutableMapOf<String, String>()
-        for ((path, track) in libraryPaths(library)) {
-            val id = localBackupId(track, hashFn)
-            val prev = known.putIfAbsent(id, path)
-            if (prev != null && prev != path) known[id] = ""
-        }
+        val known = uniqueLocalPaths(library, hashFn)
         val rebound = linkedMapOf<String, JsonObject>()
         for ((key, value) in cleaned) {
             val row = value.record()
@@ -641,7 +636,9 @@ object PlaylistCodec {
                 key == "city" -> value.wireString()?.takeIf(cityName::matches)?.take(80)?.let(::JsonPrimitive)
                 key == "lyricOffsets" && value is JsonObject -> buildJsonObject {
                     for ((id, offset) in value) {
-                        if (onlineTrackId.matches(id)) offset.wireNumber()?.let { put(id, it.coerceIn(-15.0, 15.0)) }
+                        if (onlineTrackId.matches(id) || portableLocalId.matches(id)) {
+                            offset.wireNumber()?.let { put(id, it.coerceIn(-15.0, 15.0)) }
+                        }
                     }
                 }
                 key == "bilLyricBindings" && value is JsonObject -> normalizeBilLyricBindings(value)
@@ -732,12 +729,7 @@ object PlaylistCodec {
         return normalizeUserLists(JsonObject(lists + tracks + ("sourceFallbacks" to mappings)))
     }
 
-    fun bindBackupLocalTracks(
-        lists: JsonObject,
-        library: Iterable<JsonObject>?,
-        hashFn: (String) -> String = ::sha256,
-    ): JsonObject {
-        if (library == null) return lists
+    private fun uniqueLocalPaths(library: Iterable<JsonObject>, hashFn: (String) -> String): Map<String, String> {
         val known = mutableMapOf<String, String>()
         for ((path, track) in libraryPaths(library)) {
             val id = localBackupId(track, hashFn)
@@ -745,6 +737,40 @@ object PlaylistCodec {
             // 元数据指纹有歧义时，保留可移植 ID，避免绑定到错误的文件。
             if (previous != null && previous != path) known[id] = ""
         }
+        return known
+    }
+
+    fun portableLyricOffsets(
+        offsets: Map<String, Double>,
+        library: Iterable<JsonObject>,
+        hashFn: (String) -> String = ::sha256,
+    ): Map<String, Double> {
+        if (offsets.keys.none(pathLikeId::containsMatchIn)) return offsets
+        val ids = libraryPaths(library).filter { it.first in offsets }
+            .associate { (path, track) -> path to localBackupId(track, hashFn) }
+        return offsets.mapNotNull { (key, value) ->
+            val id = if (pathLikeId.containsMatchIn(key)) ids[key] ?: return@mapNotNull null else key
+            id to value
+        }.toMap()
+    }
+
+    fun bindBackupLyricOffsets(
+        offsets: Map<String, Double>,
+        library: Iterable<JsonObject>,
+        hashFn: (String) -> String = ::sha256,
+    ): Map<String, Double> {
+        if (offsets.keys.none(portableLocalId::matches)) return offsets
+        val known = uniqueLocalPaths(library, hashFn)
+        return offsets.mapKeys { (id, _) -> known[id].orEmpty().ifEmpty { id } }
+    }
+
+    fun bindBackupLocalTracks(
+        lists: JsonObject,
+        library: Iterable<JsonObject>?,
+        hashFn: (String) -> String = ::sha256,
+    ): JsonObject {
+        if (library == null) return lists
+        val known = uniqueLocalPaths(library, hashFn)
         fun resolve(id: String): String = if (portableLocalId.matches(id)) known[id].orEmpty().ifEmpty { id } else id
         val tracks = mapTracks(lists) { row -> JsonObject(row + ("id" to JsonPrimitive(resolve(row.text("id"))))) }
         val fallbacks = buildJsonObject {

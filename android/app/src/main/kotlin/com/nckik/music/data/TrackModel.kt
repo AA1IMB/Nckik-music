@@ -1,5 +1,9 @@
 package com.nckik.music.data
 
+import com.nckik.music.audio.DesktopLyricConfig
+import com.nckik.music.audio.UnplayableTrackAction
+import com.nckik.music.audio.normalizeLyricOffsetSec
+import com.nckik.music.audio.normalized
 import com.nckik.music.core.CustomTheme
 import com.nckik.music.core.Lyrics
 import com.nckik.music.core.ReplayGain
@@ -126,4 +130,39 @@ data class AppSettingsState(
     val lowLatencyAudio: Boolean = false,
     val liveUpdatesEnabled: Boolean = true,
     val glassStyle: String = "frosted",
-)
+    val unplayableAction: String = "",
+    val customFontName: String = "",
+    val customFontFile: String = "",
+    val customFontRevision: Long = 0L,
+    val desktopLyrics: DesktopLyricConfig = DesktopLyricConfig(),
+    val lyricShowTranslation: Boolean = true,
+    val lyricOffsets: Map<String, Double> = emptyMap(),
+) {
+    val trackAction: UnplayableTrackAction
+        get() = UnplayableTrackAction.fromSetting(unplayableAction, autoFallback)
+
+    internal fun withTrackAction(action: UnplayableTrackAction) =
+        copy(unplayableAction = action.id, autoFallback = action == UnplayableTrackAction.Fallback)
+
+    internal fun normalizedSettings() = copy(
+        autoFallback = trackAction == UnplayableTrackAction.Fallback,
+        desktopLyrics = desktopLyrics.normalized(),
+        lyricOffsets = mergeLyricOffsets(emptyMap(), lyricOffsets),
+    )
+}
+
+// 按最近调整顺序写入 JSON。覆盖旧值时移到末尾，归零直接移除。
+internal fun mergeLyricOffsets(
+    current: Map<String, Double>,
+    updates: Map<String, Double>,
+): Map<String, Double> {
+    val offsets = LinkedHashMap(current)
+    for ((id, raw) in updates) {
+        if (id.isBlank()) continue
+        val offset = normalizeLyricOffsetSec(raw)
+        offsets.remove(id)
+        if (offset != 0.0) offsets[id] = offset
+    }
+    while (offsets.size > 200) offsets.remove(offsets.keys.first())
+    return offsets
+}

@@ -4,14 +4,20 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.font.FontFamily
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.nckik.music.audio.DesktopLyricConfig
+import com.nckik.music.audio.DesktopLyricOverlay
 import com.nckik.music.audio.PlaybackController
+import com.nckik.music.audio.PlaybackService
 import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.audio.RhythmFrame
 import com.nckik.music.core.PlaylistCodec
@@ -31,6 +37,7 @@ import com.nckik.music.data.LocalLibraryScanner
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.data.LyricLine
 import com.nckik.music.data.LyricMatchStore
+import com.nckik.music.data.mergeLyricOffsets
 import com.nckik.music.data.UserLists
 import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.toOnlinePlayableTrack
@@ -51,6 +58,8 @@ import com.nckik.music.sources.defaultLyricMatchQuery
 import com.nckik.music.sources.toLyricLines
 import com.nckik.music.storage.AccountProfile
 import com.nckik.music.storage.AccountsDisplayState
+import com.nckik.music.storage.CustomFontStore
+import com.nckik.music.storage.FontImportResult
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.storage.SecureCredentialStore
 import com.nckik.music.storage.isValidGatewayUrl
@@ -184,7 +193,10 @@ internal val audioPermission: String
     get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
     else Manifest.permission.READ_EXTERNAL_STORAGE
 
-class MainViewModel(private val application: Application) : AndroidViewModel(application) {
+class MainViewModel(
+    private val application: Application,
+    private val savedState: SavedStateHandle,
+) : AndroidViewModel(application) {
     private val store = AppPreferencesStore(application)
     private val credentialStore = SecureCredentialStore(application)
     val sourceRegistry = SourceRegistry(credentialStore, store)
@@ -195,6 +207,8 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     private val scans = Channel<Boolean>(Channel.CONFLATED)
     private val mutableState = MutableStateFlow(MainUiState())
     val uiState = mutableState.asStateFlow()
+    private val mutableCustomFontFamily = MutableStateFlow<FontFamily?>(null)
+    val customFontFamily = mutableCustomFontFamily.asStateFlow()
     private val mutableAppUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState = mutableAppUpdateState.asStateFlow()
     private var appUpdateDownload: Job? = null
@@ -229,8 +243,11 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     init {
         viewModelScope.launch {
             writes.withLock {
-                val (settings, lists, tracks) = io {
+                val (saved, lists, tracks) = io {
                     Triple(store.loadSettings(), store.loadUserLists(), store.loadLibraryCache())
+                }
+                val font = saved.customFontFile.takeIf(String::isNotBlank)?.let { file ->
+                    io { CustomFontStore.loadTypeface(application, file) }
                 }
                 val accounts = io {
                     store.updateAccountsDisplayState { state ->
@@ -244,10 +261,16 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
                         state.copy(activeSource = active.id, profiles = profiles)
                     }
                 }
+                val settings = saved.copy(desktopLyrics = PlaybackService.desktopLyricConfigFlow.value ?: saved.desktopLyrics)
                 mutableState.update {
                     it.copy(settings = settings, userLists = lists, tracks = tracks, accounts = accounts, loading = false)
                 }
                 playback.applySettings(settings)
+                applyFont(font)
+                if (saved.customFontFile.isNotBlank() && font == null) {
+                    saveSettings(settings.copy(customFontName = "", customFontFile = "", customFontRevision = 0L))
+                    notify("本机字体不可用，已恢复系统默认")
+                }
                 if (tracks.isEmpty() && (hasAudioPermission() || settings.safFolderUris.isNotEmpty())) {
                     scans.trySend(false)
                 }
@@ -281,6 +304,15 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
         }
         viewModelScope.launch { playback.fallbackNoticeFlow.collect(::notify) }
         viewModelScope.launch {
+            PlaybackService.desktopLyricConfigFlow.collect { config ->
+                if (config != null) updateSettings { current ->
+                    // 与导入、滑块和其他设置写入串行，丢弃排队期间已被新操作替换的配置。
+                    if (config == PlaybackService.desktopLyricConfigFlow.value) current.copy(desktopLyrics = config)
+                    else current
+                }
+            }
+        }
+        viewModelScope.launch {
             playback.historyRevisionFlow.collect {
                 writes.withLock {
                     val lists = io { store.loadUserLists() }
@@ -313,6 +345,11 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
                 val rebound = io {
                     store.saveLibraryCache(tracks)
                     store.rebindStoredLocalTracks(tracks)
+                }
+                val offsets = state.settings.lyricOffsets
+                if (offsets.keys.any(portableTrackId::matches)) {
+                    val bound = io { PlaylistCodec.bindBackupLyricOffsets(offsets, store.backupLibrary(tracks)) }
+                    if (bound != offsets) saveSettings(state.settings.copy(lyricOffsets = bound))
                 }
                 // 先导入备份再扫描曲库时，同步重绑此前暂存的 local:<sha256> 配词指纹；部分失败时仍失效已落盘曲目。
                 val reboundLyrics = linkedSetOf<String>()
@@ -383,7 +420,7 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
     }
 
     internal fun playablePlaylist(tracks: List<LocalTrack>): List<LocalTrack> =
-        tracks.filter { it.playable && (it.isOnline || it.uri.isNotBlank()) }
+        tracks.filter { it.isOnline || (it.playable && it.uri.isNotBlank()) }
 
     internal fun playAll(tracks: List<LocalTrack>) {
         val playable = playablePlaylist(tracks)
@@ -897,6 +934,79 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
         else -> fallback
     }
 
+    private fun applyFont(typeface: Typeface?) {
+        // 界面与悬浮窗使用同一次解析的字体，避免重复读取大文件。
+        mutableCustomFontFamily.value = typeface?.let { FontFamily(it) }
+        playback.updateDesktopTypeface(typeface)
+    }
+
+    fun importCustomFont(uri: Uri) = operation("字体导入失败，请检查文件和可用空间") {
+        when (val result = io { CustomFontStore.importFont(application, uri) }) {
+            is FontImportResult.Failure -> notify(result.message)
+            is FontImportResult.Success -> {
+                val meta = result.meta
+                val font = io { CustomFontStore.loadTypeface(application, meta.fileName) }
+                    ?: return@operation notify("无法加载导入的字体，请重新选择")
+                val current = uiState.value.settings
+                saveSettings(current.copy(
+                    customFontName = meta.displayName,
+                    customFontFile = meta.fileName,
+                    customFontRevision = current.customFontRevision + 1,
+                ))
+                applyFont(font)
+                notify("已应用字体「${meta.displayName}」")
+            }
+        }
+    }
+
+    fun resetCustomFont() = operation("恢复默认字体失败") {
+        val current = uiState.value.settings
+        saveSettings(current.copy(customFontName = "", customFontFile = "", customFontRevision = 0L))
+        applyFont(null)
+        io { CustomFontStore.clearCustomFonts(application) }
+        notify("已恢复系统默认字体")
+    }
+
+    fun updateDesktopLyrics(transform: (DesktopLyricConfig) -> DesktopLyricConfig) {
+        val current = PlaybackService.desktopLyricConfigFlow.value ?: uiState.value.settings.desktopLyrics
+        PlaybackService.updateDesktopLyricConfig(transform(current))
+    }
+
+    private fun canShowDesktopLyrics() = runCatching {
+        DesktopLyricOverlay.canDrawOverlays(application)
+    }.getOrDefault(false)
+
+    fun toggleDesktopLyrics(requestPermission: () -> Unit) {
+        val current = PlaybackService.desktopLyricConfigFlow.value ?: uiState.value.settings.desktopLyrics
+        if (!current.enabled && !canShowDesktopLyrics()) {
+            savedState["pendingDesktopLyrics"] = true
+            requestPermission()
+            return
+        }
+        updateDesktopLyrics { it.copy(enabled = !it.enabled) }
+    }
+
+    fun onOverlayPermissionRequestFailed() {
+        savedState.remove<Boolean>("pendingDesktopLyrics")
+        notify("无法打开悬浮窗设置，请在系统设置中允许本应用显示在其他应用上层")
+    }
+
+    fun onOverlayPermissionMaybeChanged() = operation("检查悬浮窗权限失败") {
+        val pending = savedState.remove<Boolean>("pendingDesktopLyrics") == true
+        val current = PlaybackService.desktopLyricConfigFlow.value ?: uiState.value.settings.desktopLyrics
+        if (!pending && !current.enabled) return@operation
+        val granted = canShowDesktopLyrics()
+        updateDesktopLyrics { it.copy(enabled = granted) }
+        if (!granted) notify("未获得悬浮窗权限，桌面歌词已关闭")
+    }
+
+    fun adjustLyricOffset(trackId: String, deltaSec: Double) = updateSettings { current ->
+        val value = (current.lyricOffsets[trackId] ?: 0.0) + deltaSec
+        current.copy(lyricOffsets = mergeLyricOffsets(current.lyricOffsets, mapOf(trackId to value)))
+    }
+
+    fun resetLyricOffset(trackId: String) = updateSettings { it.copy(lyricOffsets = it.lyricOffsets - trackId) }
+
     fun updateSettings(transform: (AppSettingsState) -> AppSettingsState) = operation("保存设置失败") {
         val current = uiState.value.settings
         val next = transform(current)
@@ -922,7 +1032,10 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
 
     private fun applyPlaybackSettings(previous: AppSettingsState, next: AppSettingsState) {
         val activeMode = if (previous.playMode != next.playMode) next.playMode else playback.state.value.playMode
-        playback.applySettings(next.copy(playMode = activeMode))
+        playback.applySettings(next.copy(
+            playMode = activeMode,
+            desktopLyrics = PlaybackService.desktopLyricConfigFlow.value ?: next.desktopLyrics,
+        ))
     }
 
     suspend fun exportThemeJson(): String = writes.withLock { io { store.exportThemeJson() } }

@@ -76,6 +76,7 @@ data class NckikUiTokens(
     val customTheme: CustomTheme,
     val lowMotion: Boolean = false,
     val glassStyle: GlassStyle = GlassStyle.Frosted,
+    val fontFamily: FontFamily = FontFamily.SansSerif,
 ) {
     val isLiquidGlass: Boolean get() = glassStyle == GlassStyle.Liquid
     // 以用户默认值为分界分别缩放两侧，避免直接截断让滑块在两端失去响应。
@@ -152,6 +153,14 @@ fun NckikTheme(
     settings: AppSettingsState,
     coverAccentHex: String?,
     content: @Composable () -> Unit,
+) = NckikTheme(settings, coverAccentHex, customFontFamily = null, content = content)
+
+@Composable
+fun NckikTheme(
+    settings: AppSettingsState,
+    coverAccentHex: String?,
+    customFontFamily: FontFamily? = null,
+    content: @Composable () -> Unit,
 ) {
     val resolvedMode = when (settings.themeMode) {
         "light" -> "light"
@@ -177,7 +186,7 @@ fun NckikTheme(
     ) { if (it == GlassStyle.Liquid) 1f else 0f }
     val blending = !settings.lowMotion && (transition.currentState != requested || transition.isRunning)
     val material = if (blending) GlassStyle.Liquid else requested
-    val tokens = remember(settings.customTheme, settings.lowMotion, material, resolvedMode, coverAccentHex) {
+    val tokens = remember(settings.customTheme, settings.lowMotion, material, resolvedMode, coverAccentHex, customFontFamily) {
         val resolved = Theme.resolveThemeTokens(settings.customTheme, resolvedMode, coverAccentHex)
         val dark = resolved.mode == "dark"
         fun color(hex: String) = Color(android.graphics.Color.parseColor(hex))
@@ -201,6 +210,7 @@ fun NckikTheme(
             radiusDp = resolved.radius.dp,
             blurScale = resolved.lyricBlur.toFloat(),
             fontScale = resolved.fontScale.toFloat(),
+            fontFamily = customFontFamily ?: FontFamily.SansSerif,
             customTheme = settings.customTheme.copy(rhythm = resolved.rhythm),
         )
     }
@@ -228,7 +238,9 @@ fun NckikTheme(
             surfaceTint = Color.Transparent,
         )
     }
-    val typography = remember(tokens.fontScale) { systemTypography(tokens.fontScale) }
+    val typography = remember(tokens.fontScale, customFontFamily) {
+        systemTypography(tokens.fontScale, customFontFamily ?: FontFamily.SansSerif)
+    }
     val view = LocalView.current
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -246,30 +258,30 @@ fun NckikTheme(
     }
 }
 
-internal fun systemTypography(scale: Float): Typography {
+internal fun systemTypography(scale: Float, fontFamily: FontFamily = FontFamily.SansSerif): Typography {
     val defaults = Typography()
-    fun TextStyle.scaled() = copy(
-        fontFamily = FontFamily.SansSerif,
-        fontSize = fontSize * scale,
-        lineHeight = lineHeight * scale,
+    fun scaled(style: TextStyle) = style.copy(
+        fontFamily = fontFamily,
+        fontSize = style.fontSize * scale,
+        lineHeight = style.lineHeight * scale,
     )
     fun style(size: Int, height: Int, weight: FontWeight) = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = fontFamily,
         fontWeight = weight,
         fontSize = size.sp * scale,
         lineHeight = height.sp * scale,
     )
     return Typography(
-        displayLarge = defaults.displayLarge.scaled(),
-        displayMedium = defaults.displayMedium.scaled(),
-        displaySmall = defaults.displaySmall.scaled(),
+        displayLarge = scaled(defaults.displayLarge),
+        displayMedium = scaled(defaults.displayMedium),
+        displaySmall = scaled(defaults.displaySmall),
         headlineLarge = style(32, 38, FontWeight.Bold),
-        headlineMedium = defaults.headlineMedium.scaled(),
+        headlineMedium = scaled(defaults.headlineMedium),
         headlineSmall = style(22, 28, FontWeight.SemiBold),
         titleLarge = style(22, 28, FontWeight.Bold),
         titleMedium = style(16, 22, FontWeight.SemiBold),
         titleSmall = style(15, 20, FontWeight.Medium),
-        bodyLarge = defaults.bodyLarge.scaled(),
+        bodyLarge = scaled(defaults.bodyLarge),
         bodyMedium = style(14, 20, FontWeight.Normal),
         bodySmall = style(13, 18, FontWeight.Normal),
         labelLarge = style(14, 18, FontWeight.Medium),

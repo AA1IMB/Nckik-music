@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -64,7 +68,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nckik.music.BuildConfig
+import com.nckik.music.audio.DesktopLyricConfig
 import com.nckik.music.audio.PlaybackService
+import com.nckik.music.audio.UnplayableTrackAction
+import com.nckik.music.audio.desktopLyricArgb
+import com.nckik.music.audio.normalizeDesktopLyricHex
+import com.nckik.music.audio.sungColorPresets
+import com.nckik.music.audio.unsungColorPresets
 import com.nckik.music.core.CORE_ALGO_VERSION
 import com.nckik.music.core.CustomTheme
 import com.nckik.music.core.RhythmConfig
@@ -108,6 +118,9 @@ class SettingsActions(
     val onExportTheme: () -> Unit,
     val onImportBackup: () -> Unit,
     val onExportBackup: () -> Unit,
+    val onImportFont: () -> Unit,
+    val onResetFont: () -> Unit,
+    val onRequestOverlayPermission: () -> Unit,
 )
 
 class AppUpdateActions(
@@ -120,9 +133,9 @@ class AppUpdateActions(
 )
 
 private enum class Category(val label: String, val description: String, val icon: ImageVector) {
-    Appearance("外观", "主题、歌词与音乐律动", NckikIcons.Sun),
+    Appearance("外观", "主题、字体与音乐律动", NckikIcons.Sun),
     Account("账号", "平台账号与兼容网关", NckikIcons.Account),
-    Playback("播放", "响度补偿、前级与无缝播放", NckikIcons.Play),
+    Playback("播放", "声音、在线音源与桌面歌词", NckikIcons.Play),
     Storage("存储", "本地目录与跨端迁移", NckikIcons.Folder),
     Updates("更新", "版本与开源组件", NckikIcons.Refresh),
 }
@@ -135,6 +148,8 @@ fun SettingsSheet(
     initialAccountCategory: Boolean,
     scanning: Boolean,
     onUpdate: ((AppSettingsState) -> AppSettingsState) -> Unit,
+    onToggleDesktopLyrics: () -> Unit,
+    onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
     onGatewayEnabled: (Boolean) -> Unit,
     onGatewayUrl: (String) -> Unit,
     onLogin: (MusicSourceId) -> Unit,
@@ -200,7 +215,7 @@ fun SettingsSheet(
                         }
                         Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
                         Category.Account -> AccountSettings(accounts, onGatewayEnabled, onGatewayUrl, onLogin, onLogout)
-                        Category.Playback -> PlaybackSettings(settings, onUpdate)
+                        Category.Playback -> PlaybackSettings(settings, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
                         Category.Storage -> StorageSettings(settings.safFolderUris, scanning, actions, onOpenLanTransfer)
                         Category.Updates -> UpdateSettings(appUpdateState, appUpdateActions)
                     }
@@ -288,7 +303,7 @@ private fun AppearanceSettings(
     val preview = remember(tokens, radius, blur, scale) {
         tokens.copy(radiusDp = radius.dp, blurScale = blur, fontScale = scale)
     }
-    val typography = remember(scale) { systemTypography(scale) }
+    val typography = remember(scale, tokens.fontFamily) { systemTypography(scale, tokens.fontFamily) }
     GlassSection("主题与配色") {
         CompositionLocalProvider(LocalNckikTheme provides preview) {
             MaterialTheme(typography = typography) {
@@ -320,6 +335,14 @@ private fun AppearanceSettings(
         }
         if (theme.accentMode == "fixed") {
             AccentField(theme.accentColor) { color -> changeTheme { it.copy(accentColor = color) } }
+        }
+    }
+    GlassSection("应用字体", settings.customFontName.ifBlank { "系统默认" }) {
+        ActionRow("导入字体", NckikIcons.ImportDoc, actions.onImportFont)
+        Text("支持 .ttf / .otf，导入后在应用和桌面歌词中全局生效。",
+            style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+        if (settings.customFontFile.isNotBlank()) {
+            ActionRow("恢复默认", NckikIcons.Refresh, actions.onResetFont)
         }
     }
     GlassSection("形态与排版") {
@@ -379,17 +402,91 @@ private fun AppearanceSettings(
 private fun AccentField(color: String, onApply: (String) -> Unit) {
     var input by rememberSaveable(color) { mutableStateOf(color) }
     val valid = Regex("#[0-9a-fA-F]{6}").matches(input)
+    HexColorField("固定色值", "#8ab4ff", input, { if (it.length <= 7) input = it }, valid && input != color) {
+        onApply(input.lowercase())
+    }
+}
+
+@Composable
+private fun HexColorField(
+    label: String,
+    placeholder: String,
+    input: String,
+    onInput: (String) -> Unit,
+    canApply: Boolean,
+    onApply: () -> Unit,
+) {
     GlassTextField(
         value = input,
-        onValueChange = { if (it.length <= 7) input = it },
+        onValueChange = onInput,
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
-        label = { Text("固定色值") },
-        placeholder = { Text("#8ab4ff") },
+        label = { Text(label) },
+        placeholder = { Text(placeholder) },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { if (valid) onApply(input.lowercase()) }),
-        trailingIcon = { GlassTextButton(onClick = { onApply(input.lowercase()) }, enabled = valid && input != color) { Text("应用") } },
+        keyboardActions = KeyboardActions(onDone = { if (canApply) onApply() }),
+        trailingIcon = { GlassTextButton(onClick = onApply, enabled = canApply) { Text("应用") } },
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopLyricColorField(
+    title: String,
+    color: String,
+    presets: List<Pair<String, String>>,
+    defaultColor: Color,
+    onApply: (String) -> Unit,
+) {
+    var input by rememberSaveable(color) { mutableStateOf(color) }
+    val normalized = normalizeDesktopLyricHex(input)
+    val selectedName = presets.firstOrNull { it.first == color }?.second
+    fun select(hex: String) {
+        input = hex
+        if (hex != color) onApply(hex)
+    }
+
+    Column(Modifier.fillMaxWidth().selectableGroup()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            LyricSwatch(presets.first().second, defaultColor, color.isEmpty(), showName = true) { select("") }
+        }
+        FlowRow(Modifier.fillMaxWidth()) {
+            val options = if (selectedName == null) presets + (color to "自定义") else presets
+            for ((hex, name) in options.drop(1)) {
+                val swatch = desktopLyricArgb(hex) ?: continue
+                LyricSwatch(name, Color(swatch), color == hex, showName = presets.size <= 3) { select(hex) }
+            }
+        }
+    }
+    val label = if (color.isNotEmpty() && selectedName != null && input == color) selectedName else "自定义色值"
+    HexColorField(
+        label, "#RRGGBB", input, { input = it.trim() },
+        canApply = normalized.isNotEmpty() && input != color,
+    ) { select(normalized) }
+}
+
+@Composable
+private fun LyricSwatch(name: String, swatch: Color, selected: Boolean, showName: Boolean, onClick: () -> Unit) {
+    val tokens = LocalNckikTheme.current
+    Row(
+        Modifier.clip(tokens.capsuleShape)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .height(44.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(32.dp)
+                .semantics { if (!showName) contentDescription = name }
+                .border(2.dp, if (selected) tokens.acInk else Color.Transparent, CircleShape)
+                .padding(4.dp).background(swatch, CircleShape)
+                .border(1.dp, tokens.fg.copy(alpha = .22f), CircleShape),
+        )
+        if (showName) {
+            Text(name, Modifier.padding(end = 4.dp), style = MaterialTheme.typography.labelMedium,
+                color = if (selected) tokens.acInk else tokens.ctl)
+        }
+    }
 }
 
 @Composable
@@ -434,7 +531,12 @@ private fun AccountSettings(
 }
 
 @Composable
-private fun PlaybackSettings(settings: AppSettingsState, onUpdate: ((AppSettingsState) -> AppSettingsState) -> Unit) {
+private fun PlaybackSettings(
+    settings: AppSettingsState,
+    onUpdate: ((AppSettingsState) -> AppSettingsState) -> Unit,
+    onToggleDesktopLyrics: () -> Unit,
+    onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
+) {
     GlassSection("声音与回放") {
         GlassChoiceRow("ReplayGain", settings.replayGain, listOf("off" to "关闭", "track" to "曲目", "album" to "专辑")) { gain ->
             onUpdate { it.copy(replayGain = gain) }
@@ -453,11 +555,18 @@ private fun PlaybackSettings(settings: AppSettingsState, onUpdate: ((AppSettings
         )
     }
     GlassSection("在线音源与配词") {
-        SwitchRow("灰歌/试听自动跨源换源 (S2)", settings.autoFallback) { value ->
-            onUpdate { it.copy(autoFallback = value) }
+        GlassChoiceRow(
+            "不可播放曲目处理", settings.trackAction.id, UnplayableTrackAction.entries.map { it.id to it.label },
+        ) { value ->
+            onUpdate { it.withTrackAction(UnplayableTrackAction.fromSetting(value)) }
         }
-        Text("关闭后保留可播放的试听音频，原音源无法播放时仍会尝试换源。",
-            style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
+        Text(
+            when (settings.trackAction) {
+                UnplayableTrackAction.Fallback -> "遇到灰歌或试听片段时，从其他音源查找完整版。找不到时保留可用的试听片段。"
+                UnplayableTrackAction.Skip -> "遇到灰歌、试听片段或取流失败时跳到下一首。单曲循环或没有可播曲目时停止。"
+            },
+            style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl,
+        )
         SwitchRow("自动在线配词", settings.bilAutoLyric) { value ->
             onUpdate { it.copy(bilAutoLyric = value) }
         }
@@ -465,6 +574,35 @@ private fun PlaybackSettings(settings: AppSettingsState, onUpdate: ((AppSettings
             style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
         GlassChoiceRow("在线音质", settings.streamQuality, streamQualityOptions) { quality ->
             onUpdate { it.copy(streamQuality = quality) }
+        }
+    }
+    val desktop = settings.desktopLyrics
+    GlassSection("桌面悬浮歌词", "首次开启需允许应用显示在其他应用上层") {
+        SwitchRow("桌面歌词", desktop.enabled) { onToggleDesktopLyrics() }
+        SwitchRow("锁定防误触", desktop.locked) { locked ->
+            onUpdateDesktopLyrics { it.copy(locked = locked) }
+        }
+        Text("锁定后触摸会穿透歌词，可在这里或播放页的「更多」中解锁。",
+            style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
+        SwitchRow("双语译文", desktop.showTranslation) { show ->
+            onUpdateDesktopLyrics { it.copy(showTranslation = show) }
+        }
+        SwitchRow("双行显示", desktop.twoLine) { twoLine ->
+            onUpdateDesktopLyrics { it.copy(twoLine = twoLine) }
+        }
+        SettingSlider("歌词字号", desktop.fontScale.toDouble(), .8f..1.5f, "%.2f×", steps = 13) { scale ->
+            onUpdateDesktopLyrics { it.copy(fontScale = scale.toFloat()) }
+        }
+        SettingSlider("背景透明度", desktop.bgAlpha * 100.0, 0f..90f, "%.0f%%", steps = 89) { percent ->
+            onUpdateDesktopLyrics { it.copy(bgAlpha = (percent / 100).toFloat()) }
+        }
+        GlassDivider()
+        DesktopLyricColorField("已唱高亮颜色", desktop.sungColor, sungColorPresets, LocalNckikTheme.current.ac) { color ->
+            onUpdateDesktopLyrics { it.copy(sungColor = color) }
+        }
+        GlassDivider()
+        DesktopLyricColorField("未唱文字颜色", desktop.unsungColor, unsungColorPresets, Color(0xB8FFFFFF)) { color ->
+            onUpdateDesktopLyrics { it.copy(unsungColor = color) }
         }
     }
     GlassSection("系统通知") {

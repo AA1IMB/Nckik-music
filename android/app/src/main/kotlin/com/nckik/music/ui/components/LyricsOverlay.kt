@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nckik.music.audio.normalizeLyricOffsetSec
 import com.nckik.music.core.Lyrics
 import com.nckik.music.data.LyricLine
 import com.nckik.music.ui.theme.LocalNckikTheme
@@ -114,6 +115,9 @@ internal fun computeLyricScrollDelta(
     val targetHeight = if (isGap(item.index)) gapHeightPx else item.size
     return item.offset - collapsingHeight + targetHeight / 2f - anchorOffset
 }
+
+internal fun lyricSeekPositionMs(lineSec: Double, clipStartSec: Double, offsetSec: Double): Long =
+    ((lineSec - clipStartSec - normalizeLyricOffsetSec(offsetSec)) * 1000).roundToLong().coerceAtLeast(0)
 
 private const val HighlightThreshold = .001f
 
@@ -163,6 +167,8 @@ fun LyricsStream(
     seekRevision: Long = 0L,
     topBlockedHeight: Dp = 0.dp,
     bottomBlockedHeight: Dp = 0.dp,
+    lyricOffsetSec: Double = 0.0,
+    showTranslation: Boolean = true,
 ) {
     if (lines.isEmpty()) {
         Box(
@@ -184,7 +190,7 @@ fun LyricsStream(
     val tokens = LocalNckikTheme.current
     val timeline = remember(lines, clipStartSec) { LyricTimeline(lines, clipStartSec) }
     val slots = timeline.slots
-    val clock = rememberLyricClock(timeline, trackId, seekRevision, positionSec, playing, lowMotion, readPositionSec)
+    val clock = rememberLyricClock(timeline, trackId, seekRevision, positionSec, playing, lowMotion, readPositionSec, lyricOffsetSec)
     // 组合只观察行号。帧时间仅在正在显示的歌词或间奏绘制时读取。
     val activeSlot = clock.activeSlot
     val target = if (activeSlot >= 0) activeSlot else timeline.firstLineSlot
@@ -230,7 +236,7 @@ fun LyricsStream(
                 }
             }
         }
-        LaunchedEffect(targetItem, lines, anchorPx, gapHeightPx, lowMotion, browsing) {
+        LaunchedEffect(targetItem, lines, anchorPx, gapHeightPx, lowMotion, browsing, showTranslation, tokens.fontFamily) {
             if (browsing) return@LaunchedEffect
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == targetItem }) {
                 val jumpTo = if (target == 0) 0 else targetItem
@@ -338,7 +344,7 @@ fun LyricsStream(
                 val seekToLine by rememberUpdatedState {
                     // 点击具体歌词行后立即恢复自动跟随，让目标句顺滑居中。
                     browsing = false
-                    onSeek(((line.t - clipStartSec) * 1000).roundToLong().coerceAtLeast(0))
+                    onSeek(lyricSeekPositionMs(line.t, clipStartSec, lyricOffsetSec))
                 }
                 Column(
                     Modifier.fillMaxWidth()
@@ -378,7 +384,7 @@ fun LyricsStream(
                     verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
                 ) {
                     LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, lyricStyle, highlight, opacity)
-                    line.tr?.takeIf(String::isNotBlank)?.let { translation ->
+                    line.tr?.takeIf { showTranslation && it.isNotBlank() }?.let { translation ->
                         Text(
                             translation,
                             color = ink.copy(alpha = .78f),
