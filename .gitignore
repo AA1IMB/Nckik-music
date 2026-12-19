@@ -37,6 +37,7 @@ android/.kotlin/
 android/local.properties
 android/keystore.properties
 android/**/build/
+android/**/.cxx/
 android/.idea/
 android/*.iml
 *.jks

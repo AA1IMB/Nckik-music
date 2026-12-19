@@ -240,6 +240,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         decoded.theme
     }
 
+    // 备份和主题均按白名单导出，customBackdrop 只保存在本机设置中。
     private fun toBackupSettings(settings: AppSettingsState, offsets: Map<String, Double> = emptyMap()): JsonObject = buildJsonObject {
         put("theme", settings.themeMode)
         put("glassStyle", settings.glassStyle)

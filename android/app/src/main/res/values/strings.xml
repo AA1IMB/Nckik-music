@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nckik\'s music</string>
+    <string name="widget_open">打开播放器</string>
+    <string name="widget_empty">点击打开播放音乐</string>
+    <string name="widget_prev">上一首</string>
+    <string name="widget_play">播放</string>
+    <string name="widget_next">下一首</string>
+    <string name="widget_idle">待播放</string>
 </resources>

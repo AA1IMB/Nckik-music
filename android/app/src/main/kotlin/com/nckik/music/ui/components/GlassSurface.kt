@@ -580,12 +580,12 @@ internal fun GlassOption(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun GlassChoiceRow(
+internal fun <T> GlassChoiceRow(
     title: String,
-    current: String,
-    options: List<Pair<String, String>>,
+    current: T,
+    options: List<Pair<T, String>>,
     columns: Int = options.size,
-    onSelect: (String) -> Unit,
+    onSelect: (T) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
         Text(title, style = MaterialTheme.typography.titleSmall)

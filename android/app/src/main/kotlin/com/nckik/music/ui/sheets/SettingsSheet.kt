@@ -84,6 +84,11 @@ import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.storage.isValidGatewayUrl
 import com.nckik.music.ui.AppUpdateUiState
+import com.nckik.music.audio.AudioPathSnapshot
+import com.nckik.music.audio.UsbDacInfo
+import com.nckik.music.audio.UsbExclusiveMode
+import com.nckik.music.storage.StreamCacheLimit
+import com.nckik.music.storage.formatStorageBytes
 import com.nckik.music.ui.components.GlassBadge
 import com.nckik.music.ui.components.GlassButton
 import com.nckik.music.ui.components.GlassCard
@@ -118,6 +123,8 @@ class SettingsActions(
     val onExportTheme: () -> Unit,
     val onImportBackup: () -> Unit,
     val onExportBackup: () -> Unit,
+    val onImportBackdrop: () -> Unit,
+    val onResetBackdrop: () -> Unit,
     val onImportFont: () -> Unit,
     val onResetFont: () -> Unit,
     val onRequestOverlayPermission: () -> Unit,
@@ -143,6 +150,11 @@ private enum class Category(val label: String, val description: String, val icon
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SettingsSheet(
+    audioPath: AudioPathSnapshot,
+    usbDacInfo: UsbDacInfo?,
+    onRequestUsbPermission: () -> Unit,
+    streamCacheBytes: Long,
+    onClearStreamCache: () -> Unit,
     settings: AppSettingsState,
     accounts: AccountsDisplayState,
     initialAccountCategory: Boolean,
@@ -215,8 +227,22 @@ fun SettingsSheet(
                         }
                         Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
                         Category.Account -> AccountSettings(accounts, onGatewayEnabled, onGatewayUrl, onLogin, onLogout)
-                        Category.Playback -> PlaybackSettings(settings, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
-                        Category.Storage -> StorageSettings(settings.safFolderUris, scanning, actions, onOpenLanTransfer)
+                        Category.Playback -> {
+                            PlaybackSettings(settings, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
+                            UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
+                        }
+                        Category.Storage -> {
+                            GlassSection("在线音频边听边存", formatStorageBytes(streamCacheBytes)) {
+                                GlassChoiceRow("缓存上限", settings.streamCacheLimit.mb,
+                                    StreamCacheLimit.entries.map { it.mb to it.label }, columns = 2) { mb ->
+                                    onUpdate { it.copy(streamCacheLimitMb = mb) }
+                                }
+                                Text("达到上限时优先清理最久未使用的音频。本地文件不会重复缓存。",
+                                    style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+                                ActionRow("清理在线缓存", NckikIcons.Refresh, onClearStreamCache, enabled = streamCacheBytes > 0)
+                            }
+                            StorageSettings(settings.safFolderUris, scanning, actions, onOpenLanTransfer)
+                        }
                         Category.Updates -> UpdateSettings(appUpdateState, appUpdateActions)
                     }
                 }
@@ -335,6 +361,19 @@ private fun AppearanceSettings(
         }
         if (theme.accentMode == "fixed") {
             AccentField(theme.accentColor) { color -> changeTheme { it.copy(accentColor = color) } }
+        }
+    }
+    val backdrop = settings.customBackdrop
+    GlassSection("自定义背景图", backdrop.displayName.ifBlank { "跟随封面" }) {
+        ActionRow("选择背景图片", NckikIcons.ImportDoc, actions.onImportBackdrop)
+        if (backdrop.enabled) {
+            SettingSlider("模糊", backdrop.blurDp.toDouble(), 0f..24f, "%.0f dp", steps = 23) { blur ->
+                onUpdate { it.copy(customBackdrop = it.customBackdrop.copy(blurDp = blur.toFloat())) }
+            }
+            SettingSlider("遮罩浓度", backdrop.dimAlpha * 100.0, 25f..85f, "%.0f%%", steps = 59) { dim ->
+                onUpdate { it.copy(customBackdrop = it.customBackdrop.copy(dimAlpha = dim.toFloat() / 100)) }
+            }
+            ActionRow("恢复封面背景", NckikIcons.Refresh, actions.onResetBackdrop)
         }
     }
     GlassSection("应用字体", settings.customFontName.ifBlank { "系统默认" }) {
@@ -527,6 +566,36 @@ private fun AccountSettings(
             keyboardActions = KeyboardActions(onDone = { if (canSave) onGatewayUrl(value) }),
             trailingIcon = { GlassTextButton(onClick = { onGatewayUrl(value) }, enabled = canSave) { Text("保存") } },
         )
+    }
+}
+
+@Composable
+private fun UsbSettings(
+    settings: AppSettingsState,
+    onUpdate: ((AppSettingsState) -> AppSettingsState) -> Unit,
+    audioPath: AudioPathSnapshot,
+    usbDacInfo: UsbDacInfo?,
+    onRequestUsbPermission: () -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    GlassSection("USB 独占输出（Android 14+ / NDK）") {
+        GlassChoiceRow("输出模式", settings.usbExclusive.id, UsbExclusiveMode.entries.map { it.id to it.label }, columns = 2) { id ->
+            onUpdate { it.copy(usbExclusiveMode = id) }
+        }
+        Text("自动模式优先使用 Android 14+ 系统位完美输出，不支持时尝试已授权的 NDK UAC1/UAC2。独占时自动旁路 ReplayGain，拔出 DAC 会暂停播放。",
+            style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
+            Text(usbDacInfo?.displayName ?: "未检测到 USB DAC", Modifier.weight(1f))
+            if (usbDacInfo?.supportsOfficialBitPerfect == true) GlassBadge("位完美", tinted = true)
+            if (usbDacInfo?.supportsUserSpaceUac == true) {
+                GlassBadge(if (usbDacInfo.hasUsbPermission) "UAC 已授权" else "UAC", tinted = true)
+            }
+        }
+        if (usbDacInfo?.supportsUserSpaceUac == true && !usbDacInfo.hasUsbPermission) {
+            ActionRow("授权 USB DAC 独占访问", NckikIcons.OutputDevice, onRequestUsbPermission)
+        }
+        Text(audioPath.engineKind.label + if (audioPath.bitPerfect) " · 位完美" else " · 非位完美",
+            style = MaterialTheme.typography.bodySmall, color = tokens.acInk)
     }
 }
 

@@ -1,5 +1,8 @@
 package com.nckik.music.data
 
+import com.nckik.music.audio.UsbExclusiveMode
+import com.nckik.music.storage.StreamCacheLimit
+import com.nckik.music.storage.CustomBackdropConfig
 import com.nckik.music.audio.DesktopLyricConfig
 import com.nckik.music.audio.UnplayableTrackAction
 import com.nckik.music.audio.normalizeLyricOffsetSec
@@ -128,6 +131,9 @@ data class AppSettingsState(
     val bilAutoLyric: Boolean = true,
     val streamQuality: String = "high",
     val lowLatencyAudio: Boolean = false,
+    val usbExclusiveMode: String = UsbExclusiveMode.Off.id,
+    val streamCacheLimitMb: Int = StreamCacheLimit.Mb512.mb,
+    val customBackdrop: CustomBackdropConfig = CustomBackdropConfig(),
     val liveUpdatesEnabled: Boolean = true,
     val glassStyle: String = "frosted",
     val unplayableAction: String = "",
@@ -138,6 +144,8 @@ data class AppSettingsState(
     val lyricShowTranslation: Boolean = true,
     val lyricOffsets: Map<String, Double> = emptyMap(),
 ) {
+    val usbExclusive: UsbExclusiveMode get() = UsbExclusiveMode.fromId(usbExclusiveMode)
+    val streamCacheLimit: StreamCacheLimit get() = StreamCacheLimit.fromMb(streamCacheLimitMb)
     val trackAction: UnplayableTrackAction
         get() = UnplayableTrackAction.fromSetting(unplayableAction, autoFallback)
 
@@ -145,6 +153,9 @@ data class AppSettingsState(
         copy(unplayableAction = action.id, autoFallback = action == UnplayableTrackAction.Fallback)
 
     internal fun normalizedSettings() = copy(
+        usbExclusiveMode = usbExclusive.id,
+        streamCacheLimitMb = streamCacheLimit.mb,
+        customBackdrop = customBackdrop.normalized(),
         autoFallback = trackAction == UnplayableTrackAction.Fallback,
         desktopLyrics = desktopLyrics.normalized(),
         lyricOffsets = mergeLyricOffsets(emptyMap(), lyricOffsets),

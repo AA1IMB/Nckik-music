@@ -2,6 +2,17 @@ package com.nckik.music.ui
 
 import android.Manifest
 import android.app.Application
+import android.graphics.Bitmap
+import com.nckik.music.audio.AudioPathSnapshot
+import com.nckik.music.audio.UsbDacInfo
+import com.nckik.music.storage.CustomBackdropConfig
+import com.nckik.music.storage.CustomBackdropStore
+import kotlinx.coroutines.flow.StateFlow
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.hardware.usb.UsbManager
+import com.nckik.music.audio.UsbUacEngine
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -207,6 +218,13 @@ class MainViewModel(
     private val scans = Channel<Boolean>(Channel.CONFLATED)
     private val mutableState = MutableStateFlow(MainUiState())
     val uiState = mutableState.asStateFlow()
+    private val backdrop = MutableStateFlow<Bitmap?>(null)
+    val customBackdropBitmap: StateFlow<Bitmap?> = backdrop.asStateFlow()
+    val audioPath: StateFlow<AudioPathSnapshot> = PlaybackService.audioPathFlow
+    private val dac = MutableStateFlow<UsbDacInfo?>(null)
+    val usbDacInfo: StateFlow<UsbDacInfo?> = dac.asStateFlow()
+    private val cacheBytes = MutableStateFlow(0L)
+    val streamCacheBytes: StateFlow<Long> = cacheBytes.asStateFlow()
     private val mutableCustomFontFamily = MutableStateFlow<FontFamily?>(null)
     val customFontFamily = mutableCustomFontFamily.asStateFlow()
     private val mutableAppUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
@@ -240,7 +258,21 @@ class MainViewModel(
     private var pendingLanImport: PendingImport? = null
     private var pendingLanUpload: PendingUpload? = null
 
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            refreshUsbDacInfo()
+            if (intent.action == UsbUacEngine.ACTION_USB_PERMISSION &&
+                intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            ) PlaybackService.retryUsbOutput()
+        }
+    }
+
     init {
+        val filter = IntentFilter(UsbUacEngine.ACTION_USB_PERMISSION).apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        ContextCompat.registerReceiver(application, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         viewModelScope.launch {
             writes.withLock {
                 val (saved, lists, tracks) = io {
@@ -261,7 +293,14 @@ class MainViewModel(
                         state.copy(activeSource = active.id, profiles = profiles)
                     }
                 }
-                val settings = saved.copy(desktopLyrics = PlaybackService.desktopLyricConfigFlow.value ?: saved.desktopLyrics)
+                backdrop.value = saved.customBackdrop.takeIf { it.enabled }?.let {
+                    io { CustomBackdropStore.loadBackdropBitmap(application, it.fileName) }
+                }
+                val settings = saved.copy(
+                    desktopLyrics = PlaybackService.desktopLyricConfigFlow.value ?: saved.desktopLyrics,
+                    customBackdrop = if (backdrop.value == null) CustomBackdropConfig() else saved.customBackdrop,
+                )
+                if (settings.customBackdrop != saved.customBackdrop) io { store.saveSettings(settings) }
                 mutableState.update {
                     it.copy(settings = settings, userLists = lists, tracks = tracks, accounts = accounts, loading = false)
                 }
@@ -940,6 +979,45 @@ class MainViewModel(
         playback.updateDesktopTypeface(typeface)
     }
 
+    fun importCustomBackdrop(uri: Uri) = operation("背景导入失败，请选择 20 MB 内的 JPEG、PNG 或 WebP 图片") {
+        val image = io { CustomBackdropStore.importImage(application, uri) }
+        val bitmap = io { checkNotNull(CustomBackdropStore.loadBackdropBitmap(application, image.fileName)) }
+        val current = uiState.value.settings
+        saveSettings(current.copy(customBackdrop = current.customBackdrop.copy(
+            fileName = image.fileName, displayName = image.displayName, revision = image.revision,
+        )))
+        backdrop.value = bitmap
+    }
+
+    fun resetCustomBackdrop() = operation("恢复封面背景失败") {
+        saveSettings(uiState.value.settings.copy(customBackdrop = CustomBackdropConfig()))
+        backdrop.value = null
+        io { CustomBackdropStore.clearAll(application) }
+    }
+
+    fun refreshUsbDacInfo() {
+        viewModelScope.launch { dac.value = io { PlaybackService.queryUsbDacInfo(application) } }
+    }
+
+    fun requestUsbDacPermission() {
+        if (!PlaybackService.requestUsbDacPermission(application)) notify("无法请求 USB DAC 授权")
+    }
+
+    fun setDacHardwareVolume(percent: Int) {
+        viewModelScope.launch {
+            if (!io { PlaybackService.setDacHardwareVolume(percent) }) notify("无法调整 DAC 硬件音量")
+        }
+    }
+
+    fun refreshStreamCacheBytes() {
+        viewModelScope.launch { cacheBytes.value = io { PlaybackService.currentStreamCacheBytes(application) } }
+    }
+
+    fun clearStreamCache() = operation("清理在线缓存失败") {
+        io { PlaybackService.clearStreamCache(application) }
+        refreshStreamCacheBytes()
+    }
+
     fun importCustomFont(uri: Uri) = operation("字体导入失败，请检查文件和可用空间") {
         when (val result = io { CustomFontStore.importFont(application, uri) }) {
             is FontImportResult.Failure -> notify(result.message)
@@ -1264,6 +1342,7 @@ class MainViewModel(
     private suspend fun <T> io(action: () -> T): T = withContext(Dispatchers.IO) { action() }
 
     override fun onCleared() {
+        application.unregisterReceiver(usbReceiver)
         scans.close()
         clearSleepTimer()
         playback.close()

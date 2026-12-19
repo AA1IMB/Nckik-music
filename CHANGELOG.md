@@ -2,6 +2,20 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [android-v1.9.0-beta.9] - 2026-12-20
+
+### Added（新增）
+
+- **Android 14+ USB 独占双引擎（官方位完美 + NDK 用户态 UAC1/UAC2 兜底）**：在「设置 → 播放 → USB 独占输出」新增四档模式（关闭 / 自动（官方优先）/ Android 14+ 位完美 / NDK 用户态独占）；优先通过 Android 14+ 官方 `AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT` 与 `AudioTrack.setPreferredDevice` 实现零重采样位完美直通，在未开放官方直通的 ROM 上自动提供轻量 C++17 NDK 用户态 USB Host 驱动（`libnckik_usb_audio.so`，`arm64-v8a` 仅 `13 KB`，基于 `usbdevfs` SPSC 环形缓冲与分数帧等时 URB 调度，支持 UAC1/UAC2 描述符解析、采样率协商与 DAC Feature Unit 硬件音量步进）；独占激活时自动旁路 ReplayGain，USB DAC 拔出时立即暂停并提示防外放爆音。
+- **音频信号链路可视化（Audio Path）**：在播放页「音频输出」浮层新增三阶段信号链路卡片，实时呈现「音频源（编码 / 采样率 / 位深 / 声道 / Hi-Res 标识）→ 处理（原始 PCM 直通 / ReplayGain 增益 / USB 独占自动旁路）→ 输出（系统混音 / 低延迟 AAudio / 位完美 USB / NDK 用户态独占与协商参数）」，在用户态 USB 独占支持硬件音量时同步提供 DAC 硬件音量滑条。
+- **在线音频边听边存（Media3 `SimpleCache`）**：在「设置 → 存储 → 在线音频边听边存」支持配置 LRU 缓存上限（关闭 / `512 MB` / `1 GB` / `2 GB`，默认 `512 MB`）、实时统计缓存占用与一键清理；采用按「曲目 ID + 音质」派生的稳定缓存键隔离过期 CDN 链接，异常自动回退不中断播放，本地文件绝不重复缓存。
+- **本机自定义背景图导入**：在「设置 → 外观 → 自定义背景图」支持 SAF 导入 JPEG / PNG / WebP 图片（`20 MB` 上限、文件头魔数校验、最大 `1600px` 缩放与原子落盘），提供模糊度（`0–24 dp`）与对比度护栏暗化遮罩（`25%–85%`）调节及一键恢复封面背景；脱敏备份与主题导出严格剥离本机路径。
+- **原生桌面播控小组件（4×1 / 4×2 响应式）**：新增零冗余依赖的 `PlaybackWidgetProvider`（深色磨砂圆角样式、Android 12+ 响应式尺寸自适应与圆角封面同步），支持在手机桌面直接切歌、播放/暂停与点击唤起主舞台。
+
+### Changed（变更）
+
+- **完善测试门禁与原生构建配置**：接入 NDK `27.2.12479018` + CMake `3.22.1` 标准构建与 16 KB 页对齐校验，补充 `AudioPathStateTest`、`UsbUacDescriptorParserTest`、`OnlineAudioCacheStoreTest`、`CustomBackdropStoreTest`、`PlaybackWidgetStateTest` 与 `PlaybackSettingsTest`（全量 **198 项**单测：`:core-algo` 19 项 + `:app` 179 项，Lint 零错误；`arm64-v8a` 正式签名 APK 体积约 **`2.62 MB`**）；同步更新 `docs/v2.0-roadmap.md` 纳入 `v2.1.0`（PEQ / AutoEQ）与 `v2.2.0`（PC↔手机局域网串流遥控 + WebDAV / Navidrome）规划。
+
 ## [android-v1.9.0-beta.8] - 2026-12-19
 
 ### Added（新增）

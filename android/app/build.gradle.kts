@@ -25,13 +25,21 @@ val releaseKeyPassword = signingValue("NCKIK_KEY_PASSWORD", "keyPassword")
 android {
     namespace = "com.nckik.music"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         applicationId = "com.nckik.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19007
-        versionName = "1.9.0-beta.8"
+        versionCode = 19008
+        versionName = "1.9.0-beta.9"
     }
 
     buildFeatures {

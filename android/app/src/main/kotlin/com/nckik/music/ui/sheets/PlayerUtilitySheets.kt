@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
+import com.nckik.music.audio.AudioPathSnapshot
+import com.nckik.music.ui.components.GlassBadge
 import com.nckik.music.audio.AudioOutputDevice
 import com.nckik.music.audio.AudioOutputHelper
 import com.nckik.music.storage.AccountProfile
@@ -71,7 +73,18 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
+private fun PathStage(title: String, summary: String, badge: String? = null) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(summary, Modifier.weight(1f), color = LocalNckikTheme.current.ctl, style = MaterialTheme.typography.bodyMedium)
+        if (badge != null) GlassBadge(badge, tinted = true)
+    }
+}
+
+@Composable
 internal fun OutputDeviceSheet(
+    audioPath: AudioPathSnapshot,
+    onDacHardwareVolumeChange: (Int) -> Unit,
     devices: List<AudioOutputDevice>,
     streamQuality: String,
     isOnline: Boolean?,
@@ -96,6 +109,27 @@ internal fun OutputDeviceSheet(
                 if (qualityLabel.isNotEmpty()) {
                     Text(qualityLabel, color = tokens.ctl, style = MaterialTheme.typography.labelMedium)
                 }
+            }
+        }
+        GlassSection("音频信号链路（Audio Path）") {
+            PathStage("音频源", audioPath.sourceSummary().ifBlank { "未在播放" },
+                if (audioPath.isHiRes()) "Hi-Res" else null)
+            GlassDivider()
+            PathStage("处理", audioPath.dspLabel)
+            GlassDivider()
+            PathStage("输出", audioPath.outputSummary(), when {
+                audioPath.bitPerfect -> "位完美"
+                audioPath.exclusiveActive -> "USB 独占"
+                else -> null
+            })
+            if (audioPath.statusNote.isNotBlank()) {
+                Text(audioPath.statusNote, color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
+            }
+            audioPath.dacHardwareVolumePercent?.let { percent ->
+                var value by remember(percent) { mutableFloatStateOf(percent.toFloat()) }
+                Text("DAC 硬件音量  ${value.roundToInt()}%", style = MaterialTheme.typography.titleSmall)
+                GlassSlider(value, { value = it }, { onDacHardwareVolumeChange(value.roundToInt()) },
+                    0f..100f, steps = 99)
             }
         }
         GlassSection("输出设备") {

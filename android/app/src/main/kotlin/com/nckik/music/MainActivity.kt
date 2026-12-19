@@ -26,6 +26,7 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.nckik.music.audio.RhythmFrame
+import com.nckik.music.storage.CustomBackdropStore
 import com.nckik.music.storage.CustomFontStore
 import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.PlayerStageScreen
@@ -68,6 +69,10 @@ class MainActivity : ComponentActivity() {
 
     private val openTheme = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
         readDocument(it, viewModel::importThemeJson)
+    }
+
+    private val openBackdrop = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importCustomBackdrop)
     }
 
     private val openFont = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -115,6 +120,14 @@ class MainActivity : ComponentActivity() {
             onExportTheme = { saveTheme.launch("nckik.nckik-theme.json") },
             onImportBackup = { openBackup.launch(jsonMimeTypes) },
             onExportBackup = { saveBackup.launch("nckik.nckik-backup.json") },
+            onImportBackdrop = {
+                try {
+                    openBackdrop.launch(CustomBackdropStore.imagePickerMimeTypes())
+                } catch (_: ActivityNotFoundException) {
+                    viewModel.notify("无法打开图片选择器，请检查系统文件管理器")
+                }
+            },
+            onResetBackdrop = viewModel::resetCustomBackdrop,
             onImportFont = {
                 try {
                     openFont.launch(CustomFontStore.fontPickerMimeTypes())

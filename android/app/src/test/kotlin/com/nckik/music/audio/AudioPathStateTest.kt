@@ -1,0 +1,105 @@
+package com.nckik.music.audio
+
+import android.media.AudioFormat
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class AudioPathStateTest {
+    @Test fun modeIdsAreStableAndUnknownValuesDisableExclusiveOutput() {
+        assertEquals(listOf("off", "auto", "bit_perfect", "user_space"), UsbExclusiveMode.entries.map { it.id })
+        UsbExclusiveMode.entries.forEach { assertEquals(it, UsbExclusiveMode.fromId(it.id)) }
+        assertEquals(UsbExclusiveMode.Off, UsbExclusiveMode.fromId(null))
+        assertEquals(UsbExclusiveMode.Off, UsbExclusiveMode.fromId("invalid"))
+    }
+
+    @Test fun sampleRateFormattingKeepsPrecision() {
+        assertEquals("", formatSampleRateHz(0))
+        assertEquals("", formatSampleRateHz(-1))
+        assertEquals("44.1 kHz", formatSampleRateHz(44100))
+        assertEquals("96 kHz", formatSampleRateHz(96000))
+        assertEquals("192 kHz", formatSampleRateHz(192000))
+        assertEquals("11.025 kHz", formatSampleRateHz(11025))
+    }
+
+    @Test fun resolvesAndroidAndMedia3PcmDepths() {
+        assertEquals(8, pcmEncodingToBitDepth(C.ENCODING_PCM_8BIT))
+        assertEquals(16, pcmEncodingToBitDepth(AudioFormat.ENCODING_PCM_16BIT))
+        assertEquals(16, pcmEncodingToBitDepth(C.ENCODING_PCM_16BIT_BIG_ENDIAN))
+        assertEquals(24, pcmEncodingToBitDepth(C.ENCODING_PCM_24BIT))
+        assertEquals(24, pcmEncodingToBitDepth(C.ENCODING_PCM_24BIT_BIG_ENDIAN))
+        assertEquals(24, pcmEncodingToBitDepth(AudioFormat.ENCODING_PCM_24BIT_PACKED))
+        assertEquals(32, pcmEncodingToBitDepth(AudioFormat.ENCODING_PCM_32BIT))
+        assertEquals(32, pcmEncodingToBitDepth(C.ENCODING_PCM_32BIT_BIG_ENDIAN))
+        assertEquals(32, pcmEncodingToBitDepth(C.ENCODING_PCM_FLOAT))
+        assertEquals(0, pcmEncodingToBitDepth(C.ENCODING_INVALID))
+    }
+
+    @Test fun codecNamesAndSummaries() {
+        val names = mapOf(
+            "audio/flac" to "FLAC", "audio/mpeg" to "MP3", "audio/mp4a-latm" to "AAC",
+            "audio/raw" to "PCM", "audio/opus" to "OPUS", "audio/vorbis" to "OGG", "audio/alac" to "ALAC",
+        )
+        names.forEach { (mime, expected) -> assertEquals(expected, codecNameFromMime(mime)) }
+        assertEquals("", codecNameFromMime(null))
+        assertEquals("FLAC", codecNameFromMime("Audio/FLAC; codecs=flac"))
+        assertFalse(AudioPathSnapshot().isHiRes())
+        val path = AudioPathSnapshot("FLAC", 96000, 24, 2, outputSampleRateHz = 48000)
+        assertTrue(path.isHiRes())
+        assertEquals("FLAC · 96 kHz · 24 bit · 2 声道", path.sourceSummary())
+        assertEquals("系统混音 · 48 kHz", path.outputSummary())
+    }
+
+    private val exact = MixerCandidate(C.ENCODING_PCM_16BIT, 44100, AudioFormat.CHANNEL_OUT_STEREO, true)
+    private val high = exact.copy(encoding = C.ENCODING_PCM_32BIT)
+    private val medium = exact.copy(encoding = C.ENCODING_PCM_24BIT)
+
+    private fun select(vararg options: MixerCandidate) =
+        selectBestBitPerfectCandidate(options.toList(), 44100, exact.encoding, exact.channelMask)
+
+    @Test fun exactMixerFormatWins() {
+        assertEquals(exact, select(high, medium, exact))
+        assertEquals(medium, select(high.copy(channelMask = AudioFormat.CHANNEL_OUT_MONO), medium))
+    }
+
+    @Test fun promotesToHighestDepthButDoesNotTruncate() {
+        assertEquals(high, select(medium, high))
+        assertEquals(medium, select(medium))
+        assertNull(selectBestBitPerfectCandidate(listOf(exact), 44100, medium.encoding, exact.channelMask))
+    }
+
+    @Test fun neverResamplesOrSelectsDefaultMixer() {
+        assertNull(select(exact.copy(sampleRate = 48000), high.copy(isBitPerfect = false)))
+        assertNull(select())
+    }
+
+    @Test fun floatConversionSaturatesAndDoesNotAdvanceInputBeforeWrite() {
+        val input = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+        listOf(-2f, -0.5f, Float.NaN, 0f, 0.5f, 1.1f).forEach(input::putFloat)
+        input.flip()
+        val packed = UsbPcmConverter(C.ENCODING_PCM_FLOAT, 2, 3, 24).prepare(input)
+        assertEquals(0, input.position())
+        assertEquals(18, packed.remaining())
+        val ints = UsbPcmConverter(C.ENCODING_PCM_24BIT, 2, 4, 32).prepare(packed)
+        assertEquals(
+            listOf(Int.MIN_VALUE, -1073741824, 0, 0, 1073741824, 0x7fffff00),
+            List(6) { ints.int },
+        )
+        val full = UsbPcmConverter(C.ENCODING_PCM_FLOAT, 2, 4, 32).prepare(input)
+        assertEquals(Int.MAX_VALUE, full.getInt(20))
+    }
+
+    @Test fun signAndPaddingArePreservedInFourByteSubframes() {
+        val buffer = ByteBuffer.wrap(byteArrayOf(0, -128, -1, 127))
+        val result = UsbPcmConverter(C.ENCODING_PCM_16BIT, 2, 4, 24).prepare(buffer)
+        assertEquals(Int.MIN_VALUE, result.int)
+        assertEquals(0x7fff0000, result.int)
+    }
+}

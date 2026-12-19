@@ -1,6 +1,9 @@
 package com.nckik.music.ui.components
 
 import android.graphics.Bitmap
+import android.os.Build
+import androidx.compose.ui.draw.blur
+import com.nckik.music.storage.CustomBackdropConfig
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
@@ -39,10 +42,35 @@ fun PlayerBackdrop(
     ambientAccent: Color,
     coverCenterY: Dp,
     modifier: Modifier = Modifier,
+    customBackdrop: Bitmap? = null,
+    customBackdropConfig: CustomBackdropConfig = CustomBackdropConfig(),
 ) {
     val tokens = LocalNckikTheme.current
     val shade = if (dark) Color.Black else Color.White
     val base = remember(tokens.base, dark) { readableBackdropColor(tokens.base, shade, dark) }
+    if (customBackdrop != null) {
+        val config = customBackdropConfig.normalized()
+        val blurDp = config.blurDp
+        val image = remember(customBackdrop, blurDp) {
+            if (Build.VERSION.SDK_INT < 31 && blurDp > 0f) {
+                softenCover(customBackdrop, (960f / blurDp).coerceIn(40f, 320f)).asImageBitmap()
+            } else customBackdrop.asImageBitmap()
+        }
+        val dim = config.dimAlpha.coerceIn(.25f, .85f)
+        val edge = (dim + .14f).coerceAtMost(.95f)
+        Box(modifier.fillMaxSize().clipToBounds().background(base)) {
+            val layer = if (Build.VERSION.SDK_INT >= 31 && blurDp > 0f && !lowMotion) {
+                Modifier.blur(blurDp.dp)
+            } else Modifier
+            Image(image, null, Modifier.fillMaxSize().then(layer), contentScale = ContentScale.Crop)
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                0f to shade.copy(alpha = edge),
+                .4f to shade.copy(alpha = dim),
+                1f to shade.copy(alpha = edge),
+            )))
+        }
+        return
+    }
     val accent by animateColorAsState(
         tokens.ac, if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs),
         label = "舞台主题色",
@@ -110,8 +138,8 @@ private fun readableBackdropColor(color: Color, shade: Color, dark: Boolean): Co
     )
 }
 
-private fun softenCover(source: Bitmap): Bitmap {
-    val scale = 36f / maxOf(source.width, source.height)
+private fun softenCover(source: Bitmap, edge: Float = 36f): Bitmap {
+    val scale = edge / maxOf(source.width, source.height)
     val width = (source.width * scale).roundToInt().coerceAtLeast(1)
     val height = (source.height * scale).roundToInt().coerceAtLeast(1)
     val scaled = Bitmap.createScaledBitmap(source, width, height, true)

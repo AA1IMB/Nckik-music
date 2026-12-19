@@ -162,6 +162,7 @@ fun PlayerStageScreen(
     val lowMotion = state.settings.lowMotion
     val darkBackdrop = tokens.base.luminance() <= .179f
     val ink = if (darkBackdrop) Color.White else Color.Black
+    val customBackdrop by viewModel.customBackdropBitmap.collectAsState()
     val cover = remember(playback.cover) { playback.cover?.asImageBitmap() }
     val favorite = remember(state.userLists, track?.id) {
         track != null && state.userLists.rows("favorites").any { it.text("id") == track.id }
@@ -297,6 +298,7 @@ fun PlayerStageScreen(
                 pager = pager,
                 stageState = stageState,
                 cover = cover,
+                customBackdrop = customBackdrop,
                 ink = ink,
                 darkBackdrop = darkBackdrop,
                 rhythmFrame = rhythmFrame,
@@ -381,10 +383,27 @@ fun PlayerStageScreen(
             onDismiss = { overlay = null },
         )
     }
+    if (overlay == StageOverlay.Settings || overlay == StageOverlay.Output) {
+        LaunchedEffect(overlay, outputs) { viewModel.refreshUsbDacInfo() }
+    }
     if (overlay == StageOverlay.Settings) {
+        val audioPath by viewModel.audioPath.collectAsState()
+        val usbDacInfo by viewModel.usbDacInfo.collectAsState()
+        val streamCacheBytes by viewModel.streamCacheBytes.collectAsState()
+        LaunchedEffect(state.settings.streamCacheLimit) {
+            while (true) {
+                viewModel.refreshStreamCacheBytes()
+                delay(5000)
+            }
+        }
         val appUpdateState by viewModel.appUpdateState.collectAsState()
         stageState.SaveableStateProvider("settings") {
             SettingsSheet(
+                audioPath = audioPath,
+                usbDacInfo = usbDacInfo,
+                streamCacheBytes = streamCacheBytes,
+                onRequestUsbPermission = viewModel::requestUsbDacPermission,
+                onClearStreamCache = viewModel::clearStreamCache,
                 settings = state.settings,
                 accounts = state.accounts,
                 initialAccountCategory = openAccountCategory,
@@ -432,6 +451,8 @@ fun PlayerStageScreen(
     if (overlay == StageOverlay.Output) {
         stageState.SaveableStateProvider("output") {
             OutputDeviceSheet(
+                audioPath = viewModel.audioPath.collectAsState().value,
+                onDacHardwareVolumeChange = viewModel::setDacHardwareVolume,
                 devices = outputs,
                 streamQuality = state.settings.streamQuality,
                 isOnline = track?.isOnline,
@@ -519,6 +540,7 @@ private fun MorphingStage(
     pager: PagerState,
     stageState: SaveableStateHolder,
     cover: ImageBitmap?,
+    customBackdrop: android.graphics.Bitmap?,
     ink: Color,
     darkBackdrop: Boolean,
     rhythmFrame: () -> RhythmFrame,
@@ -615,6 +637,8 @@ private fun MorphingStage(
             PlayerBackdrop(
                 playback.cover, darkBackdrop, rhythmFrame, playback.isPlaying, lowMotion,
                 ambientAccent = ambientAccent,
+                customBackdrop = customBackdrop,
+                customBackdropConfig = state.settings.customBackdrop,
                 coverCenterY = safeTop + verticalPadding + coverAreaHeight / 2,
             )
             Row(
@@ -743,6 +767,8 @@ private fun MorphingStage(
         PlayerBackdrop(
             playback.cover, darkBackdrop, rhythmFrame, playback.isPlaying, lowMotion,
             ambientAccent = ambientAccent,
+            customBackdrop = customBackdrop,
+            customBackdropConfig = state.settings.customBackdrop,
             coverCenterY = safeTop + coverTop + mainSize / 2,
         )
         // 分页器负责手势和歌词内容，共享元素由外层舞台独立定位。

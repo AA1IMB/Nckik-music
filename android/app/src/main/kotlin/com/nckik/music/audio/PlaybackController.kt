@@ -190,6 +190,8 @@ class PlaybackController(
         initialSettings?.let {
             PlaybackService.updateReplayGain(it.replayGain, it.rgPreamp)
             PlaybackService.updateGapless(it.gapless)
+            PlaybackService.updateUsbExclusiveMode(it.usbExclusive)
+            PlaybackService.updateStreamCacheLimit(it.streamCacheLimit)
             PlaybackService.updateLowLatencyAudio(it.lowLatencyAudio)
             PlaybackService.updateLiveUpdates(it.liveUpdatesEnabled)
             PlaybackService.updateUnplayableAction(it.trackAction)
@@ -361,6 +363,8 @@ class PlaybackController(
         val refreshAppearance = this.settings.customTheme != settings.customTheme ||
             this.settings.themeMode != settings.themeMode || !this.settings.desktopLyrics.enabled && settings.desktopLyrics.enabled
         this.settings = settings
+        PlaybackService.updateUsbExclusiveMode(settings.usbExclusive)
+        PlaybackService.updateStreamCacheLimit(settings.streamCacheLimit)
         PlaybackService.updateUnplayableAction(settings.trackAction)
         PlaybackService.updateDesktopLyricConfig(settings.desktopLyrics)
         if (refreshAppearance) syncDesktopAppearance()

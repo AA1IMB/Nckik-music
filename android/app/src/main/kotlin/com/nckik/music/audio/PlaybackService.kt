@@ -2,6 +2,16 @@ package com.nckik.music.audio
 
 import android.app.PendingIntent
 import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import com.nckik.music.storage.OnlineAudioCacheStore
+import com.nckik.music.storage.StreamCacheLimit
+import com.nckik.music.storage.onlineStreamCacheKey
+import com.nckik.music.widget.PlaybackWidgetProvider
+import com.nckik.music.widget.PlaybackWidgetSnapshot
+import com.nckik.music.widget.WidgetCommand
+import com.nckik.music.widget.parseWidgetCommand
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -18,6 +28,7 @@ import android.util.LruCache
 import androidx.annotation.MainThread
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -30,6 +41,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -76,6 +89,31 @@ import kotlin.math.roundToLong
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val bitPerfectController = UsbBitPerfectController()
+    private val uacEngine by lazy { UsbUacEngine(this) }
+    private lateinit var usbSink: UsbUserSpaceAudioSink
+    private val cacheStore by lazy { sharedCache(applicationContext) }
+    private val cacheLimits = Channel<StreamCacheLimit>(Channel.CONFLATED)
+    @Volatile private var streamCacheLimit = StreamCacheLimit.Mb512
+    private var widgetCover: Bitmap? = null
+    private var lastWidget: PlaybackWidgetSnapshot? = null
+    private var outputLabel = ""
+    private val outputCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            refreshOutput()
+            if (addedDevices.any { it.isSink && (it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY) }
+            ) retryUsbOutput()
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refreshOutput()
+    }
+
+    private fun refreshOutput() {
+        if (!scope.isActive) return
+        outputLabel = AudioOutputHelper.connectedOutputs(this).firstOrNull { it.active }?.label.orEmpty()
+        publishAudioPath()
+    }
+
     private lateinit var player: ExoPlayer
     private lateinit var processor: RhythmAudioProcessor
     private lateinit var bufferSizes: LowLatencyBufferSizeProvider
@@ -110,6 +148,16 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         preferences = AppPreferencesStore(applicationContext)
         val savedSettings = preferences.loadSettings()
+        streamCacheLimit = cacheOverride ?: savedSettings.streamCacheLimit
+        cacheLimits.trySend(streamCacheLimit)
+        scope.launch(Dispatchers.IO) {
+            for (limit in cacheLimits) {
+                synchronized(cacheStore) {
+                    if (isActive) cacheStore.updateLimit(limit)
+                }
+            }
+        }
+        gainSettings = gainOverride ?: ReplayGain.Settings(savedSettings.replayGain, savedSettings.rgPreamp, true)
         unplayableAction = actionOverride ?: savedSettings.trackAction
         bufferSizes = LowLatencyBufferSizeProvider(lowLatencyOverride ?: savedSettings.lowLatencyAudio)
         sourceRegistry = SourceRegistry(SecureCredentialStore(applicationContext), preferences)
@@ -135,7 +183,19 @@ class PlaybackService : MediaSessionService() {
                 .setAudioProcessors(arrayOf(processor))
                 .setAudioTrackBufferSizeProvider(bufferSizes)
                 .setAudioTrackProvider(bufferSizes::createAudioTrack)
-                .build()
+                .build().let { inner ->
+                    UsbUserSpaceAudioSink(
+                        context, inner, usbOverride ?: savedSettings.usbExclusive, bitPerfectController, uacEngine,
+                        onExclusiveDetached = {
+                            scope.launch {
+                                clearPendingGap()
+                                player.pause()
+                                fallbackNotices.tryEmit("USB DAC 已断开，已暂停播放")
+                            }
+                        },
+                        onAudioPathChanged = { scope.launch { applyReplayGain() } },
+                    ).also { usbSink = it }
+                }
         }
         val attributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -145,7 +205,7 @@ class PlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(12_000)
-        val dataSource = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http), ::resolveDataSpec)
+        val dataSource = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, cacheStore.wrapHttpDataSourceFactory(http)), ::resolveDataSpec)
         player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .setAudioAttributes(attributes, true)
@@ -171,6 +231,15 @@ class PlaybackService : MediaSessionService() {
         desktopLyricConfigState.value = config
         desktopLyricOverlay.updateConfig(config)
         desktopAppearance?.let { (accent, font) -> desktopLyricOverlay.updateAppearance(accent, font) }
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                publishAudioPath(format)
+            }
+        })
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 if (player.playbackState == Player.STATE_READY && player.isPlaying) {
@@ -179,6 +248,8 @@ class PlaybackService : MediaSessionService() {
                 }
                 syncDesktopPlayback()
                 updateArtwork()
+                updateWidget()
+                publishAudioPath()
                 islandPresenter.refresh()
                 val track = player.currentMediaItem?.localConfiguration?.tag as? LocalTrack
                 if (recordedTrack != track) recordedTrack = null
@@ -285,6 +356,32 @@ class PlaybackService : MediaSessionService() {
             .setCallback(SessionCallback())
             .build()
         activeService = this
+        getSystemService(AudioManager::class.java)?.registerAudioDeviceCallback(outputCallback, null)
+        refreshOutput()
+        scope.launch { streamQualityLabelFlow.collect { publishAudioPath() } }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (parseWidgetCommand(intent?.action)) {
+            WidgetCommand.Previous -> player.seekToPrevious()
+            WidgetCommand.TogglePlayPause -> if (player.playWhenReady) player.pause() else player.play()
+            WidgetCommand.Next -> player.seekToNext()
+            null -> return super.onStartCommand(intent, flags, startId)
+        }
+        if (player.mediaItemCount == 0) stopSelfResult(startId)
+        return START_NOT_STICKY
+    }
+
+    private fun updateWidget() {
+        val track = currentTrack()
+        val snapshot = PlaybackWidgetSnapshot(
+            title = track?.title.orEmpty(), artist = track?.artist.orEmpty(), album = track?.album.orEmpty(),
+            sourceLabel = if (track == null) "" else if (track.isOnline) "在线" else "本地",
+            isPlaying = player.isPlaying, hasTrack = track != null, cover = widgetCover,
+        )
+        if (snapshot == lastWidget) return
+        lastWidget = snapshot
+        PlaybackWidgetProvider.updateAll(this, snapshot)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -351,8 +448,8 @@ class PlaybackService : MediaSessionService() {
         if (spec.uri.scheme != ONLINE_SCHEME) return spec
         val request = synchronized(streamRequests) { streamRequests[spec.uri] }
             ?: throw StreamResolutionException("在线曲目已离开播放队列")
+        val settings = preferences.loadSettings()
         val result = runBlocking {
-            val settings = preferences.loadSettings()
             withTimeoutOrNull(45_000) {
                 sourceRegistry.resolveStreamWithAction(request.track, settings.streamQuality, unplayableAction)
             }
@@ -365,9 +462,13 @@ class PlaybackService : MediaSessionService() {
             if (spec.uri == activeStreamUri) streamQualityLabelState.value = request.qualityLabel
         }
         selection.fallbackSource?.let { fallbackNotices.tryEmit("已自动跨源换源至 ${it.label}") }
+        val enabled = streamCacheLimit != StreamCacheLimit.Off
         val headers = (spec.httpRequestHeaders + selection.stream.headers)
-            .filterKeys { !it.equals("Cache-Control", ignoreCase = true) } + ("Cache-Control" to "no-store")
-        return spec.withUri(Uri.parse(selection.stream.url)).withRequestHeaders(headers)
+            .filterKeys { !it.equals("Cache-Control", ignoreCase = true) }
+        return spec.buildUpon().setUri(Uri.parse(selection.stream.url))
+            .setHttpRequestHeaders(if (enabled) headers else headers + ("Cache-Control" to "no-store"))
+            .setKey(if (enabled) onlineStreamCacheKey(request.track.id, settings.streamQuality) else null)
+            .build()
     }
 
     private class StreamResolutionException(message: String) : IOException(message)
@@ -380,6 +481,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         activeService = null
+        getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputCallback)
+        audioPathState.value = AudioPathSnapshot()
+        PlaybackWidgetProvider.updateAll(this, PlaybackWidgetSnapshot())
         desktopLyricOverlay.destroy()
         islandPresenter.updateEnabled(false)
         processor.enabled = false
@@ -394,6 +498,7 @@ class PlaybackService : MediaSessionService() {
         session?.release()
         session = null
         player.release()
+        synchronized(cacheStore) { cacheStore.release() }
         super.onDestroy()
     }
 
@@ -401,12 +506,15 @@ class PlaybackService : MediaSessionService() {
         val uri = player.currentMediaItem?.mediaMetadata?.artworkUri
         if (uri == currentArtworkUri) return
         currentArtworkUri = uri
+        widgetCover = null
         islandPresenter.updateArtwork(uri, null)
         if (uri == null) return
         val future = artworkLoader.loadBitmap(uri)
         future.addListener({
             if (scope.isActive && currentArtworkUri == uri) {
-                islandPresenter.updateArtwork(uri, runCatching { future.get() }.getOrNull())
+                widgetCover = runCatching { future.get() }.getOrNull()
+                islandPresenter.updateArtwork(uri, widgetCover)
+                updateWidget()
             }
         }, mainExecutorCompat)
     }
@@ -430,10 +538,48 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun renegotiateOutput() {
+        if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) {
+            player.stop()
+            player.prepare()
+        }
+        applyReplayGain()
+    }
+
     private fun applyReplayGain() {
         val track = player.currentMediaItem?.localConfiguration?.tag as? LocalTrack
-        val playback = ReplayGain.Playback(isExclusive = false, vol = 1.0, muted = false)
-        player.volume = ReplayGain.computeRgGain(ReplayGain.Track(track?.replayGain), gainSettings, playback).gain.toFloat()
+        val playback = ReplayGain.Playback(isExclusive = usbSink.isExclusiveActive(), vol = 1.0, muted = false)
+        val gain = ReplayGain.computeRgGain(ReplayGain.Track(track?.replayGain), gainSettings, playback)
+        player.volume = if (playback.isExclusive) 1f else gain.gain.toFloat()
+        publishAudioPath()
+    }
+
+    private fun publishAudioPath(inputFormat: Format? = player.audioFormat) {
+        val track = currentTrack()
+        val format = inputFormat.takeIf { track != null }
+        val path = if (track == null) AudioPathSnapshot() else usbSink.currentAudioPath()
+        val bypass = path.exclusiveActive && gainSettings.replayGain != "off"
+        val gain = ReplayGain.computeRgGain(
+            ReplayGain.Track(track?.replayGain), gainSettings, ReplayGain.Playback(path.exclusiveActive, 1.0, false),
+        )
+        audioPathState.value = path.copy(
+            sourceCodec = if (track == null) "" else codecNameFromMime(format?.sampleMimeType ?: track.mimeType)
+                .ifBlank { path.sourceCodec },
+            sourceSampleRateHz = format?.sampleRate?.takeIf { it > 0 } ?: path.sourceSampleRateHz,
+            sourceBitDepth = format?.let { pcmEncodingToBitDepth(it.pcmEncoding) }?.takeIf { it > 0 } ?: path.sourceBitDepth,
+            sourceChannels = format?.channelCount?.takeIf { it > 0 } ?: path.sourceChannels,
+            sourceQualityLabel = streamQualityLabelState.value, isOnline = track?.isOnline == true,
+            replayGainMode = gainSettings.replayGain, replayGainDb = gain.db.takeIf { gain.active },
+            replayGainBypassed = bypass,
+            dspLabel = when {
+                bypass -> "USB 位完美直通已旁路"
+                gain.active -> String.format(java.util.Locale.ROOT, "ReplayGain %+.1f dB", gain.db)
+                path.dspLabel != "直通" -> path.dspLabel
+                else -> "原始 PCM 直通"
+            },
+            engineKind = if (!path.exclusiveActive && bufferSizes.enabled) OutputEngineKind.LowLatency else path.engineKind,
+            outputDeviceLabel = if (path.exclusiveActive) path.outputDeviceLabel else outputLabel,
+        )
     }
 
     private fun clearPendingGap() {
@@ -563,7 +709,65 @@ class PlaybackService : MediaSessionService() {
 
         // 服务和控制器均使用主线程。
         private val rhythmClients = mutableSetOf<Any>()
-        private var activeService: PlaybackService? = null
+        @Volatile private var activeService: PlaybackService? = null
+        private val audioPathState = MutableStateFlow(AudioPathSnapshot())
+        val audioPathFlow: StateFlow<AudioPathSnapshot> = audioPathState.asStateFlow()
+        private var usbOverride: UsbExclusiveMode? = null
+        private var cacheOverride: StreamCacheLimit? = null
+        private var gainOverride: ReplayGain.Settings? = null
+        // 只保留应用上下文，服务销毁时释放缓存和数据库。
+        @android.annotation.SuppressLint("StaticFieldLeak")
+        private var cache: OnlineAudioCacheStore? = null
+
+        @Synchronized
+        private fun sharedCache(context: Context): OnlineAudioCacheStore =
+            cache ?: OnlineAudioCacheStore(context.applicationContext).also { cache = it }
+
+        fun updateStreamCacheLimit(limit: StreamCacheLimit) {
+            cacheOverride = limit
+            val service = activeService ?: return
+            if (service.streamCacheLimit == limit) return
+            service.streamCacheLimit = limit
+            service.cacheLimits.trySend(limit)
+        }
+
+        fun currentStreamCacheBytes(context: Context): Long = sharedCache(context).currentCacheBytes()
+        fun clearStreamCache(context: Context): Long = sharedCache(context).clearCache()
+
+        fun retryUsbOutput() {
+            val service = activeService ?: return
+            if (service.usbSink.mode != UsbExclusiveMode.Off && !service.usbSink.isExclusiveActive()) {
+                service.renegotiateOutput()
+            }
+        }
+
+        fun updateUsbExclusiveMode(mode: UsbExclusiveMode) {
+            usbOverride = mode
+            val service = activeService ?: return
+            if (service.usbSink.mode == mode) return
+            service.usbSink.mode = mode
+            service.renegotiateOutput()
+        }
+
+        fun setDacHardwareVolume(percent: Int): Boolean =
+            activeService?.usbSink?.setDacHardwareVolume(percent.coerceIn(0, 100)) == true
+
+        fun queryUsbDacInfo(context: Context): UsbDacInfo? {
+            val official = UsbBitPerfectController().queryUsbDacCapabilities(context)
+            val usb = activeService?.uacEngine?.dacInfo ?: UsbUacEngine(context).inspectConnectedDac() ?: return official
+            if (official == null) return usb
+            return usb.copy(
+                audioDeviceId = official.audioDeviceId,
+                supportsOfficialBitPerfect = official.supportsOfficialBitPerfect,
+                supportedSampleRates = (official.supportedSampleRates + usb.supportedSampleRates).distinct().sorted(),
+            )
+        }
+
+        fun requestUsbDacPermission(context: Context): Boolean {
+            val engine = UsbUacEngine(context)
+            return engine.requestPermission(context, engine.connectedDevices().firstOrNull() ?: return false)
+        }
+
         private var gainSettings = ReplayGain.Settings()
         private var gaplessEnabled = true
         private var lowLatencyOverride: Boolean? = null
@@ -611,7 +815,8 @@ class PlaybackService : MediaSessionService() {
         }
 
         fun updateReplayGain(mode: String, preampDb: Double) {
-            gainSettings = ReplayGain.Settings(mode, preampDb)
+            gainSettings = ReplayGain.Settings(mode, preampDb, rgBypassBitPerfect = true)
+            gainOverride = gainSettings
             activeService?.applyReplayGain()
         }
 
@@ -624,6 +829,7 @@ class PlaybackService : MediaSessionService() {
         fun updateLowLatencyAudio(enabled: Boolean) {
             lowLatencyOverride = enabled
             activeService?.bufferSizes?.enabled = enabled
+            activeService?.publishAudioPath()
         }
 
         fun updateLiveUpdates(enabled: Boolean) {

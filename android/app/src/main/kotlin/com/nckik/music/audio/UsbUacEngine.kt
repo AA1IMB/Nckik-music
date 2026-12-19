@@ -1,0 +1,405 @@
+package com.nckik.music.audio
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbInterface
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.Keep
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.roundToInt
+
+@Keep
+class UsbUacNative private constructor() {
+    companion object {
+        val isLoaded = runCatching { System.loadLibrary("nckik_usb_audio") }.isSuccess
+
+        @JvmStatic external fun nativeGetSpeed(fd: Int): Int
+        @JvmStatic external fun nativeOpen(
+            fd: Int, endpointAddress: Int, maxPacketSize: Int, sampleRate: Int,
+            channels: Int, subframeBytes: Int, intervalFrames: Int, isHighSpeed: Boolean,
+        ): Long
+        @JvmStatic external fun nativeWrite(handle: Long, data: ByteBuffer, offset: Int, length: Int): Int
+        @JvmStatic external fun nativeGetPlayedFrames(handle: Long): Long
+        @JvmStatic external fun nativeSetPaused(handle: Long, paused: Boolean)
+        @JvmStatic external fun nativeFlush(handle: Long)
+        @JvmStatic external fun nativeIsDisconnected(handle: Long): Boolean
+        @JvmStatic external fun nativeClose(handle: Long)
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class UsbUacEngine(context: Context) : AutoCloseable {
+    private val app = context.applicationContext
+    private val manager = app.getSystemService(UsbManager::class.java)
+    private var connection: UsbDeviceConnection? = null
+    private var control: UsbInterface? = null
+    private var streaming: UsbInterface? = null
+    private var idle: UsbInterface? = null
+    private var receiver: BroadcastReceiver? = null
+    private var handle = 0L
+    private var volume: Volume? = null
+    private var inputFrameBytes = 0
+    private var outputFrameBytes = 0
+    private var writtenFrames = 0L
+    private var converter: UsbPcmConverter? = null
+
+    @Volatile var activeSetting: UacStreamingAltSetting? = null
+        private set
+    @Volatile var dacInfo: UsbDacInfo? = null
+        private set
+
+    fun connectedDevices(): List<UsbDevice> = runCatching {
+        manager?.deviceList?.values.orEmpty().filter { device ->
+            (0 until device.interfaceCount).any {
+                val stream = device.getInterface(it)
+                stream.interfaceClass == UsbConstants.USB_CLASS_AUDIO && stream.interfaceSubclass == 2 &&
+                    (0 until stream.endpointCount).any { index ->
+                        stream.getEndpoint(index).direction == UsbConstants.USB_DIR_OUT
+                    }
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    fun inspectConnectedDac(): UsbDacInfo? {
+        dacInfo?.let { return it }
+        val device = connectedDevices().firstOrNull() ?: return null
+        val granted = hasPermission(device)
+        val formats = if (granted) runCatching {
+            val usb = manager?.openDevice(device) ?: return@runCatching null
+            try {
+                UsbUacDescriptorParser.parse(usb.rawDescriptors).streamingAltSettings
+            } finally {
+                usb.close()
+            }
+        }.getOrNull() else null
+        return UsbDacInfo(
+            displayName = runCatching { device.productName }.getOrNull().orEmpty().ifBlank { "USB DAC" },
+            vendorId = device.vendorId, productId = device.productId, usbDeviceName = device.deviceName,
+            supportsUserSpaceUac = formats?.isNotEmpty() ?: true, hasUsbPermission = granted,
+            supportedSampleRates = formats.orEmpty().flatMap { it.sampleRates }.distinct().sorted(),
+        )
+    }
+
+    fun hasPermission(device: UsbDevice): Boolean =
+        runCatching { manager?.hasPermission(device) == true }.getOrDefault(false)
+
+    fun requestPermission(context: Context, device: UsbDevice): Boolean = runCatching {
+        val usb = manager ?: return false
+        if (usb.hasPermission(device)) return true
+        val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+        val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val callback = PendingIntent.getBroadcast(
+            context, device.deviceId, intent, PendingIntent.FLAG_UPDATE_CURRENT or mutable,
+        )
+        usb.requestPermission(device, callback)
+        true
+    }.getOrDefault(false)
+
+    @Synchronized
+    fun open(sampleRate: Int, encoding: Int, channels: Int, onDetached: () -> Unit = {}): Boolean {
+        close()
+        if (!UsbUacNative.isLoaded || !UsbPcmConverter.supports(encoding) ||
+            sampleRate <= 0 || channels !in 1..255
+        ) return false
+        for (device in connectedDevices()) {
+            if (!hasPermission(device)) continue
+            val opened = runCatching {
+                tryOpen(device, sampleRate, encoding, channels, onDetached)
+            }.getOrDefault(false)
+            if (opened) return true
+            close()
+        }
+        return false
+    }
+
+    private fun tryOpen(
+        device: UsbDevice, rate: Int, encoding: Int, channels: Int, onDetached: () -> Unit,
+    ): Boolean {
+        val usb = manager?.openDevice(device) ?: return false
+        connection = usb
+        val parsed = UsbUacDescriptorParser.parse(usb.rawDescriptors)
+        // 直接查询总线速度，UAC 版本和 bcdUSB 均不能代表实际协商的速度。
+        val highSpeed = when (UsbUacNative.nativeGetSpeed(usb.fileDescriptor)) {
+            2 -> false
+            3, 5, 6 -> true
+            else -> return false
+        }
+        val ticks = if (highSpeed) 8000 else 1000
+        val usable = parsed.streamingAltSettings.filter {
+            val frames = (rate.toLong() * (1 shl (it.interval - 1)) + ticks - 1) / ticks
+            it.channels == channels && frames * channels * it.subframeSize <= it.maxPacketSize
+        }
+        val depth = pcmEncodingToBitDepth(encoding)
+        val alt = selectBestUacAltSetting(parsed.copy(streamingAltSettings = usable), rate, depth, channels)
+            ?: return false
+        val interfaces = List(device.interfaceCount, device::getInterface)
+        val ac = interfaces.firstOrNull {
+            it.id == alt.controlInterfaceNumber && it.interfaceClass == 1 && it.interfaceSubclass == 1
+        } ?: return false
+        val stream = interfaces.firstOrNull {
+            it.id == alt.interfaceNumber && it.alternateSetting == alt.altSetting &&
+                it.interfaceClass == 1 && it.interfaceSubclass == 2
+        } ?: return false
+        idle = interfaces.firstOrNull { it.id == stream.id && it.alternateSetting == 0 }
+        if (!usb.claimInterface(ac, true)) return false
+        control = ac
+        if (!usb.claimInterface(stream, true)) return false
+        streaming = stream
+        if (alt.version == UacVersion.UAC2 && !setRate(usb, alt, rate)) return false
+        if (!usb.setInterface(stream)) return false
+        if (alt.version == UacVersion.UAC1 && !setRate(usb, alt, rate)) return false
+
+        val unit = parsed.featureUnits.firstOrNull {
+            it.controlInterfaceNumber == ac.id && it.sourceId == alt.terminalLink && it.hasVolumeControl
+        }
+        volume = unit?.let { runCatching { readVolume(usb, alt, it) }.getOrNull() }
+        dacInfo = UsbDacInfo(
+            displayName = device.productName?.takeIf { it.isNotBlank() } ?: "USB DAC",
+            vendorId = device.vendorId, productId = device.productId, usbDeviceName = device.deviceName,
+            supportsUserSpaceUac = true, hasUsbPermission = true,
+            supportedSampleRates = (parsed.streamingAltSettings.flatMap { it.sampleRates } + rate).distinct().sorted(),
+            hasHardwareVolume = unit != null, hardwareVolumePercent = volume?.percent,
+        )
+        inputFrameBytes = channels * (depth / 8)
+        outputFrameBytes = channels * alt.subframeSize
+        converter = UsbPcmConverter(encoding, channels, alt.subframeSize, alt.bitResolution)
+        handle = UsbUacNative.nativeOpen(
+            usb.fileDescriptor, alt.endpointAddress, alt.maxPacketSize, rate, channels, alt.subframeSize,
+            1 shl (alt.interval - 1), highSpeed,
+        )
+        if (handle == 0L) return false
+        pause()
+        watchDetach(device, onDetached)
+        activeSetting = alt
+        return !UsbUacNative.nativeIsDisconnected(handle)
+    }
+
+    private fun watchDetach(device: UsbDevice, onDetached: () -> Unit) {
+        val watcher = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+                synchronized(this@UsbUacEngine) {
+                    if (receiver !== this || manager?.deviceList?.containsKey(device.deviceName) != false) return
+                    close()
+                }
+                onDetached()
+            }
+        }
+        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        val handler = Looper.myLooper()?.let { Handler(it) }
+        if (Build.VERSION.SDK_INT >= 33) {
+            app.registerReceiver(watcher, filter, null, handler, Context.RECEIVER_NOT_EXPORTED)
+        } else app.registerReceiver(watcher, filter, null, handler)
+        receiver = watcher
+    }
+
+    private fun setRate(usb: UsbDeviceConnection, alt: UacStreamingAltSetting, rate: Int): Boolean {
+        val v2 = alt.version == UacVersion.UAC2
+        val index = if (v2) ((alt.clockId ?: return false) shl 8) or alt.controlInterfaceNumber
+            else alt.endpointAddress
+        val type = if (v2) 0x21 else 0x22
+        val data = ByteArray(if (v2) 4 else 3) { (rate ushr (8 * it)).toByte() }
+        fun current(): Int? {
+            val result = ByteArray(data.size)
+            if (!usb.transfer(type or 0x80, if (v2) 1 else 0x81, 0x0100, index, result)) return null
+            return result.indices.fold(0) { value, i -> value or ((result[i].toInt() and 255) shl (8 * i)) }
+        }
+        if (v2 && current() == rate) return true
+        val accepted = usb.transfer(type, 1, 0x0100, index, data)
+        // 固定频率的 UAC1 端点可以没有采样率控制。
+        if (!v2 && alt.sampleRates.singleOrNull() == rate) return true
+        val confirmed = current()
+        return if (confirmed != null) confirmed == rate else accepted && !v2
+    }
+
+    private fun UsbDeviceConnection.transfer(
+        type: Int, request: Int, selector: Int, index: Int, bytes: ByteArray,
+    ) = controlTransfer(type, request, selector, index, bytes, bytes.size, 300) == bytes.size
+
+    private data class Volume(
+        val index: Int, val selectors: List<Int>, val min: Int, val max: Int,
+        val res: Int, val percent: Int,
+    )
+
+    private fun readVolume(usb: UsbDeviceConnection, alt: UacStreamingAltSetting, unit: UacFeatureUnit): Volume? {
+        val channels = unit.writableVolumeChannels
+        val selectors = when {
+            0 in channels -> listOf(0x0200)
+            channels == (1..alt.channels).toList() -> channels.map { 0x0200 or it }
+            else -> return null
+        }
+        val index = (unit.unitId shl 8) or alt.controlInterfaceNumber
+        val v2 = alt.version == UacVersion.UAC2
+        fun get(request: Int): Int? {
+            val data = ByteArray(2)
+            if (!usb.transfer(0xa1, request, selectors.first(), index, data)) return null
+            return ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
+        }
+        val min: Int
+        val max: Int
+        val res: Int
+        if (v2) {
+            // UAC2 用 RANGE 一次返回子范围个数、下限、上限和步长。
+            val data = ByteArray(8)
+            if (!usb.transfer(0xa1, 2, selectors.first(), index, data)) return null
+            val range = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+            if (range.short.toInt() != 1) return null
+            min = range.short.toInt()
+            max = range.short.toInt()
+            res = range.short.toInt()
+        } else {
+            min = get(0x82) ?: return null
+            max = get(0x83) ?: return null
+            res = get(0x84) ?: 1
+        }
+        if (max <= min) return null
+        val raw = get(if (v2) 1 else 0x81) ?: return null
+        return Volume(index, selectors, min, max, res, uacVolumeRawToPercent(raw, min, max))
+    }
+
+    @Synchronized
+    fun setDacHardwareVolume(percent: Int): Boolean = runCatching {
+        val usb = connection ?: return false
+        val v = volume ?: return false
+        val raw = percentToUacVolumeRaw(percent, v.min, v.max, v.res)
+        val data = byteArrayOf(raw.toByte(), (raw shr 8).toByte())
+        for (selector in v.selectors) {
+            if (!usb.transfer(0x21, 1, selector, v.index, data)) return false
+        }
+        val actual = uacVolumeRawToPercent(raw, v.min, v.max)
+        dacInfo = dacInfo?.copy(hardwareVolumePercent = actual)
+        true
+    }.getOrDefault(false)
+
+    @Synchronized
+    fun write(buffer: ByteBuffer): Int {
+        val pcm = converter ?: return -1
+        if (buffer.remaining() % inputFrameBytes != 0) return -1
+        if (!buffer.hasRemaining()) return 0
+        val data = pcm.prepare(buffer)
+        val accepted = UsbUacNative.nativeWrite(handle, data, data.position(), data.remaining())
+        if (accepted < 0) {
+            close()
+            return -1
+        }
+        val frames = accepted / outputFrameBytes
+        writtenFrames += frames
+        val consumed = frames * inputFrameBytes
+        buffer.position(buffer.position() + consumed)
+        return consumed
+    }
+
+    @Synchronized fun play() {
+        if (handle != 0L) UsbUacNative.nativeSetPaused(handle, false)
+    }
+
+    @Synchronized fun pause() {
+        if (handle != 0L) UsbUacNative.nativeSetPaused(handle, true)
+    }
+
+    @Synchronized fun flush() {
+        if (handle != 0L) UsbUacNative.nativeFlush(handle)
+        writtenFrames = 0
+    }
+
+    @Synchronized fun playedFrames(): Long =
+        if (handle == 0L) 0 else UsbUacNative.nativeGetPlayedFrames(handle)
+
+    @Synchronized fun isDisconnected(): Boolean {
+        if (handle != 0L && UsbUacNative.nativeIsDisconnected(handle)) close()
+        return handle == 0L
+    }
+
+    @Synchronized fun hasPendingData(): Boolean = !isDisconnected() && playedFrames() < writtenFrames
+
+    @Synchronized override fun close() {
+        receiver?.let { runCatching { app.unregisterReceiver(it) } }
+        receiver = null
+        if (handle != 0L) UsbUacNative.nativeClose(handle)
+        handle = 0L
+        connection?.let { usb ->
+            streaming?.let { stream ->
+                idle?.let { runCatching { usb.setInterface(it) } }
+                runCatching { usb.releaseInterface(stream) }
+            }
+            control?.let { runCatching { usb.releaseInterface(it) } }
+            runCatching { usb.close() }
+        }
+        connection = null
+        control = null
+        streaming = null
+        idle = null
+        activeSetting = null
+        dacInfo = null
+        volume = null
+        converter = null
+        writtenFrames = 0
+    }
+
+    companion object {
+        const val ACTION_USB_PERMISSION = "com.nckik.music.action.USB_PERMISSION"
+    }
+}
+
+// 统一以左对齐的有符号整数处理采样，低位填零。调用方按实际写入的完整帧推进原缓冲区。
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class UsbPcmConverter(
+    private val encoding: Int,
+    private val channels: Int,
+    private val bytes: Int,
+    private val bits: Int,
+) {
+    private val inputBytes = pcmEncodingToBitDepth(encoding) / 8
+    private val scratch by lazy { ByteBuffer.allocateDirect(32 * 1024).order(ByteOrder.LITTLE_ENDIAN) }
+
+    fun prepare(input: ByteBuffer): ByteBuffer {
+        if (input.isDirect && encoding != C.ENCODING_PCM_FLOAT && inputBytes == bytes && bits == bytes * 8) {
+            return input
+        }
+        val out = scratch
+        out.clear()
+        val frames = minOf(input.remaining() / inputBytes, out.capacity() / bytes) / channels
+        val src = input.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val mask = -1 shl (32 - bits)
+        repeat(frames * channels) {
+            val sample = when (encoding) {
+                C.ENCODING_PCM_16BIT -> src.short.toInt() shl 16
+                C.ENCODING_PCM_24BIT -> ((src.get().toInt() and 255) shl 8) or (src.short.toInt() shl 16)
+                C.ENCODING_PCM_FLOAT -> {
+                    val value = src.float
+                    if (value.isNaN()) 0 else (value.toDouble() * 2147483648.0).roundToInt()
+                }
+                else -> src.int
+            } and mask
+            when (bytes) {
+                2 -> out.putShort((sample shr 16).toShort())
+                3 -> {
+                    out.put((sample shr 8).toByte())
+                    out.putShort((sample shr 16).toShort())
+                }
+                4 -> out.putInt(sample)
+            }
+        }
+        out.flip()
+        return out
+    }
+
+    companion object {
+        fun supports(encoding: Int) = when (encoding) {
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> true
+            else -> false
+        }
+    }
+}
