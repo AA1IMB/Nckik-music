@@ -97,6 +97,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -617,13 +618,14 @@ internal fun GlassTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     shape: Shape = LocalNckikTheme.current.controlShape,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val tokens = LocalNckikTheme.current
     OutlinedTextField(
         value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled,
         singleLine = singleLine, label = label, placeholder = placeholder, trailingIcon = trailingIcon,
         isError = isError, supportingText = supportingText, keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions, shape = shape,
+        keyboardActions = keyboardActions, shape = shape, visualTransformation = visualTransformation,
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = tokens.glassCardStrong,
             unfocusedContainerColor = tokens.glassCard,

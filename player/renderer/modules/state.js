@@ -24,9 +24,9 @@ audio.crossOrigin = 'anonymous';
 
 /* 统一播放后端读写（HTML5 <audio> 与 WASAPI 独占子进程共用） */
 const isLocalFile = k => typeof k?.path === 'string' && !!k.path
-  && !isNet(k) && !isBil(k) && !/^(ne|bil|kg|qq):/i.test(k.path);
+  && !isNet(k) && !isBil(k) && !/^(ne|bil|kg|qq|nd|wd):/i.test(k.path);
 const localPathKey = path => window.api?.isWindows ? path.replace(/\//g, '\\').toLowerCase() : path;
-const isExclEligible = k => !!k && (isLocalFile(k) || isNet(k) || isBil(k) || /^(kg|qq):/.test(String(k.path || '')));
+const isExclEligible = k => !!k && (isLocalFile(k) || isNet(k) || isBil(k) || /^(kg|qq|nd|wd):/.test(String(k.path || '')));
 const shouldUseExclusive = k => !!(S.settings && S.settings.usbExclusive && isExclEligible(k) && window.api && window.api.exclLoad);
 function cueBoundsOf(track) {
   const start = track?.startSec;
@@ -247,8 +247,9 @@ const isBil = k => !!k && k.source === 'bilibili';
 const bilBvidOf = k => (isBil(k) ? String(k.bilBvid || String(k.path).split(':')[1] || '') : '');
 const bilCidOf = k => (isBil(k) ? Number(k.bilCid || String(k.path).split(':')[2] || 0) : 0);
 const bilDefaultId = bvid => BIL_PREFIX + bvid + ':0';
-const TRACK_SOURCES = new Map([[NET_PREFIX, 'netease'], [BIL_PREFIX, 'bilibili'], ['qq:', 'qqapp'], ['kg:', 'kugou']]);
+const TRACK_SOURCES = new Map([[NET_PREFIX, 'netease'], [BIL_PREFIX, 'bilibili'], ['qq:', 'qqapp'], ['kg:', 'kugou'], ['nd:', 'navidrome'], ['wd:', 'webdav']]);
 const sourceOf = id => TRACK_SOURCES.get(String(id || '').split(':', 1)[0] + ':') || 'local';
+const isPrivateTrack = track => /^(nd|wd):/.test(track?.path || '');
 const isOnlineTrack = track => sourceOf(track?.path) !== 'local';
 const activeFallbackOf = track => track && S.activeFallback?.origId === favoriteId(track.path) ? S.activeFallback : null;
 const playbackTrackOf = track => activeFallbackOf(track)?.track || track;
@@ -413,6 +414,7 @@ function synthBilTrack(item) {
 function synthUpTrack(item) {
   if (!item) return null;
   const id = String(item.id || '');
+  if (/^(nd|wd):/.test(id)) return { ...item, path: id, source: sourceOf(id) };
   if (!/^(kg:[0-9A-Fa-f]{32}|qq:[0-9A-Za-z]{8,24})$/.test(id)) return null;
   return {
     path: id,

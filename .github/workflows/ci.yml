@@ -66,6 +66,9 @@ jobs:
           node tools/test-account-playlist.mjs
           node tools/test-picker-ui.mjs
           node tools/test-peq-renderer.mjs
+          node tools/test-lan-stream.mjs
+          node tools/test-private-sources.mjs
+          node tools/test-desktop-integration.mjs
 
   android-build:
     runs-on: ubuntu-latest

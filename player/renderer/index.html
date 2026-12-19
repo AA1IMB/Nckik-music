@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: https:; media-src media: neaudio: bilaudio: upaudio:; font-src 'self' file:; connect-src 'self' file:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: https: privaudio:; media-src privaudio: media: neaudio: bilaudio: upaudio:; font-src 'self' file:; connect-src 'self' file:">
 <title>Nckik′s music</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -283,6 +283,7 @@
     <div class="lib-quick" id="libQuick" role="group" aria-label="跨源曲库">
       <button type="button" class="sleep-chip" data-qsrc="fav" aria-pressed="false" title="按 F 收藏当前曲目"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.7C4.1 11.1 2 8.9 2 6.1A3.3 3.3 0 0 1 5.3 2.8c1.1 0 2.1.5 2.7 1.4.6-.9 1.6-1.4 2.7-1.4A3.3 3.3 0 0 1 14 6.1c0 2.8-2.1 5-6 7.6z"/></svg> 红心收藏 <span class="lib-quick-count">0</span></button>
       <button type="button" class="sleep-chip" data-qsrc="recent" aria-pressed="false">最近播放 <span class="lib-quick-count">0</span></button>
+      <button type="button" class="sleep-chip" data-qsrc="private" aria-pressed="false" hidden>私有曲库</button>
     </div>
     <div class="lib-custom" id="libCustomBar">
       <div class="lib-custom-chips">
@@ -523,6 +524,38 @@
 
           <div class="lbl">播放账号</div>
           <div class="acc-cards" id="accCards"></div>
+          <div class="lbl">私有曲库（Navidrome / WebDAV）</div>
+          <div class="group server-card" id="ndCard">
+            <div class="line"><div class="k">Navidrome（Subsonic）</div><span id="ndStatus" role="status">未连接</span></div>
+            <input class="vin" id="ndServerUrl" type="url" placeholder="服务器地址 https://music.example.com" aria-label="Navidrome 服务器地址">
+            <div class="server-fields">
+              <input class="vin" id="ndUsername" placeholder="用户名" aria-label="Navidrome 用户名">
+              <input class="vin" id="ndPassword" type="password" autocomplete="off" placeholder="密码" aria-label="Navidrome 密码">
+            </div>
+            <div class="authrow lan-actions">
+              <button class="ghost" id="btnNdSave">连接并保存</button>
+              <button class="ghost" id="btnNdClear">断开</button>
+            </div>
+          </div>
+          <div class="group server-card" id="wdCard">
+            <div class="line"><div class="k">WebDAV 私有网盘</div><span id="wdStatus" role="status">未连接</span></div>
+            <input class="vin" id="wdServerUrl" type="url" placeholder="服务器地址 https://dav.example.com" aria-label="WebDAV 服务器地址">
+            <div class="server-fields">
+              <input class="vin" id="wdRootPath" value="/" placeholder="音乐文件夹 /" aria-label="音乐文件夹">
+              <select class="vin" id="wdAuthType" aria-label="认证方式">
+                <option value="basic">用户名和密码</option><option value="bearer">Bearer 令牌</option><option value="anonymous">匿名</option>
+              </select>
+            </div>
+            <div class="server-fields">
+              <input class="vin" id="wdUsername" placeholder="用户名" aria-label="WebDAV 用户名">
+              <input class="vin" id="wdPassword" type="password" autocomplete="off" placeholder="密码" aria-label="WebDAV 密码或令牌">
+            </div>
+            <div class="authrow lan-actions">
+              <button class="ghost" id="btnWdSave">连接并保存</button>
+              <button class="ghost" id="btnWdScan">扫描曲库</button>
+              <button class="ghost" id="btnWdClear">断开</button>
+            </div>
+          </div>
         </section>
         <section class="set-pane" id="pane-secPlay" data-pane="secPlay" aria-labelledby="secPlay">
           <div class="lbl">音频输出</div>
@@ -750,6 +783,20 @@
                 </div>
                 <div id="lanStatus" role="status"></div>
               </div>
+            </div>
+          </div>
+          <div class="lbl">局域网串流与手机遥控（PC ↔ 手机）</div>
+          <div class="group server-card" id="lanStreamCard">
+            <div class="line"><div class="k">共享本地曲库<small>仅在可信网络开启。持有码的设备可播放歌曲和控制电脑。</small></div>
+              <span id="lanStreamState" role="status">已停止</span></div>
+            <select class="vin" id="selLanStreamHost" aria-label="串流网卡"></select>
+            <div class="authrow lan-actions">
+              <button class="ghost" id="btnLanStreamToggle">开启服务</button>
+              <button class="ghost" id="btnLanStreamRotate" disabled>刷新配对码</button>
+            </div>
+            <div id="lanStreamPair" hidden>
+              <div id="lanStreamQr" role="img" aria-label="手机配对二维码"></div>
+              <div id="lanStreamUrl"></div>
             </div>
           </div>
         </section>

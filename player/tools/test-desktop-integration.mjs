@@ -1,0 +1,211 @@
+import test from 'node:test';
+import { createContext, runInContext } from 'node:vm';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+
+const require = createRequire(import.meta.url);
+
+function preload(ipcRenderer) {
+  let api;
+  const contextBridge = { exposeInMainWorld: (_, methods) => { api = methods; } };
+  const script = fs.readFileSync(new URL('../preload.js', import.meta.url), 'utf8');
+  runInContext(script, createContext({ require: () => ({ ipcRenderer, contextBridge }), process }));
+  return api;
+}
+
+test('私有源 IPC、持久化、混音协议和独占回环代理', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nckik-stage2a-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const handlers = new Map(), protocols = new Map(), records = new Map();
+  let available = false;
+  // 只模拟系统密钥库的存取契约，文件中使用不透明句柄。
+  const electron = {
+    safeStorage: {
+      isEncryptionAvailable: () => available,
+      encryptString(text) {
+        const id = randomUUID();
+        records.set(id, text);
+        return Buffer.from(id);
+      },
+      decryptString: bytes => records.get(bytes.toString())
+    },
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    protocol: { handle: (name, fn) => protocols.set(name, fn) }
+  };
+  const Module = require('node:module');
+  const load = Module._load;
+  let createPrivateSources, createProtocols;
+  try {
+    Module._load = (name, ...args) => name === 'electron' ? electron : load.call(Module, name, ...args);
+    ({ createPrivateSources } = require('../main/private-sources'));
+    ({ createProtocols } = require('../main/protocols'));
+  } finally { Module._load = load; }
+  const ctx = { paths: { userDir: dir }, win: { webContents: {} } };
+  const invoke = async (name, arg) => handlers.get(name)({ sender: ctx.win.webContents }, arg);
+  const api = preload({ invoke });
+  ctx.privateSources = createPrivateSources(ctx);
+  const protocolsApi = createProtocols(ctx);
+  protocolsApi.registerPrivateProtocol();
+  protocolsApi.registerMediaUrlIpc();
+  const wav = Buffer.from('0123456789');
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/rest/') && !req.url.startsWith('/rest/stream')) {
+      return res.end(JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16',
+        searchResult3: { song: [{ id: 'abc', title: '测试', suffix: 'wav' }] } } }));
+    }
+    if (!req.url.startsWith('/rest/') && req.headers.authorization !== 'Bearer test-secret-token') {
+      res.writeHead(401);
+      return res.end();
+    }
+    if (req.method === 'PROPFIND') {
+      res.writeHead(207);
+      return res.end('<multistatus><response><href>/song.wav</href></response><response><href>/song.lrc</href></response></multistatus>');
+    }
+    if (req.url.endsWith('.lrc')) return res.end('[00:00.00]测试歌词');
+    const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    const start = Number(range?.[1] || 0), end = Number(range?.[2] || wav.length - 1);
+    res.writeHead(range ? 206 : 200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes',
+      'Content-Length': end - start + 1, ...(range ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + wav.length } : {}) });
+    res.end(wav.subarray(start, end + 1));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const serverUrl = 'http://127.0.0.1:' + server.address().port;
+  const input = { serverUrl, username: 'mock', password: 'test-secret-password' };
+  await assert.rejects(invoke('priv:saveNavidrome', input), /系统加密不可用/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  available = true;
+  await invoke('priv:saveNavidrome', input);
+  const status = await invoke('priv:saveWebDav', { serverUrl, authType: 'bearer', token: 'test-secret-token' });
+  assert(!JSON.stringify(status).includes('test-secret'));
+  const [nd] = await api.privNavidromeSearch('测试');
+  const [wd] = (await api.privWebDavScan()).tracks;
+  assert.equal(wd.id, wd.path);
+  ctx.privateSources = createPrivateSources(ctx);
+  assert.deepEqual(await api.privWebDavTracks(), [wd]);
+  assert.deepEqual((await api.privWebDavScan()).tracks, [wd]);
+  assert.equal((await api.privLyrics(wd)).text, '[00:00.00]测试歌词');
+  const proxy = require('../exclusive-proxy').createExclusiveStreamProxy({
+    resolvePrivateStream: ctx.privateSources.resolvePrivateStream, getQuality: protocolsApi.getQuality
+  });
+  t.after(() => proxy.dispose());
+  const headers = { Range: 'bytes=2-7' };
+  for (const track of [wd, nd]) {
+    const url = await api.mediaUrl(track.id);
+    assert.match(url, /^privaudio:\/\/(nd\/abc\?q=exhigh|wd\/[a-f0-9]{24})$/);
+    const exclusive = await proxy.createStreamUrl(track.id, 'wav');
+    assert(!exclusive.url.includes('test-secret'));
+    for (const response of [await protocols.get('privaudio')(new Request(url, { headers })),
+      await fetch(exclusive.url, { headers })]) {
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('content-range'), 'bytes 2-7/10');
+      assert.equal(await response.text(), '234567');
+    }
+  }
+  for (const name of fs.readdirSync(dir)) assert(!fs.readFileSync(path.join(dir, name)).includes('test-secret'));
+  await invoke('priv:clearWebDav');
+  assert(!fs.existsSync(path.join(dir, 'webdav-index.json')));
+  assert.equal((await api.privNavidromeSearch('测试')).length, 1);
+  await invoke('priv:clearNavidrome');
+  assert(!fs.existsSync(path.join(dir, 'private-sources.bin')));
+});
+
+test('私有曲目进入统一队列，局域网遥控和接力仅分享可传输曲目', async () => {
+  for (const name of ['lyrics', 'queue', 'solar', 'cue', 'palette', 'theme', 'replaygain']) require('../core/' + name);
+  const html = fs.readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
+  assert.deepEqual([...html.matchAll(/src="modules\/(.+?)\.js"/g)].map(m => m[1]), [
+    'state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'online-sources',
+    'playback-engine', 'settings-shell', 'settings-tools'
+  ]);
+  assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
+    ['secTheme', 'secAcc', 'secPlay', 'secCache', 'secAbout']);
+  assert.deepEqual([...html.matchAll(/data-s="(\w+)"/g)].map(m => m[1]), ['local', 'net', 'bil', 'qqapp', 'kugou']);
+  const noop = () => {};
+  const targets = [];
+  const ctx = createContext({
+    window: { NckikCore: globalThis.NckikCore, api: { exclLoad: noop } },
+    Audio: class { currentTime = 7; }, noop, targets,
+    document: { querySelector: () => null, querySelectorAll: () => [] }
+  });
+  const run = code => runInContext(code, ctx);
+  for (const name of ['state', 'lyrics-stage', 'library-view', 'playlists', 'playback-engine']) {
+    run(fs.readFileSync(new URL('../renderer/modules/' + name + '.js', import.meta.url), 'utf8'));
+  }
+  const state = run('S');
+  state.settings = { usbExclusive: true, playlist: [], playMode: 'seq' };
+  state.tracks = [{ path: 'D:/本地.wav', title: '本地' }, { path: 'D:/新歌.wav', title: '新歌' }];
+  run('plSave = renderPl = syncTaskbarState = toast = noop; playAt = (i, opts) => { S.i = i; targets.push(opts); }; rebuildLibIndex()');
+  assert.equal(run('plSources()[0].name'), '本地曲库');
+  run('plInsertAfterCurrent({path:"nd:abc",title:"私有"}); plInsertAfterCurrent({path:"wd:abc",title:"网盘"})');
+  assert.equal(run('shouldUseExclusive(qTrack(0)) && !isLocalFile(qTrack(1))'), true);
+  assert.equal(run('qTrack(0).source'), 'navidrome');
+  assert.equal(run('qTrack(1).source'), 'webdav');
+  assert.equal(run('lanRequest("library").length'), 2);
+  run('lanCommand({command:"playTrackId",trackId:"D:/本地.wav"}); lanCommand({command:"insertNext",trackId:"D:/新歌.wav"})');
+  assert.equal(run('qTrack(S.i+1).title'), '新歌');
+  const handoff = run('lanRequest("export")');
+  assert.equal(handoff.items.length, 2);
+  assert.equal(handoff.currentIndex, 0);
+  assert.equal(handoff.positionSec, 7);
+  run('lanRequest("apply", { items: ["D:/本地.wav",{id:"ne:123"}], currentIndex:1,positionSec:6,playing:true })');
+  assert.equal(run('curTrack().path'), 'ne:123');
+  assert.equal(targets.at(-1).seekTo, 6);
+  assert.equal(targets.at(-1).autoplay, true);
+});
+
+test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停止', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nckik-stream-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'sample.wav');
+  fs.writeFileSync(file, '0123456789');
+  fs.writeFileSync(path.join(dir, 'sample.lrc'), '[00:01]旁挂歌词');
+  const handlers = new Map();
+  const listen = (name, fn) => handlers.set(name, fn);
+  const sender = { isDestroyed: () => false, send: (name, arg) => handlers.get(name)({}, arg) };
+  const invoke = (name, arg) => handlers.get(name)({ sender }, arg);
+  const api = preload({ on: listen, invoke, send: invoke });
+  const Module = require('node:module');
+  const { createLanStreamServer } = require('../main/lan-stream');
+  const load = Module._load;
+  let registerLanStreamIpc;
+  try {
+    Module._load = (name, ...args) => {
+      if (name === 'electron') return { ipcMain: { on: listen, handle: listen } };
+      if (name === './lan-stream') return {
+        createLanStreamServer: opts => createLanStreamServer({ ...opts, allowLoopback: true })
+      };
+      return load.call(Module, name, ...args);
+    };
+    ({ registerLanStreamIpc } = require('../main/lan-stream-ipc'));
+  } finally { Module._load = load; }
+  const bridge = registerLanStreamIpc({ appVersion: '2.2.0', win: { webContents: sender } });
+  t.after(bridge.stop);
+  let playing = false;
+  api.onLanStreamCommand((action, payload) => {
+    if (action === 'library') return [{ path: file, title: '曲目' }, { path: 'nd:test' }];
+    if (action === 'command') playing = payload.command === 'playTrackId' && payload.trackId === file;
+    if (action === 'state') return { playing, track: { id: file } };
+  });
+  const status = await api.lanStreamStart({ host: '127.0.0.1' });
+  assert.equal(status.trackCount, 1);
+  const address = new URL(status.pairUrl);
+  const headers = { Authorization: 'Bearer ' + address.searchParams.get('token') };
+  const get = (route, options) => fetch(address.origin + '/api/' + route, { headers, ...options });
+  const { items } = await (await get('library')).json();
+  assert.equal((await (await get('lyrics/' + items[0].id)).json()).lrc, '[00:01]旁挂歌词');
+  const command = await get('remote/command', { method: 'POST',
+    body: JSON.stringify({ command: 'playTrackId', trackId: items[0].id }) });
+  assert.equal((await command.json()).state.playing, true);
+  assert.notEqual((await api.lanStreamRegenerate()).pairUrl, status.pairUrl);
+  assert.equal((await get('library')).status, 403);
+  await api.lanStreamStop();
+  assert.equal((await api.lanStreamStatus()).running, false);
+});

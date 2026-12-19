@@ -41,6 +41,8 @@ import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DataSource
+import com.nckik.music.data.isPrivateTrack
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -218,7 +220,10 @@ class PlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(12_000)
-        val dataSource = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, cacheStore.wrapHttpDataSourceFactory(http)), ::resolveDataSpec)
+        val regular = DefaultDataSource.Factory(this, cacheStore.wrapHttpDataSourceFactory(http))
+        val dataSource = ResolvingDataSource.Factory(
+            DataSource.Factory { PrivateStreamDataSource(regular.createDataSource()) }, ::resolveDataSpec,
+        )
         player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .setAudioAttributes(attributes, true)
@@ -485,6 +490,8 @@ class PlaybackService : MediaSessionService() {
             if (spec.uri == activeStreamUri) streamQualityLabelState.value = request.qualityLabel
         }
         selection.fallbackSource?.let { fallbackNotices.tryEmit("已自动跨源换源至 ${it.label}") }
+        // 签名地址及认证头仅供本次读取，保留原始位置和长度，绕过共享磁盘缓存。
+        if (request.track.id.isPrivateTrack) return spec.buildUpon().setCustomData(selection.stream).build()
         val enabled = streamCacheLimit != StreamCacheLimit.Off
         val headers = (spec.httpRequestHeaders + selection.stream.headers)
             .filterKeys { !it.equals("Cache-Control", ignoreCase = true) }
@@ -1003,6 +1010,7 @@ private class TrackArtworkLoader(
         val future = submit {
             val bitmap = when (uri.scheme) {
                 ART_SCHEME -> track?.let {
+                    if (it.id.isPrivateTrack) return@let null
                     val local = if (it.isOnline) null else LocalLibraryScanner.loadCoverBitmap(context, it, DECODE_SIZE)
                     local ?: it.coverUrl?.let { url -> RemoteArtworkLoader.load(url, COVER_SIZE) }
                 }
@@ -1066,7 +1074,7 @@ private class TrackArtworkLoader(
         private const val DECODE_SIZE = COVER_SIZE * 2
 
         fun artworkUri(track: LocalTrack): Uri {
-            if (track.isOnline) (track.coverUrl ?: track.albumArtUri)?.coverUrl()?.let { return Uri.parse(it) }
+            if (track.isOnline && !track.id.isPrivateTrack) (track.coverUrl ?: track.albumArtUri)?.coverUrl()?.let { return Uri.parse(it) }
             return Uri.Builder().scheme(ART_SCHEME).authority(track.id).build()
         }
     }

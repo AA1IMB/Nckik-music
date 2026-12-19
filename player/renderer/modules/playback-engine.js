@@ -101,6 +101,12 @@ async function setQuality(q) {
   const k = curTrack();
   const playbackTrack = playbackTrackOf(k);
   const qs = qualitySourceOf(playbackTrack);
+  if (isPrivateTrack(playbackTrack)) {
+    if (playbackTrack.source === 'navidrome') {
+      await playAt(S.i, { autoplay: !pbPaused(), seekTo: pbTime() });
+    } else toast('WebDAV 按原文件播放');
+    return;
+  }
   if (!k || (!qs && !isBil(playbackTrack))) {
     toast(`音质：${QUALITY_NAME[next]}` + (k ? ' · 本地文件按原文件播放' : ''));
     return;
@@ -546,7 +552,7 @@ async function loadQueueTrack(qi, opts, seq) {
     if (!isLocalFile(playbackTrack)) {
       if (window.api && window.api.exclStreamUrl) {
         try {
-          const sr = await window.api.exclStreamUrl(playbackPath, playbackTrack.codec || '');
+          const sr = await window.api.exclStreamUrl(playbackPath, playbackTrack.codec || '', curQuality());
           if (sr && sr.ok && sr.url) exclPath = sr.url;
           else er = { ok: false, code: (sr && sr.code) || 'PROXY_ERR', message: (sr && sr.message) || '在线独占流地址获取失败' };
         } catch (e) {
@@ -621,7 +627,7 @@ async function loadQueueTrack(qi, opts, seq) {
   }
 
   if (!usedExcl) {
-    const url = await window.api.mediaUrl(playbackPath);
+    const url = await window.api.mediaUrl(playbackPath, curQuality());
     if (seq !== loadSeq) return;
     if (cue && !url) {
       audio.removeAttribute('src');
@@ -707,7 +713,9 @@ async function loadQueueTrack(qi, opts, seq) {
   // 封面 + 主色（每步都要确认自己还是"当前"的那次请求）
   try {
     let art = null;
-    if (net || bilT) {
+    if (isPrivateTrack(playbackTrack)) {
+      art = playbackTrack.coverUrl;
+    } else if (net || bilT) {
       art = await loadArt(playbackTrack);
     } else if (/^(kg|qq):/.test(playbackPath)) {
       /* 上游曲目没有本地文件，别去问 trackDetail（它会回「元数据读取失败」，
@@ -839,13 +847,20 @@ function lyricReadMeta(track, opts = {}) {
   };
 }
 
+function requestTrackLyrics(track, meta) {
+  if (isPrivateTrack(track)) {
+    return window.api.privLyrics({ id: track.path, artist: track.artist, title: track.title });
+  }
+  return window.api.trackLyric(track.path, meta);
+}
+
 async function readPlaybackLyrics(track, seq, atPosition = false, opts = {}) {
   const request = ++lyricReadSeq;
   const cached = opts.ignoreBinding ? null : lyricPrefetch.get(track.path);
   lyricPrefetch.delete(track.path);
   const current = () => seq === loadSeq && request === lyricReadSeq && curTrack()?.path === track.path;
   const meta = lyricReadMeta(track, { ...opts, useCurrentDuration: true });
-  let ly = cached || await window.api.trackLyric(track.path, meta).catch(() => null);
+  let ly = cached || await requestTrackLyrics(track, meta).catch(() => null);
   if (!current()) return;
   let lyrics = buildLyrics(ly);
   const target = activeFallbackOf(track)?.targetId;
@@ -870,7 +885,7 @@ function prefetchLyrics(track) {
   if (bilibili && !meta.binding?.key) return;
   const revision = lyricPrefetchRevision;
   const file = track.path;
-  window.api.trackLyric(file, meta).then(ly => {
+  requestTrackLyrics(track, meta).then(ly => {
     if (revision !== lyricPrefetchRevision) return;
     // 仅在存在可解析歌词行或显式禁用状态时缓存预取结果，避免空词或纯元标签进入预取缓存。
     const hasContent = buildLyrics(ly).length > 0 || ly?.bilState === 'disabled';
@@ -917,7 +932,7 @@ function prefetchNext(force = false) {
     if (nxt.coverUrl) loadArt(nxt).catch(() => {});
   } else if (/^(kg|qq):/.test(String(nxt.path))) {
     if (window.api.accMeta) window.api.accMeta(nxt.path, nxt.albumMid || albumMidOf(nxt, 'qq')).catch(() => {});
-  } else if (!detailPrefetch.has(nxt.path) && window.api && window.api.trackDetail) {
+  } else if (!isPrivateTrack(nxt) && !detailPrefetch.has(nxt.path) && window.api && window.api.trackDetail) {
     prefetchTrackDetail(nxt).catch(() => {});
   }
   return true;
@@ -993,7 +1008,7 @@ async function maybeQueueGaplessNext(force = false) {
       if (isCurrent()) clearGaplessQueue();
       return false;
     }
-    const sr = await window.api.exclStreamUrl(nxt.path, nxt.codec || '').catch(() => null);
+    const sr = await window.api.exclStreamUrl(nxt.path, nxt.codec || '', curQuality()).catch(() => null);
     if (!sr || !sr.ok || !sr.url || !isCurrent()) return false;
     targetPath = sr.url;
   }
@@ -1071,7 +1086,9 @@ async function handleGaplessAdvanced(ev) {
     let art = null;
     const net = isNet(k);
     const bilT = isBil(k);
-    if (net || bilT) {
+    if (isPrivateTrack(k)) {
+      art = k.coverUrl;
+    } else if (net || bilT) {
       art = await loadArt(k);
     } else if (/^(kg|qq):/.test(String(k.path || ''))) {
       try {
@@ -1483,4 +1500,79 @@ function renderMediaSession() {
       artwork: cov ? [{ src: cov, type: 'image/jpeg' }] : []   // 不谎报尺寸，交给系统自己读
     });
   } catch {}
+}
+
+// 局域网只传曲目标识和展示字段，路径与手机端标识的映射由主进程完成。
+function lanQueueItem({ id, item }) {
+  return { id, title: item.title, artist: item.artist, album: item.album, duration: item.duration };
+}
+
+function lanPlayerState() {
+  return {
+    playing: S.playing, positionSec: pbTime(), durationSec: pbDuration(),
+    volume: S.settings.volume, muted: S.settings.muted, playMode: S.settings.playMode,
+    exclusive: S.excl.active, bitPerfect: S.excl.active && S.excl.info?.bitPerfect,
+    audioPath: S.excl.active ? 'WASAPI 独占' : '系统混音',
+    track: S.q[S.i] ? lanQueueItem(S.q[S.i]) : null, queueIndex: S.i,
+    queueLength: S.q.length, queuePreview: S.q.slice(0, 500).map(lanQueueItem)
+  };
+}
+
+function lanCommand({ command, value, positionSec, index, trackId }) {
+  switch (command) {
+    case 'toggle': return togglePlay();
+    case 'play': if (!S.playing) togglePlay(); break;
+    case 'pause': if (S.playing) togglePlay(); break;
+    case 'next': return next();
+    case 'prev': return prev();
+    case 'seek': return pbSeek(positionSec);
+    case 'volume':
+      $('#volRange').value = Math.round(value * 100);
+      $('#volRange').dispatchEvent(new Event('input'));
+      break;
+    case 'mute': $('#muteRow').click(); break;
+    case 'playIndex':
+      if (!S.q[index]) throw new Error('队列下标无效');
+      return playAt(index);
+    case 'playTrackId':
+    case 'insertNext': {
+      const track = resolveTrack(trackId);
+      if (!isLocalFile(track)) throw new Error('曲目已移除');
+      if (command === 'insertNext') return plPlayNext(track);
+      return playAt(plInsertAfterCurrent(track));
+    }
+  }
+}
+
+function lanRequest(action, payload) {
+  switch (action) {
+    case 'library':
+      return S.tracks.filter(isLocalFile).map(({ path, title, artist, album, duration, audioFile,
+        cueFile, trackNo, startSec, endSec, cover, embeddedLyrics }) => ({
+        path, title, artist, album, duration, audioFile, cueFile, trackNo, startSec, endSec,
+        hasCover: !!cover || !!getCover(path), hasLyrics: !!embeddedLyrics
+      }));
+    case 'state': return lanPlayerState();
+    case 'command': return lanCommand(payload);
+    case 'export': {
+      const start = Math.max(0, Math.min(S.i, S.q.length - 500));
+      const rows = S.q.slice(start, start + 500).filter(row => !/^(nd|wd):/.test(row.id));
+      return { items: rows.map(lanQueueItem), currentIndex: rows.indexOf(S.q[S.i]),
+        positionSec: pbTime(), playing: S.playing };
+    }
+    case 'apply': {
+      const items = payload.items.map(entry => {
+        const id = typeof entry === 'string' ? entry : entry.id || entry.path || entry.trackId;
+        const local = resolveTrack(id);
+        if (local) return plToItem(local);
+        if (!synthNetTrack({ id }) && !synthBilTrack({ id }) && !synthUpTrack({ id })) throw new Error('曲目不可用');
+        return plToItem({ id, title: entry.title, artist: entry.artist, album: entry.album, duration: entry.duration });
+      });
+      S.settings.playlist = items;
+      plSave();
+      rebuildQueue();
+      renderPl();
+      return playAt(payload.currentIndex, { autoplay: payload.playing, seekTo: payload.positionSec });
+    }
+  }
 }

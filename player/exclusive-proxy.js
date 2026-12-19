@@ -69,7 +69,7 @@ function parseTotalFromRange(contentRange) {
   return m ? Number(m[1]) : 0;
 }
 
-function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
+function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, resolvePrivateStream, getQuality, log }) {
   const token = crypto.randomBytes(24).toString('hex');
   let server = null;
   let port = 0;
@@ -94,7 +94,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     return () => activeControllers.delete(ctrl);
   }
 
-  async function fetchWithTimeout(url, opts = {}, timeoutMs = HEAD_TIMEOUT, parentSignal = null) {
+  async function fetchWithTimeout(url, opts = {}, timeoutMs = HEAD_TIMEOUT, parentSignal = null, privateStream = false) {
     const ctrl = new AbortController();
     const untrack = trackCtrl(ctrl);
     const onParentAbort = () => { try { ctrl.abort(new Error('CLIENT_CLOSED')); } catch {} };
@@ -104,7 +104,8 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     }
     const timer = setTimeout(() => { try { ctrl.abort(new Error('UPSTREAM_TIMEOUT')); } catch {} }, timeoutMs);
     try {
-      const res = await net.fetch(url, { ...opts, signal: ctrl.signal });
+      const res = privateStream ? await fetch(url, { ...opts, redirect: 'error', signal: ctrl.signal })
+        : await net.fetch(url, { ...opts, signal: ctrl.signal });
       clearTimeout(timer);
       return {
         res,
@@ -245,6 +246,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     const urlExt = dotIdx >= 0 ? pathname.slice(dotIdx).toLowerCase() : '.mp3';
     const noExt = dotIdx >= 0 ? pathname.slice(0, dotIdx) : pathname;
 
+    let privateId = '';
     let kind = '';
     let neId = 0;
     let bilBvid = '';
@@ -272,6 +274,11 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
       upProvider = m[1];
       upId = decodeURIComponent(m[2]);
       cacheKey = 'up:' + upProvider + ':' + upId;
+    } else if ((m = /^\/private\/([^/]+)$/.exec(noExt))) {
+      kind = 'private';
+      privateId = decodeURIComponent(m[1]);
+      cacheKey = privateId + ':' + u.searchParams.get('q');
+      res.setHeader('Cache-Control', 'no-store');
     } else {
       res.writeHead(404);
       res.end('not found');
@@ -303,7 +310,21 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     let opened;
     if (kind === 'ne') opened = await openUpstreamNe(neId, wantRange, reqAbort.signal, revision);
     else if (kind === 'bil') opened = await openUpstreamBil(bilBvid, bilCid, bilQuality, wantRange, reqAbort.signal);
-    else opened = await openUpstreamUp(upProvider, upId, wantRange, reqAbort.signal, revision);
+    else if (kind === 'private') {
+      try {
+        const info = resolvePrivateStream(privateId, u.searchParams.get('q'));
+        if (info?.url) {
+          const headers = { ...info.headers, 'Accept-Encoding': 'identity' };
+          if (wantRange) headers.Range = wantRange;
+          const handle = await fetchWithTimeout(info.url, { headers }, HEAD_TIMEOUT, reqAbort.signal, true);
+          if (handle.res.ok) opened = { ok: true, handle, extHint: urlExt };
+          else {
+            handle.abort();
+            opened = { ok: false, status: handle.res.status };
+          }
+        }
+      } catch { opened = { ok: false, status: 502 }; }
+    } else opened = await openUpstreamUp(upProvider, upId, wantRange, reqAbort.signal, revision);
 
     if (!opened || !opened.ok) {
       if (!res.headersSent) {
@@ -395,7 +416,7 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
     return starting;
   }
 
-  async function createStreamUrl(key, codec = '') {
+  async function createStreamUrl(key, codec = '', qualityOverride) {
     const s = String(key || '').trim();
     if (!s) return { ok: false, code: 'BAD_KEY', message: '缺少在线曲目标识' };
     let p;
@@ -412,6 +433,12 @@ function createExclusiveStreamProxy({ net, ne, bil, upResolve, upCache, log }) {
       const [bvid, cid] = rest.split(':');
       const quality = encodeURIComponent(bil.getQuality());
       return { ok: true, source: 'bilibili', url: `http://127.0.0.1:${p}/bil/${encodeURIComponent(bvid)}:${Number(cid) || 0}.m4a?t=${token}&q=${quality}` };
+    }
+    if (/^(nd|wd):.+/.test(s)) {
+      const q = qualityOverride || getQuality();
+      const ext = extFromCodec(codec, '.mp3');
+      return { ok: true, source: 'private',
+        url: 'http://127.0.0.1:' + p + '/private/' + encodeURIComponent(s) + ext + '?t=' + token + '&q=' + encodeURIComponent(q) };
     }
     if (/^qq:[0-9A-Za-z]{8,24}$/.test(s)) {
       const id = s.slice(3);

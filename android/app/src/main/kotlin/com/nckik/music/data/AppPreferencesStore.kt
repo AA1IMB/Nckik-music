@@ -11,6 +11,7 @@ import com.nckik.music.core.PlaylistCodec
 import com.nckik.music.core.Queue
 import com.nckik.music.core.Theme
 import com.nckik.music.storage.AccountsDisplayState
+import com.nckik.music.sources.WebDavIndexedTrack
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -161,6 +162,14 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     private fun JsonObject.listRows(key: String): List<JsonObject> =
         (get(key) as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
 
+    fun loadWebDavCache(): List<WebDavIndexedTrack> = synchronized(lock) {
+        read("webdav_cache.json", ListSerializer(WebDavIndexedTrack.serializer())) ?: emptyList()
+    }
+
+    fun saveWebDavCache(tracks: List<WebDavIndexedTrack>) = synchronized(lock) {
+        write("webdav_cache.json", ListSerializer(WebDavIndexedTrack.serializer()), tracks)
+    }
+
     fun loadLibraryCache(): List<LocalTrack> = synchronized(lock) {
         read(LIBRARY, trackListSerializer) ?: emptyList()
     }
@@ -243,6 +252,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     }
 
     // 备份和主题均按白名单导出，customBackdrop 只保存在本机设置中。
+    // 备份只写入可移植字段，禁止序列化整份设置、私有服务器配置或索引。
     private fun toBackupSettings(settings: AppSettingsState, offsets: Map<String, Double> = emptyMap()): JsonObject = buildJsonObject {
         put("theme", settings.themeMode)
         put("glassStyle", settings.glassStyle)

@@ -28,6 +28,8 @@ import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.trackSourceId
 import com.nckik.music.sources.OnlineTrack
 import com.nckik.music.sources.SourceRegistry
+import com.nckik.music.data.isPrivateTrack
+import com.nckik.music.data.handoff
 import com.nckik.music.sources.coverUrl
 import com.nckik.music.sources.toLyricLines
 import com.nckik.music.storage.AccountAvatarLoader
@@ -129,7 +131,7 @@ class PlaybackController(
     ),
     private val lyricMatches: LyricMatchStore = LyricMatchStore(context.applicationContext.filesDir),
 ) : AutoCloseable {
-    private data class PendingQueue(val tracks: List<LocalTrack>, val index: Int, val play: Boolean)
+    private data class PendingQueue(val tracks: List<LocalTrack>, val index: Int, val play: Boolean, val positionMs: Long)
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -222,9 +224,14 @@ class PlaybackController(
         }, ContextCompat.getMainExecutor(appContext))
     }
 
-    fun setQueue(tracks: List<LocalTrack>, startIndex: Int = 0, playWhenReady: Boolean = true) {
+    internal fun currentHandoff() = state.value.handoff().let { payload ->
+        val player = controller ?: return@let payload
+        payload.copy(positionSec = player.currentPosition.coerceAtLeast(0) / 1000.0, playing = player.isPlaying)
+    }
+
+    fun setQueue(tracks: List<LocalTrack>, startIndex: Int = 0, playWhenReady: Boolean = true, positionMs: Long = C.TIME_UNSET) {
         if (closed) return
-        val request = PendingQueue(tracks.toList(), startIndex, playWhenReady)
+        val request = PendingQueue(tracks.toList(), startIndex, playWhenReady, positionMs)
         val player = controller
         if (player == null) pendingQueue = request else submitQueue(player, request)
     }
@@ -466,7 +473,7 @@ class PlaybackController(
         val index = request.index.coerceIn(request.tracks.indices)
         val items = request.tracks.map(PlaybackService::requestItem)
         if (!request.play) player.pause()
-        player.setMediaItems(items, index, C.TIME_UNSET)
+        player.setMediaItems(items, index, request.positionMs)
         player.prepare()
         if (request.play) player.play()
     }
@@ -581,6 +588,7 @@ class PlaybackController(
                 syncDesktopTrack()
             }
         }
+        if (track.id.isPrivateTrack) return
         if (!uiVisible && (!desktop || settings.customTheme.accentMode != "cover")) {
             // 失败的远端封面仅在下次进入前台或切歌后重试，普通播放事件不会重复请求。
             if (coverJob?.isActive == true || (mutableState.value.cover == null && !track.coverUrl.isNullOrBlank())) {
@@ -615,7 +623,7 @@ class PlaybackController(
             override = override,
             remembered = { lyricMatches.load(track.id) },
             offset = track.startSec ?: 0.0,
-            autoMatch = autoMatch,
+            autoMatch = autoMatch && !track.id.isPrivateTrack,
             original = {
                 if (!track.isOnline) LocalLibraryScanner.loadTrackLyrics(appContext, track)
                 else {

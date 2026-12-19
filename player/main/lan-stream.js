@@ -1,0 +1,442 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { pipeline } = require('node:stream/promises');
+const qrcode = require('qrcode-generator');
+const { isLanAddress, listLanInterfaces } = require('./lan-transfer');
+
+const LOOPBACK = '127.0.0.1';
+const MAX_ERRORS = 20;
+const ONLINE = /^(?:ne|bil|qq|kg):[\w:-]+$/;
+const LAN_ID = /^lan:[a-f0-9]{24}$/;
+const MIME = new Map(Object.entries({
+  flac: 'audio/flac', wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4',
+  alac: 'audio/mp4', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac'
+}));
+
+function tokenMatches(value, expected) {
+  if (typeof value !== 'string' || value.length !== expected.length) return false;
+  const candidate = Buffer.from(value);
+  return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+}
+
+function respond(res, status, body, headers) {
+  const data = typeof body === 'string' ? body : JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+  res.end(data);
+}
+
+function reject(res, status, error) {
+  respond(res, status, { ok: false, error });
+}
+
+// 只输出白名单字段，避免标题回退到绝对路径或歌词带有本地文件引用。
+function text(value) {
+  return typeof value === 'string' && !/(?:[a-z]:\/|\\|file:|(?:^|[\s("'=:])\/[^\s/]|\/\/[^/])/i.test(value) ? value : '';
+}
+
+const seconds = value => Number.isFinite(value) && value >= 0;
+const index = value => Number.isSafeInteger(value) && value >= 0;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const trackId = file => 'lan:' + crypto.createHash('sha256').update(file).digest('hex').slice(0, 24);
+
+function extension(track, file) {
+  const ext = path.extname(file || track.audioFile || track.path).slice(1) || track.ext || '';
+  return /^[.]?[a-z0-9]{1,10}$/i.test(ext) ? ext.toLowerCase().replace(/^\./, '') : '';
+}
+
+function metadata(track) {
+  return {
+    title: text(track.title), artist: text(track.artist), album: text(track.album),
+    duration: seconds(track.duration) ? track.duration : 0
+  };
+}
+
+function libraryItem(id, track) {
+  const ext = extension(track);
+  return {
+    id, ...metadata(track), mimeType: MIME.get(ext) || 'application/octet-stream', ext,
+    startSec: seconds(track.startSec) ? track.startSec : 0, endSec: seconds(track.endSec) ? track.endSec : null,
+    hasCover: Boolean(track.hasCover ?? track.cover), hasLyrics: Boolean(track.hasLyrics ?? (track.lrc || track.lyrics))
+  };
+}
+
+function libraryPage(tracks, params) {
+  const q = (params.get('q') || '').trim().toLowerCase();
+  const start = Math.trunc(Number(params.get('offset')));
+  const count = Math.trunc(Number(params.get('limit') ?? 200));
+  const offset = index(start) ? start : 0;
+  const limit = Number.isFinite(count) ? Math.max(1, Math.min(500, count)) : 200;
+  const items = [];
+  let total = 0;
+  for (const [id, track] of tracks) {
+    if (q && ![track.title, track.artist, track.album].some(field => text(field).toLowerCase().includes(q))) continue;
+    if (total++ >= offset && items.length < limit) items.push(libraryItem(id, track));
+  }
+  return { ok: true, total, offset, limit, items };
+}
+
+function publicTrack(item, tracks) {
+  const ref = typeof item === 'string' ? item : item?.path ?? item?.id ?? item?.trackId;
+  if (typeof ref !== 'string') return null;
+  const online = ONLINE.test(ref);
+  const id = online || LAN_ID.test(ref) ? ref : trackId(ref);
+  if (!online && !tracks.has(id)) return null;
+  if (typeof item === 'string') return id;
+  const key = item.path != null ? 'path' : item.id != null ? 'id' : 'trackId';
+  if (!online) return { ...libraryItem(id, tracks.get(id)), [key]: id };
+  const result = { [key]: id };
+  for (const [name, value] of Object.entries({ ...metadata(item), source: text(item.source) })) {
+    if (Object.hasOwn(item, name)) result[name] = value;
+  }
+  for (const name of ['startSec', 'endSec']) {
+    if (item[name] === null || seconds(item[name])) result[name] = item[name];
+  }
+  if (item.coverUrl === null) result.coverUrl = null;
+  if (typeof item.coverUrl === 'string' && /^https?:\/\/[^/]/i.test(item.coverUrl)
+      && !/[a-z]:[\\/]|\\|file:/i.test(item.coverUrl.slice(item.coverUrl.indexOf('//') + 2))) {
+    result.coverUrl = item.coverUrl;
+  }
+  return result;
+}
+
+function playerState(state, tracks) {
+  const { playing, positionSec, durationSec, volume, muted, playMode, exclusive, bitPerfect, audioPath,
+    track, queueIndex, queueLength, queuePreview } = state;
+  return {
+    playing: !!playing, positionSec: seconds(positionSec) ? positionSec : 0,
+    durationSec: seconds(durationSec) ? durationSec : 0, volume: seconds(volume) ? Math.min(1, volume) : 0,
+    muted: !!muted, playMode: index(playMode) ? playMode : text(playMode), exclusive: !!exclusive,
+    bitPerfect: !!bitPerfect, audioPath: text(audioPath), track: publicTrack(track, tracks),
+    queueIndex: index(queueIndex) ? queueIndex : -1, queueLength: index(queueLength) ? queueLength : 0,
+    queuePreview: Array.isArray(queuePreview) ? queuePreview.map(item => publicTrack(item, tracks)) : []
+  };
+}
+
+function commandPayload(body, tracks) {
+  if (!record(body)) return null;
+  const { command, positionSec, value, index: i, trackId: id } = body;
+  const fields = Object.keys(body).length;
+  if (fields === 1 && ['toggle', 'play', 'pause', 'next', 'prev', 'mute'].includes(command)) return { command };
+  if (fields !== 2) return null;
+  if (command === 'seek' && seconds(positionSec)) return { command, positionSec };
+  if (command === 'volume' && seconds(value) && value <= 1) return { command, value };
+  if (command === 'playIndex' && index(i)) return { command, index: i };
+  if ((command === 'playTrackId' || command === 'insertNext') && tracks.has(id)) {
+    return { command, trackId: tracks.get(id).path };
+  }
+  return null;
+}
+
+function localTrack(item, tracks) {
+  const ref = typeof item === 'string' ? item : item?.path ?? item?.id ?? item?.trackId;
+  if (typeof ref !== 'string') return null;
+  const track = tracks.get(ref);
+  if (!track && !ONLINE.test(ref)) return null;
+  if (typeof item === 'string') return track ? track.path : ref;
+  if (['path', 'id', 'trackId'].some(key => Object.hasOwn(item, key) && item[key] !== ref)) return null;
+  if (!track) return publicTrack(item, tracks);
+  return { path: track.path, ...metadata(track) };
+}
+
+function handoffPayload(body, tracks, receive) {
+  if (!record(body)) return null;
+  const { schema, version, exportedAt, playing, positionSec, currentIndex, items } = body;
+  if ((receive && schema !== 'nckik-handoff') || (version !== undefined && version !== 1)
+      || !Array.isArray(items) || items.length > 500 || !index(currentIndex) || currentIndex >= items.length
+      || !seconds(positionSec) || (playing !== undefined && typeof playing !== 'boolean')) return null;
+  const queue = items.map(item => receive ? localTrack(item, tracks) : publicTrack(item, tracks));
+  if (queue.includes(null)) return null;
+  return {
+    schema: 'nckik-handoff', version: 1, exportedAt: index(exportedAt) ? exportedAt : text(exportedAt) || Date.now(),
+    playing: !!playing, positionSec, currentIndex, items: queue
+  };
+}
+
+async function readBody(req, res, maxKiB) {
+  function tooLarge() {
+    // 等待客户端读到 413 后再关闭，避免 Windows 丢弃仍有上传数据的连接。
+    if (!req.headers.expect) {
+      res.removeHeader('Connection');
+      req.resume();
+      req.once('end', () => req.socket.destroySoon());
+    }
+    reject(res, 413, '数据超过 ' + maxKiB + ' KiB');
+  }
+  if (Number(req.headers['content-length']) > maxKiB * 1024) return tooLarge();
+  if (req.headers.expect) res.writeContinue();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxKiB * 1024) return tooLarge();
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
+  } catch {
+    reject(res, 400, 'JSON 格式无效');
+  }
+}
+
+function parseRanges(header, size) {
+  if (!/^bytes=/i.test(header)) return [];
+  const parts = header.slice(6).split(',');
+  if (parts.length > 16) return [];
+  const ranges = [];
+  for (const part of parts) {
+    const match = /^(\d*)-(\d*)$/.exec(part.trim());
+    if (!match || (!match[1] && !match[2])) return [];
+    const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+    const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+    if (start < size && start <= end) ranges.push({ start, end });
+  }
+  return ranges;
+}
+
+async function streamFile(req, res, track, media) {
+  const file = media.filePath || track.audioFile || track.path;
+  const stat = await fs.promises.stat(file).catch(() => null);
+  if (!stat?.isFile()) return reject(res, 404, '音频文件不存在');
+  const { size } = stat;
+  const type = MIME.get(extension(track, file)) || 'application/octet-stream';
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', type);
+  res.setHeader('Cache-Control', 'private, no-store');
+  const startSec = media.startSec ?? track.startSec;
+  const endSec = media.endSec ?? track.endSec;
+  if (seconds(startSec)) res.setHeader('X-Nckik-Start-Sec', startSec);
+  if (seconds(endSec)) res.setHeader('X-Nckik-End-Sec', endSec);
+  const partial = req.headers.range !== undefined;
+  const ranges = partial ? parseRanges(req.headers.range, size) : [{ start: 0, end: size - 1 }];
+  if (!ranges.length) {
+    res.writeHead(416, { 'Content-Range': 'bytes */' + size, 'Content-Length': 0 });
+    return res.end();
+  }
+  const contentRange = ({ start, end }) => `bytes ${start}-${end}/${size}`;
+  if (ranges.length === 1) {
+    if (partial) res.setHeader('Content-Range', contentRange(ranges[0]));
+    res.writeHead(partial ? 206 : 200, { 'Content-Length': ranges[0].end - ranges[0].start + 1 });
+    if (req.method === 'HEAD' || !size) return res.end();
+    return pipeline(fs.createReadStream(file, ranges[0]), res);
+  }
+  const boundary = crypto.randomBytes(16).toString('hex');
+  const header = range => `--${boundary}\r\nContent-Type: ${type}\r\nContent-Range: ${contentRange(range)}\r\n\r\n`;
+  const tail = `--${boundary}--\r\n`;
+  const length = ranges.reduce((sum, range) => sum + header(range).length + range.end - range.start + 3, tail.length);
+  res.writeHead(206, { 'Content-Type': 'multipart/byteranges; boundary=' + boundary, 'Content-Length': length });
+  if (req.method === 'HEAD') return res.end();
+  return pipeline(async function* ({ signal }) {
+    for (const range of ranges) {
+      yield header(range);
+      yield* fs.createReadStream(file, { ...range, signal });
+      yield '\r\n';
+    }
+    yield tail;
+  }, res);
+}
+
+function createLanStreamServer({
+  getLibrary, getPlayerState, runRemoteCommand, exportHandoff, applyHandoff, getTrackMedia,
+  appVersion, allowLoopback = false
+}) {
+  const deviceName = text(os.hostname());
+  let active = null;
+
+  function status() {
+    return {
+      running: !!active?.details, host: '', port: 0, pairUrl: '', qrSvg: '', tokenPreview: '', deviceName,
+      startedAt: null, trackCount: active?.trackCount ?? 0, activeClients: active?.sockets.size ?? 0,
+      ...active?.details
+    };
+  }
+
+  function regenerateToken() {
+    if (!active?.details) throw new Error('局域网串流未启动');
+    const { host, port } = active.details;
+    const token = crypto.randomBytes(24).toString('base64url');
+    const pairUrl = `http://${host}:${port}/pair?token=${token}`;
+    const qr = qrcode(0, 'M');
+    qr.addData(pairUrl);
+    qr.make();
+    const qrSvg = qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+    active.secret = Buffer.from(token);
+    active.errors = 0;
+    Object.assign(active.details, { pairUrl, qrSvg, tokenPreview: token.slice(0, 6) + '…' });
+    return status();
+  }
+
+  function closeSession(session, response) {
+    if (session !== active) return;
+    active = null;
+    const socket = response?.req.socket;
+    if (socket) response.once('finish', () => socket.destroySoon());
+    session.server?.close();
+    for (const connection of session.sockets) {
+      if (connection !== socket) connection.destroy();
+    }
+  }
+
+  function stop() {
+    if (active) closeSession(active);
+    return { ok: true };
+  }
+
+  async function library(session) {
+    const tracks = new Map();
+    const ids = new Map();
+    for (const track of await getLibrary()) {
+      if (typeof track?.path === 'string' && track.path && !ONLINE.test(track.path)) {
+        const id = session.ids?.get(track.path) ?? trackId(track.path);
+        ids.set(track.path, id);
+        tracks.set(id, track);
+      }
+    }
+    session.ids = ids;
+    session.trackCount = tracks.size;
+    return tracks;
+  }
+
+  async function request(session, req, res) {
+    if (session !== active || !session.details) return req.socket.destroy();
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Connection', 'close');
+    if (!isLanAddress(req.socket.remoteAddress)) return reject(res, 403, '访问被拒绝');
+    const url = new URL('http://localhost' + (req.url.startsWith('/') ? req.url : '/'));
+    const bearer = /^Bearer +(.+)$/i.exec(req.headers.authorization || '');
+    const { secret } = session;
+    if (!tokenMatches(bearer?.[1], secret) && !tokenMatches(url.searchParams.get('token'), secret)) {
+      if (++session.errors >= MAX_ERRORS) {
+        closeSession(session, res);
+        return reject(res, 429, '鉴权失败次数过多，请重新生成配对码');
+      }
+      return reject(res, 403, '访问被拒绝');
+    }
+    session.errors = 0;
+    const valid = () => {
+      if (session !== active || res.destroyed) return false;
+      if (secret === session.secret) return true;
+      reject(res, 403, '访问被拒绝');
+      return false;
+    };
+    const { pathname, searchParams } = url;
+    const get = req.method === 'GET';
+    const command = pathname === '/api/remote/command';
+    const receive = pathname === '/api/handoff/receive';
+    const post = req.method === 'POST' && (command || receive);
+    const mediaRoute = /^\/api\/(stream|cover|lyrics)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
+    const read = get && ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname);
+    if (!read && !post && !(mediaRoute && (get || (req.method === 'HEAD' && mediaRoute[1] === 'stream')))) {
+      return reject(res, 404, '端点不存在');
+    }
+    const body = post ? await readBody(req, res, command ? 64 : 512) : null;
+    if (res.writableEnded || !valid()) return;
+    const tracks = await library(session);
+    if (!valid()) return;
+    if (pathname === '/pair' || pathname === '/api/info') {
+      const info = {
+        ok: true, schema: 'nckik-lan-link', version: 1, appVersion: text(appVersion), deviceName,
+        capabilities: ['stream', 'remote', 'handoff'], trackCount: tracks.size
+      };
+      const wantsJson = req.headers.accept?.split(',').some(type => type.split(';')[0].trim() === 'application/json');
+      if (pathname === '/api/info' || wantsJson) return respond(res, 200, info, { Vary: 'Accept' });
+      const name = deviceName.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      return respond(res, 200, `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>局域网配对</title>
+<main><h1>${name}</h1><p>配对成功 · 曲库 ${tracks.size} 首 · 支持无损串流、遥控和播放接力</p></main></html>`, {
+        'Content-Type': 'text/html; charset=utf-8', Vary: 'Accept',
+        'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+      });
+    }
+    if (pathname === '/api/library') return respond(res, 200, libraryPage(tracks, searchParams));
+    if (mediaRoute) {
+      const track = tracks.get('lan:' + mediaRoute[2]);
+      if (!track) return reject(res, 404, '曲目不存在');
+      const media = await getTrackMedia(track, mediaRoute[1]) || {};
+      if (!valid()) return;
+      if (mediaRoute[1] === 'stream') return streamFile(req, res, track, media);
+      if (mediaRoute[1] === 'lyrics') {
+        const { lrc, tr } = media.lyrics || media;
+        return respond(res, 200, { ok: true, lrc: text(lrc), tr: text(tr) });
+      }
+      const { cover, coverMime } = media;
+      const buffer = Buffer.isBuffer(cover) ? cover : cover?.buffer ?? cover?.data;
+      const mime = coverMime || cover?.mime || cover?.mimeType;
+      if (!Buffer.isBuffer(buffer) || !buffer.length || !['image/jpeg', 'image/png', 'image/webp'].includes(mime)) {
+        return reject(res, 404, '封面不存在');
+      }
+      res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buffer.length });
+      return res.end(buffer);
+    }
+    if (command || pathname === '/api/remote/state') {
+      if (command) {
+        const payload = commandPayload(body, tracks);
+        if (!payload) return reject(res, 400, '遥控命令或参数无效');
+        await runRemoteCommand(payload);
+      }
+      const state = playerState(await getPlayerState(), tracks);
+      return respond(res, 200, { ok: true, state });
+    }
+    const handoff = handoffPayload(receive ? body : await exportHandoff(), tracks, receive);
+    if (!handoff) return reject(res, 400, '播放接力数据无效');
+    if (!receive) return respond(res, 200, { ok: true, handoff });
+    const appliedCount = handoff.items.length;
+    await applyHandoff(handoff);
+    respond(res, 200, { ok: true, appliedCount });
+  }
+
+  async function start({ host } = {}) {
+    const available = listLanInterfaces();
+    host ??= available[0]?.address;
+    if (!host) throw new Error('未检测到私有 IPv4 网卡，请连接局域网后重试');
+    if (!(allowLoopback === true && host === LOOPBACK) && !available.some(entry => entry.address === host)) {
+      throw new Error('请选择本机私有 IPv4 网卡');
+    }
+    stop();
+    const session = active = { sockets: new Set(), errors: 0 };
+    const checkActive = () => { if (session !== active) throw new Error('会话已取消'); };
+    try {
+      await library(session);
+      checkActive();
+      const handle = (req, res) => request(session, req, res).catch(() => {
+        if (res.headersSent) res.destroy();
+        else if (!res.destroyed) reject(res, 500, '局域网串流请求失败');
+      });
+      const server = session.server = http.createServer({
+        headersTimeout: 10_000, requestTimeout: 30_000, connectionsCheckingInterval: 1000
+      }, handle);
+      server.maxConnections = 16;
+      server.setTimeout(30_000, socket => socket.destroy());
+      server.on('checkContinue', handle);
+      server.on('connection', socket => {
+        session.sockets.add(socket);
+        socket.once('close', () => session.sockets.delete(socket));
+      });
+      await new Promise((resolve, rejectListen) => {
+        server.once('listening', resolve);
+        server.once('close', () => rejectListen(new Error('会话已取消')));
+        server.on('error', error => {
+          rejectListen(error);
+          closeSession(session);
+        });
+        server.listen({ host, port: 0 });
+      });
+      checkActive();
+      session.details = { host, port: server.address().port, startedAt: Date.now() };
+      return regenerateToken();
+    } catch (error) {
+      closeSession(session);
+      throw error;
+    }
+  }
+
+  return { start, stop, status, regenerateToken };
+}
+
+module.exports = { createLanStreamServer };

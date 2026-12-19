@@ -1,6 +1,8 @@
 package com.nckik.music.sources
 
 import android.os.SystemClock
+import com.nckik.music.data.isPrivateTrack
+import com.nckik.music.data.toPlayableTrack
 import com.nckik.music.audio.UnplayableTrackAction
 import com.nckik.music.core.Lyrics
 import com.nckik.music.core.Queue
@@ -114,6 +116,7 @@ class SourceRegistry(
     private val preferences: AppPreferencesStore,
     http: SourceHttpClient = SourceHttpClient(),
 ) {
+    internal val privateLibrary = PrivateLibrary(credentials, preferences)
     private val accountWrites = Mutex()
     private val recommendationLock = Mutex()
     private val coverPrefetch = Semaphore(2)
@@ -225,7 +228,7 @@ class SourceRegistry(
         get(source)?.playlistTracks(playlistId) ?: unsupported()
 
     suspend fun resolveStream(track: OnlineTrack, quality: String = "high"): SourceResult<ResolvedStream> =
-        providerFor(track)?.resolveStream(track, quality) ?: unsupported()
+        if (track.id.isPrivateTrack) privateLibrary.stream(track.toPlayableTrack()) else providerFor(track)?.resolveStream(track, quality) ?: unsupported()
 
     private fun providerFor(track: OnlineTrack): SourceProvider? =
         get(track.id) ?: providers.values.firstOrNull { it.source.id == track.sourceId }
@@ -234,13 +237,16 @@ class SourceRegistry(
 
     internal suspend fun resolveStreamWithFallback(
         track: LocalTrack, quality: String, autoFallback: Boolean,
-    ): SourceResult<StreamSelection> = streamResolver.resolveStreamWithFallback(track, quality, autoFallback)
+    ): SourceResult<StreamSelection> = if (track.id.isPrivateTrack) privateLibrary.selection(track)
+        else streamResolver.resolveStreamWithFallback(track, quality, autoFallback)
 
     internal suspend fun resolveStreamWithAction(
         track: LocalTrack, quality: String, action: UnplayableTrackAction,
-    ): SourceResult<StreamSelection> = streamResolver.resolveStreamWithAction(track, quality, action)
+    ): SourceResult<StreamSelection> = if (track.id.isPrivateTrack) privateLibrary.selection(track)
+        else streamResolver.resolveStreamWithAction(track, quality, action)
 
-    suspend fun fetchLyrics(track: OnlineTrack): SourceResult<ResolvedLyrics> = when (val provider = providerFor(track)) {
+    suspend fun fetchLyrics(track: OnlineTrack): SourceResult<ResolvedLyrics> = if (track.id.isPrivateTrack) privateLibrary.lyrics(track)
+    else when (val provider = providerFor(track)) {
         bilibili -> matchBilibiliLyric(track.title, track.artist, track.durationSec)
         null -> unsupported()
         else -> provider.fetchLyrics(track)

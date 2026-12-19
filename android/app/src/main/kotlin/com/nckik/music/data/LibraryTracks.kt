@@ -1,0 +1,35 @@
+package com.nckik.music.data
+
+import com.nckik.music.audio.PlaybackUiState
+import com.nckik.music.sources.WebDavIndexedTrack
+
+fun LanTrackItem.playable(): LocalTrack {
+    require(id.startsWith("lan:"))
+    return LocalTrack(id, "", title, artist, album, duration, mimeType,
+        startSec = startSec, endSec = endSec, sourceId = "lan")
+}
+
+fun WebDavIndexedTrack.playable() = LocalTrack(id, "", title, artist, album, 0.0, mimeType,
+    fileSize = fileSize, sourceId = "webdav")
+
+private val pcTrack = Regex("lan:[a-f0-9]{24}|(?:ne|bil|qq|kg):[a-zA-Z0-9_:-]+")
+
+internal fun PlaybackUiState.handoff(): LanHandoffPayload {
+    require(currentIndex in queue.indices) { "手机当前没有播放队列" }
+    require(queue.size <= 500) { "电脑最多接收 500 首曲目" }
+    require(queue.all { pcTrack.matches(it.id) }) { "电脑仅支持电脑曲库和公共在线音源，请先移除其他曲目" }
+    return LanHandoffPayload(exportedAt = System.currentTimeMillis(), playing = isPlaying,
+        positionSec = positionSec, currentIndex = currentIndex, items = queue.map {
+            LanHandoffItem(it.id, it.title, it.artist, it.album, it.durationSec,
+                it.id.trackSourceId(), it.startSec, it.endSec)
+        })
+}
+
+internal fun LanHandoffPayload.playableQueue(): List<LocalTrack> {
+    require(currentIndex in items.indices && items.size <= 500 && positionSec.isFinite() && positionSec >= 0)
+    return items.map {
+        require(pcTrack.matches(it.id))
+        LocalTrack(it.id, "", it.title.ifBlank { it.id }, it.artist, it.album, it.duration,
+            startSec = it.startSec, endSec = it.endSec, sourceId = it.id.trackSourceId())
+    }
+}

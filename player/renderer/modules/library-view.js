@@ -194,10 +194,11 @@ function itemHTML(t, i) {
       ? `<span class="tag${t.pinned ? ' vv' : ''}">${t.pinned ? 'VV' : (t.vip ? 'UP' : 'B')}</span>`
       : '';
   const idx = i == null ? '' : ` data-i="${i}"`;
+  const privateKey = isPrivateTrack(t) ? ' data-private-id="' + esc(t.path) + '"' : '';
   const neKey = isNet(t) ? t.netId : '';
   const bilKey = isBil(t) ? bilBvidOf(t) : '';
   const cid = bilKey ? ` data-bil-cid="${bilCidOf(t)}"` : '';
-  return `<div class="item"${idx} data-ne="${neKey}" data-bil="${esc(bilKey)}"${cid}>
+  return `<div class="item"${idx}${privateKey} data-ne="${neKey}" data-bil="${esc(bilKey)}"${cid}>
       ${thumbHTML(t.title, trackArt(t))}
       <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${tag}</div>
       <div class="d">${esc(subOf(t))}</div></div>
@@ -227,6 +228,7 @@ function trackArt(t, lookup) {
   const path = t.path || extra?.path || t.id;
   const source = sourceOf(path);
   const key = t.coverUrl || extra?.coverUrl;
+  if (key?.startsWith('privaudio://')) return { kind: 'url', key };
   if (source === 'netease' || isNet(t)) return key ? { kind: 'ne', key } : null;
   if (source === 'bilibili' || isBil(t)) return key ? { kind: 'bil', key } : null;
   if (source === 'qqapp') return upArt(key, t.albumMid || extra?.albumMid);
@@ -672,8 +674,48 @@ function renderLibVirtRows(force = false) {
   markCurrent();
 }
 
+let privateStatus = null, privatePlaylist = null, privateRequest = 0;
+async function renderPrivateLibrary() {
+  const list = $('#libList');
+  const seq = ++privateRequest;
+  const query = $('#q').value.trim();
+  if (query) privatePlaylist = null;
+  const selected = privatePlaylist;
+  const api = window.api;
+  list.onclick = null;
+  list.innerHTML = emptyRow('正在读取私有曲库…');
+  const [nav, dav] = await Promise.allSettled([
+    !privateStatus?.navidrome.enabled ? [] : selected ? api.privNavidromePlaylistTracks(selected.id)
+      : query ? api.privNavidromeSearch(query) : api.privNavidromePlaylists(),
+    !selected && privateStatus?.webdav.enabled ? api.privWebDavTracks() : []
+  ]);
+  if (seq !== privateRequest || S.srcMode !== 'private') return;
+  const playlists = !query && !selected ? nav.value || [] : [];
+  const web = (dav.value || []).filter(t => !query || trackSearchKey(t).includes(query.toLowerCase()));
+  const rows = [...(query || selected ? nav.value || [] : []), ...web];
+  $('#libCount').textContent = rows.length + ' 首';
+  const buttons = selected ? '<button class="sleep-chip" data-back>返回 · ' + esc(selected.name) + '</button>'
+    : playlists.map((p, i) => '<button class="sleep-chip" data-nd="' + i + '">' + esc(p.name) + ' · ' + p.songCount + '</button>').join('');
+  const error = nav.reason ? 'Navidrome 读取失败' : dav.reason ? 'WebDAV 索引读取失败' : '';
+  list.innerHTML = (buttons ? '<div class="private-playlists">' + buttons + '</div>' : '')
+    + (error ? emptyRow(error) : '') + rows.map(itemHTML).join('')
+    + (!rows.length && !error ? emptyRow(query || selected ? '没有匹配的曲目' : '搜索 Navidrome 曲目，或在账号设置中扫描 WebDAV 曲库') : '');
+  markCurrent();
+  list.onclick = e => {
+    const button = e.target.closest('[data-nd], [data-back]');
+    if (button) {
+      privatePlaylist = playlists[button.dataset.nd] || null;
+      return renderLibrary();
+    }
+    const row = e.target.closest('.item');
+    const t = row && rows[Number(row.dataset.i)];
+    if (t && !clickItemAction(e, t)) void playAt(plInsertAfterCurrent(t));
+  };
+}
+
 function renderLibrary() {
   if (S.srcMode !== 'local') { libVirt.active = false; libVirt.items = []; libVirt.first = -1; libVirt.last = -1; }
+  if (S.srcMode === 'private') { void renderPrivateLibrary(); return; }
   if (isUserListMode(S.srcMode)) { renderUserList(); return; }
   if (S.srcMode === 'net') { renderNet(); return; }
   if (S.srcMode === 'bil') { renderBil(); return; }
@@ -726,7 +768,9 @@ function markCurrent() {
   const t = S.i >= 0 ? curTrack() : null;
   /* 曲库行按曲库下标定位（S.i 现在是队列下标，所以要先翻回曲库下标）；
    * 网易云的搜索/歌单列表没有下标，只能按曲目 id 找。 */
-  if (t && isUserListMode(S.srcMode)) {
+  if (t && S.srcMode === 'private') {
+    markedEl = $('#libList .item[data-private-id="' + CSS.escape(t.path) + '"]');
+  } else if (t && isUserListMode(S.srcMode)) {
     markedEl = $(`#libList .item[data-user-id="${CSS.escape(favoriteId(t.path))}"]`);
   } else if (t && (S.srcMode === 'qqapp' || S.srcMode === 'kugou')) {
     markedEl = $(`#libList .item[data-up-id="${CSS.escape(t.path)}"]`);
@@ -763,8 +807,9 @@ function setSource(mode, playlistId = '') {
     S.bil.pages = null;
   }
   S.activePlaylistId = mode === 'custom' && S.playlists.some(row => row.id === playlistId) ? playlistId : '';
+  privatePlaylist = null;
   S.srcMode = S.activePlaylistId ? 'custom'
-    : ['net', 'bil', 'qqapp', 'kugou', 'fav', 'recent'].includes(mode) ? mode : 'local';
+    : ['net', 'bil', 'qqapp', 'kugou', 'fav', 'recent', 'private'].includes(mode) ? mode : 'local';
   const net = S.srcMode === 'net';
   const bilMode = S.srcMode === 'bil';
   const upMode = S.srcMode === 'qqapp' || S.srcMode === 'kugou';

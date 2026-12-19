@@ -148,7 +148,7 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class StageOverlay { PeqSettings, PeqOutput, Queue, Settings, LanTransfer, Output, SourceAccount, SleepTimer }
+private enum class StageOverlay { PeqSettings, PeqOutput, Queue, Settings, LanTransfer, Navidrome, WebDav, Output, SourceAccount, SleepTimer }
 
 @Composable
 fun PlayerStageScreen(
@@ -428,6 +428,8 @@ fun PlayerStageScreen(
                     onRetry = viewModel::retryAppUpdate,
                     onOpenUrl = viewModel::openUrl,
                 ),
+                libraryModel = viewModel,
+                onBrowse = { overlay = if (it) StageOverlay.WebDav else StageOverlay.Navidrome },
                 onOpenLanTransfer = { overlay = StageOverlay.LanTransfer },
                 onDismiss = {
                     stageState.removeState("settings")
@@ -436,9 +438,15 @@ fun PlayerStageScreen(
             )
         }
     }
+    if (overlay == StageOverlay.Navidrome || overlay == StageOverlay.WebDav) {
+        com.nckik.music.ui.sheets.PrivateLibrarySheet(viewModel, state.settings, overlay == StageOverlay.WebDav,
+            onDismiss = { overlay = StageOverlay.Settings }, onPlayed = { overlay = null })
+    }
     if (overlay == StageOverlay.LanTransfer) {
         val lanState by viewModel.lanState.collectAsState()
         LanTransferSheet(
+            model = viewModel,
+            settings = state.settings,
             state = lanState,
             onConnect = viewModel::inspectAndFetchLanUrl,
             onImport = viewModel::confirmLanImport,

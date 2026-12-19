@@ -92,6 +92,8 @@ import kotlin.math.abs
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun LanTransferSheet(
+    model: com.nckik.music.ui.MainViewModel,
+    settings: com.nckik.music.data.AppSettingsState,
     state: LanTransferUiState,
     onConnect: (String) -> Unit,
     onImport: () -> Unit,
@@ -113,7 +115,7 @@ fun LanTransferSheet(
         val title = when {
             state.result != null -> "传输完成"
             preview != null -> "预览确认"
-            else -> "扫码接收 / 发送"
+            else -> "电脑局域网串流与遥控"
         }
         GlassSheetHeader(title, onDismiss = onDismiss.takeIf { canDismiss })
         Column(
@@ -142,7 +144,9 @@ fun LanTransferSheet(
                         }
                     }
                 }
-                else -> LanScannerInput(state.busyMessage == null, onConnect)
+                else -> LanLinkPanel(model, settings, state.busyMessage == null) {
+                    LanScannerInput(state.busyMessage == null, onConnect)
+                }
             }
             state.busyMessage?.let {
                 LinearProgressIndicator(Modifier.fillMaxWidth().clip(tokens.controlShape))
@@ -193,6 +197,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
 
     fun connect(rawUrl: String) {
         focus.clearFocus()
+        link = ""
         onConnect(rawUrl)
     }
 

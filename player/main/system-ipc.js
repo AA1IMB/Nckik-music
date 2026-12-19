@@ -649,6 +649,8 @@ function createSystemIpc(ctx) {
       logCrash
     });
     const exclusiveProxy = ctx.exclusiveProxy = createExclusiveStreamProxy({
+      resolvePrivateStream: ctx.privateSources?.resolvePrivateStream,
+      getQuality: ctx.protocols.getQuality,
       net,
       ne,
       bil,
@@ -658,7 +660,7 @@ function createSystemIpc(ctx) {
     });
     ipcMain.handle('excl:status', () => ({ ...audioExclusive.status(), proxy: exclusiveProxy.status() }));
     ipcMain.handle('excl:devices', () => audioExclusive.listDevices());
-    ipcMain.handle('excl:stream-url', (_e, arg) => exclusiveProxy.createStreamUrl(arg && arg.key, arg && arg.codec));
+    ipcMain.handle('excl:stream-url', (_e, arg) => exclusiveProxy.createStreamUrl(arg?.key, arg?.codec, arg?.quality));
     ipcMain.handle('excl:load', (_e, arg) => audioExclusive.load(arg || {}));
     ipcMain.handle('excl:play', () => audioExclusive.play());
     ipcMain.handle('excl:pause', () => audioExclusive.pause());

@@ -23,7 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   lyricFetchCandidate: (arg) => ipcRenderer.invoke('lyric:fetchCandidate', arg),
   lyricSaveSidecar: (arg) => ipcRenderer.invoke('lyric:saveSidecar', arg),
   trackCover: (p) => ipcRenderer.invoke('track:cover', p),
-  mediaUrl: (p) => ipcRenderer.invoke('media:url', p),
+  mediaUrl: (p, quality) => ipcRenderer.invoke('media:url', p, quality),
   /* 网易云：全部返回 { ok, ... } / { ok:false, error:{code,message} } */
   neSearch: (q, limit) => ipcRenderer.invoke('ne:search', { q, limit }),
   neSongs: (ids) => ipcRenderer.invoke('ne:songs', ids),
@@ -95,6 +95,31 @@ contextBridge.exposeInMainWorld('api', {
   inspectBackup: (opts) => ipcRenderer.invoke('backup:inspect', opts),
   importBackup: (opts) => ipcRenderer.invoke('backup:import', opts),
   onBackupImported: (cb) => ipcRenderer.on('backup:imported', (_e, result) => cb(result)),
+  privStatus: () => ipcRenderer.invoke('priv:status'),
+  privSaveNavidrome: (arg) => ipcRenderer.invoke('priv:saveNavidrome', arg),
+  privClearNavidrome: () => ipcRenderer.invoke('priv:clearNavidrome'),
+  privNavidromeSearch: (arg) => ipcRenderer.invoke('priv:navidromeSearch', arg),
+  privNavidromePlaylists: () => ipcRenderer.invoke('priv:navidromePlaylists'),
+  privNavidromePlaylistTracks: (arg) => ipcRenderer.invoke('priv:navidromePlaylistTracks', arg),
+  privNavidromeAlbums: (arg) => ipcRenderer.invoke('priv:navidromeAlbums', arg),
+  privSaveWebDav: (arg) => ipcRenderer.invoke('priv:saveWebDav', arg),
+  privClearWebDav: () => ipcRenderer.invoke('priv:clearWebDav'),
+  privWebDavScan: () => ipcRenderer.invoke('priv:webdavScan'),
+  privWebDavTracks: () => ipcRenderer.invoke('priv:webdavTracks'),
+  privLyrics: (arg) => ipcRenderer.invoke('priv:lyrics', arg),
+  lanStreamInterfaces: () => ipcRenderer.invoke('lanStream:interfaces'),
+  lanStreamStart: (arg) => ipcRenderer.invoke('lanStream:start', arg),
+  lanStreamStop: () => ipcRenderer.invoke('lanStream:stop'),
+  lanStreamStatus: () => ipcRenderer.invoke('lanStream:status'),
+  lanStreamRegenerate: () => ipcRenderer.invoke('lanStream:regenerate'),
+  onLanStreamCommand: cb => ipcRenderer.on('lanStream:req', async (_event, { id, action, payload }) => {
+    try {
+      const result = await cb(action, payload);
+      ipcRenderer.send('lanStream:res', { id, result, ok: true });
+    } catch {
+      ipcRenderer.send('lanStream:res', { id, ok: false });
+    }
+  }),
   lanInterfaces: () => ipcRenderer.invoke('lan:interfaces'),
   lanStart: (opts) => ipcRenderer.invoke('lan:start', opts),
   lanStop: () => ipcRenderer.invoke('lan:stop'),
@@ -149,7 +174,7 @@ contextBridge.exposeInMainWorld('api', {
   /* WASAPI USB 独占音频输出（nckik-audio.exe） */
   exclStatus: () => ipcRenderer.invoke('excl:status'),
   exclDevices: () => ipcRenderer.invoke('excl:devices'),
-  exclStreamUrl: (key, codec) => ipcRenderer.invoke('excl:stream-url', { key, codec }),
+  exclStreamUrl: (key, codec, quality) => ipcRenderer.invoke('excl:stream-url', { key, codec, quality }),
   exclLoad: (opts) => ipcRenderer.invoke('excl:load', opts),
   exclPlay: () => ipcRenderer.invoke('excl:play'),
   exclPause: () => ipcRenderer.invoke('excl:pause'),

@@ -39,6 +39,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -64,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,10 +83,21 @@ import com.nckik.music.core.CustomTheme
 import com.nckik.music.core.RhythmConfig
 import com.nckik.music.data.AppSettingsState
 import com.nckik.music.data.AppUpdater
+import com.nckik.music.sources.ND_KEY
+import com.nckik.music.sources.NavidromeProvider
+import com.nckik.music.sources.NavidromeServerConfig
+import com.nckik.music.sources.SourceErrorCode
+import com.nckik.music.sources.WD_KEY
+import com.nckik.music.sources.WebDavProvider
+import com.nckik.music.sources.WebDavServerConfig
+import com.nckik.music.sources.normalizePrivateServerUrl
+import com.nckik.music.sources.requireData
+import com.nckik.music.sources.sourceFailure
 import com.nckik.music.storage.AccountsDisplayState
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.storage.isValidGatewayUrl
 import com.nckik.music.ui.AppUpdateUiState
+import com.nckik.music.ui.MainViewModel
 import com.nckik.music.audio.AudioPathSnapshot
 import com.nckik.music.audio.UsbDacInfo
 import com.nckik.music.audio.UsbExclusiveMode
@@ -113,7 +127,9 @@ import com.nckik.music.ui.theme.NckikIcons
 import com.nckik.music.ui.theme.NckikSpacing
 import com.nckik.music.ui.theme.systemTypography
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SettingsActions(
     val onScan: () -> Unit,
@@ -173,6 +189,8 @@ fun SettingsSheet(
     actions: SettingsActions,
     appUpdateState: AppUpdateUiState,
     appUpdateActions: AppUpdateActions,
+    libraryModel: MainViewModel,
+    onBrowse: (Boolean) -> Unit,
     onOpenLanTransfer: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -230,12 +248,21 @@ fun SettingsSheet(
                             }
                         }
                         Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
-                        Category.Account -> AccountSettings(accounts, onGatewayEnabled, onGatewayUrl, onLogin, onLogout)
+                        Category.Account -> {
+                            AccountSettings(
+                                accounts, libraryModel, settings, onBrowse,
+                                onGatewayEnabled, onGatewayUrl, onLogin, onLogout,
+                            )
+                            ActionRow("电脑局域网串流与遥控", NckikIcons.QrCode, onOpenLanTransfer)
+                        }
                         Category.Playback -> {
                             PlaybackSettings(settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
                             UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
                         }
                         Category.Storage -> {
+                            ActionRow("电脑局域网串流与遥控", NckikIcons.QrCode, onOpenLanTransfer)
+                            ActionRow("私有曲库 · Navidrome / WebDAV", NckikIcons.Folder,
+                                { onBrowse(settings.webdav.enabled && !settings.navidrome.enabled) })
                             GlassSection("在线音频边听边存", formatStorageBytes(streamCacheBytes)) {
                                 GlassChoiceRow("缓存上限", settings.streamCacheLimit.mb,
                                     StreamCacheLimit.entries.map { it.mb to it.label }, columns = 2) { mb ->
@@ -533,8 +560,95 @@ private fun LyricSwatch(name: String, swatch: Color, selected: Boolean, showName
 }
 
 @Composable
+private fun PrivateAccountSection(model: MainViewModel, settings: AppSettingsState, dav: Boolean, browse: (Boolean) -> Unit) {
+    val nd = settings.navidrome
+    val wd = settings.webdav
+    val enabled = if (dav) wd.enabled else nd.enabled
+    val serverUrl = if (dav) wd.serverUrl else nd.serverUrl
+    var expanded by rememberSaveable { mutableStateOf(enabled || serverUrl.isNotBlank()) }
+    var url by remember { mutableStateOf(serverUrl) }
+    var root by remember { mutableStateOf(wd.rootPath) }
+    var auth by remember { mutableStateOf(if (dav) wd.authType else "basic") }
+    var user by remember { mutableStateOf(if (dav) wd.username else nd.username) }
+    var password by remember { mutableStateOf("") }
+    var webDavTrackCount by remember { mutableIntStateOf(0) }
+    val task = rememberLibraryTask()
+    LaunchedEffect(enabled) {
+        if (dav && enabled) webDavTrackCount = withContext(Dispatchers.IO) { model.privateLibrary.index().size }
+    }
+    val status = when {
+        !enabled -> if (expanded) "未配置" else "未配置 · 点击展开"
+        dav -> "已索引 $webDavTrackCount 首"
+        else -> "已连接 · ${nd.serverVersion}"
+    }
+    GlassSection(
+        title = if (dav) "WebDAV 私有网盘" else "Navidrome（Subsonic）",
+        subtitle = status,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+    ) {
+        GlassTextField(url, { if (url != it) password = ""; url = it }, { Text("服务器地址") }, Modifier.fillMaxWidth(), enabled = !task.busy)
+        if (url.trim().startsWith("http://", true)) Text("HTTP 未加密，请仅在可信网络中使用", style = MaterialTheme.typography.bodySmall)
+        if (dav) {
+            GlassTextField(root, { root = it }, { Text("根路径") }, Modifier.fillMaxWidth(), enabled = !task.busy)
+            GlassChoiceRow("认证方式", auth, listOf("basic" to "Basic", "bearer" to "Bearer", "anonymous" to "匿名")) {
+                if (!task.busy) { auth = it; password = "" }
+            }
+        }
+        if (auth == "basic") GlassTextField(user, { user = it }, { Text("用户名") }, Modifier.fillMaxWidth(), enabled = !task.busy)
+        if (auth != "anonymous") GlassTextField(
+            value = password,
+            onValueChange = { password = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(if (auth == "bearer") "访问令牌" else "密码") }, singleLine = true, enabled = !task.busy,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = PasswordVisualTransformation(),
+        )
+        task.Status()
+        Row {
+            GlassButton(onClick = {
+                task.run {
+                    val address = normalizePrivateServerUrl(url)
+                        ?: sourceFailure(SourceErrorCode.UNSUPPORTED, "请输入有效的 HTTP 或 HTTPS 地址")
+                    if (dav) {
+                        val config = WebDavServerConfig(true, address, root.trim().ifBlank { "/" }, auth,
+                            if (auth == "basic") user.trim() else "")
+                        withContext(Dispatchers.IO) { WebDavProvider.testConnection(config, password).requireData() }
+                        model.configureLibrary(WD_KEY, password) { it.copy(webdav = config) }
+                        webDavTrackCount = 0
+                    } else {
+                        val config = NavidromeServerConfig(true, address, user.trim())
+                        val version = withContext(Dispatchers.IO) { NavidromeProvider.testConnection(config, password).requireData() }
+                        model.configureLibrary(ND_KEY, password) { it.copy(navidrome = config.copy(serverVersion = version)) }
+                    }
+                    password = ""
+                    task.message = "连接已保存"
+                }
+            }, enabled = !task.busy && url.isNotBlank() && (auth != "basic" || user.isNotBlank()) &&
+                (auth == "anonymous" || password.isNotEmpty())) { Text("连接并保存") }
+            GlassTextButton(onClick = { browse(dav) }, enabled = enabled && !task.busy) { Text("浏览曲库") }
+        }
+        if (enabled) Row {
+            if (dav) GlassTextButton(onClick = {
+                task.run { webDavTrackCount = withContext(Dispatchers.IO) { model.privateLibrary.scan(settings).size } }
+            }, enabled = !task.busy) { Text("扫描曲库") }
+            GlassTextButton(onClick = {
+                task.run {
+                    model.configureLibrary(if (dav) WD_KEY else ND_KEY, "") {
+                        if (dav) it.copy(webdav = WebDavServerConfig()) else it.copy(navidrome = NavidromeServerConfig())
+                    }
+                }
+            }, enabled = !task.busy) { Text("断开清除") }
+        }
+    }
+}
+
+@Composable
 private fun AccountSettings(
     accounts: AccountsDisplayState,
+    model: MainViewModel,
+    settings: AppSettingsState,
+    onBrowse: (Boolean) -> Unit,
     onGatewayEnabled: (Boolean) -> Unit,
     onGatewayUrl: (String) -> Unit,
     onLogin: (MusicSourceId) -> Unit,
@@ -543,6 +657,8 @@ private fun AccountSettings(
     MusicSourceId.entries.filterNot { it == MusicSourceId.LOCAL }.forEach { source ->
         AccountStatusRow(source, accounts.profiles[source.id], onLogin = onLogin, onLogout = onLogout)
     }
+    key(settings.navidrome) { PrivateAccountSection(model, settings, false, onBrowse) }
+    key(settings.webdav) { PrivateAccountSection(model, settings, true, onBrowse) }
     var expanded by rememberSaveable { mutableStateOf(accounts.customGatewayEnabled) }
     GlassSection(
         title = "自定义兼容上游网关",
@@ -755,7 +871,7 @@ private fun StorageSettings(
     GlassSection("跨端备份与互传") {
         ActionRow("导入备份", NckikIcons.ImportDoc, actions.onImportBackup)
         ActionRow("导出备份", NckikIcons.ExportDoc, actions.onExportBackup)
-        ActionRow("局域网二维码接收", NckikIcons.QrCode, onOpenLanTransfer)
+        ActionRow("局域网互联（备份 / 串流 / 遥控）", NckikIcons.QrCode, onOpenLanTransfer)
     }
 }
 

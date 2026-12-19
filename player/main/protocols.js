@@ -30,8 +30,8 @@ const bilParts = p => {
  * 带 Range 透传）。远程地址会过期，且 http/https 混杂，交给自建协议统一处理：
  * 渲染层始终只看到 neaudio://s/<id> / bilaudio://s/<bvid>:<cid>，音频源换了服务器也不用改前端。 */
 function registerPrivilegedSchemes() {
-  protocol.registerSchemesAsPrivileged(['media', 'neaudio', 'bilaudio', 'upaudio'].map(scheme => ({
-    scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true }
+  protocol.registerSchemesAsPrivileged(['media', 'neaudio', 'bilaudio', 'upaudio', 'privaudio'].map(scheme => ({
+    scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: scheme !== 'privaudio' }
   })));
 }
 
@@ -503,10 +503,50 @@ function createProtocols(ctx) {
     });
   }
 
+  function registerPrivateProtocol() {
+    handleAudioProtocol('privaudio', async request => {
+      const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      const fail = status => new Response(null, { status, headers });
+      const ctrl = new AbortController();
+      try {
+        const u = new URL(request.url);
+        if (!['nd', 'wd'].includes(u.hostname) || !['GET', 'HEAD'].includes(request.method)) return fail(400);
+        const id = u.hostname + ':' + decodeURIComponent(u.pathname.slice(1));
+        const cover = u.searchParams.has('cover');
+        const info = cover ? ctx.privateSources.resolvePrivateCover(id)
+          : ctx.privateSources.resolvePrivateStream(id, u.searchParams.get('q') || currentQuality);
+        if (!info?.url) return fail(404);
+        const range = request.headers.get('range');
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        const res = await fetch(info.url, {
+          method: request.method, signal: ctrl.signal, redirect: 'error',
+          headers: { ...info.headers, 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) }
+        }).finally(() => clearTimeout(timer));
+        if (![200, 206].includes(res.status)) {
+          ctrl.abort();
+          if (res.status === 416 && res.headers.has('content-range')) headers.set('content-range', res.headers.get('content-range'));
+          return fail(res.status);
+        }
+        for (const name of ['content-length', 'content-range', 'accept-ranges']) {
+          if (res.headers.has(name)) headers.set(name, res.headers.get(name));
+        }
+        const mime = res.headers.get('content-type') || '';
+        headers.set('content-type', /^(audio\/|image\/(jpeg|png|webp)|application\/ogg)/i.test(mime)
+          ? mime : info.mimeType || 'application/octet-stream');
+        return new Response(res.body ? proxyBody(res, ctrl, 'private') : null, { status: res.status, headers });
+      } catch {
+        ctrl.abort();
+        return fail(502);
+      }
+    });
+  }
+
   function registerMediaUrlIpc() {
-    ipcMain.handle('media:url', (_e, file) => {
+    ipcMain.handle('media:url', (_e, file, quality) => {
       const s = String(file || '');
       const qSuffix = '?q=' + encodeURIComponent(currentQuality);
+      if (/^(nd|wd):.+/.test(s)) return 'privaudio://' + s.slice(0, 2) + '/' +
+        encodeURIComponent(s.slice(3)) + (s.startsWith('nd:') ? '?q=' + normalizeQuality(quality || currentQuality) : '');
       if (isNeKey(s)) return 'neaudio://s/' + s.slice(3) + qSuffix;
       if (isBilKey(s)) {
         const { bvid, cid } = bilParts(s);
@@ -524,6 +564,8 @@ function createProtocols(ctx) {
   }
 
   return {
+    registerPrivateProtocol,
+    getQuality: () => currentQuality,
     registerMediaProtocol,
     registerNeProtocol,
     registerBilProtocol,

@@ -221,6 +221,7 @@ function showSettingsPane(secId) {
   const panes = $$('#popSet .set-pane');
   const target = panes.find(pane => pane.dataset.pane === secId);
   if (!target) return false;
+  if (secId === 'secCache') refreshLanStream?.();
   if (secId !== 'secPlay') cancelKeyRecording();
   const focusedNav = $('#setNav button:focus');
   if (focusedNav && focusedNav.dataset.sec !== secId) focusedNav.blur();
@@ -1536,6 +1537,8 @@ function bind() {
   cacheBind();
   bindBackup();
   bindLanTransfer();
+  bindPrivateSources();
+  bindLanStream();
   bindThemeSettings();
   bindCoverTilt();
   updBind();

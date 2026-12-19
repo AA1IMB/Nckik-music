@@ -2,6 +2,21 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [2.2.0] - 2026-12-20
+
+### Added（新增）
+
+- **PC ↔ 手机局域网无损串流、远程遥控与双向播放接力**：
+  - **Windows 端**：新增 `player/main/lan-stream.js` 与 `lan-stream-ipc.js`，在「设置 → 存储 → 局域网串流与手机遥控」支持按需手动启停只读局域网媒体与遥控服务（仅监听私网 IPv4、192-bit 随机配对码与二维码、常量时间 Token 校验、连续 20 次鉴权失败自动熔断、零本机路径泄漏）；提供曲库搜索分页 API、RFC 7233 `Range` 断点无损直出流（含 CUE 分轨边界头）、封面与 `.lrc` 歌词直出、白名单遥控指令与双向播放接力（`PC ↔ 手机`）。
+  - **Android 端**：新增 `LanLinkClient` 与升级版局域网互联面板（`LanTransferSheet` + `LanLinkPanel`），扫码或粘贴配对链接后可直接浏览搜索「我的电脑曲库」免拷贝无损串流播放、实时遥控电脑播放/切歌/音量并查看 WASAPI 独占与信号链路状态、以及一键在手机与电脑之间无缝接力队列与精确播放进度。
+- **双端 Navidrome（Subsonic REST API）与 WebDAV 私有云曲库**：
+  - **Windows 端**：新增零外部依赖的 `player/sources/navidrome.js`（Subsonic v1.16.1 盐值 + MD5 令牌认证、不传明文密码、搜索/歌单/专辑/`format=raw` 原码率直出流与同步歌词）与 `player/sources/webdav.js`（`PROPFIND` 混合命名空间递归扫描、增量 ETag 缓存、Basic/Bearer/匿名鉴权及同目录 `.lrc`/`.zh.lrc`/`cover.*` 自动配对）；通过 Electron `safeStorage`（DPAPI）加密保存私有源凭据并新增 `privaudio://` 协议与 WASAPI 独占回环代理，在「设置 → 账号」配置并在曲库「私有曲库」直接融入统一队列。
+  - **Android 端**：新增原生 `NavidromeProvider`、`WebDavProvider`（带 XXE 防护与安全路径校验）、`PrivateStreamDataSource`（禁用重定向并绕过共享磁盘缓存以防凭据泄露）与 `PrivateLibrarySheet` 浏览面板；所有私有源密码、令牌与局域网配对码仅保存在 Android Keystore AES-GCM，绝不写入 `.nckik-backup.json`。
+
+### Changed（变更）
+
+- **全量安全与回归门禁升级**：新增 `test-lan-stream.mjs`、`test-private-sources.mjs`、`test-desktop-integration.mjs`（并纳入 CI 与 Release 工作流）以及 Android `LanLinkClientTest`、`NavidromeProviderTest`、`WebDavProviderTest`、`PrivateLibraryIntegrationTest`（Android 全量 **224 项**单测与 Lint 全绿，Windows 13 组纯 Node 测试与实窗探针全绿，WASAPI 引擎同步至 `v2.2.0`）；修复 Windows 端私有曲库卡片双栏输入框在 `860×560` 最小窗口下的横向溢出；同步更新 `README.md`、`SECURITY.md` 与 `docs/v2.0-roadmap.md`。
+
 ## [2.1.0] - 2026-12-20
 
 ### Added（新增）

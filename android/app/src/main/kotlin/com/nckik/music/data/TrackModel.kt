@@ -14,6 +14,8 @@ import com.nckik.music.core.Lyrics
 import com.nckik.music.core.ReplayGain
 import com.nckik.music.core.RhythmEffects
 import com.nckik.music.core.Theme
+import com.nckik.music.sources.NavidromeServerConfig
+import com.nckik.music.sources.WebDavServerConfig
 import com.nckik.music.sources.OnlineTrack
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -63,11 +65,13 @@ data class LocalTrack(
     val vip: Boolean = false,
 ) {
     val isOnline: Boolean
-        get() = sourceId != "local" || id.startsWith("ne:") || id.startsWith("bil:") ||
-            id.startsWith("qq:") || id.startsWith("kg:")
+        get() = sourceId != "local" || id.trackSourceId() != "local"
 }
 
 internal fun String.trackSourceId(): String = when (substringBefore(':', "")) {
+    "lan" -> "lan"
+    "nd" -> "navidrome"
+    "wd" -> "webdav"
     "ne" -> "netease"
     "bil" -> "bilibili"
     "qq" -> "qq"
@@ -75,9 +79,12 @@ internal fun String.trackSourceId(): String = when (substringBefore(':', "")) {
     else -> "local"
 }
 
+internal val String.isPrivateTrack: Boolean
+    get() = startsWith("lan:") || startsWith("nd:") || startsWith("wd:")
+
 fun OnlineTrack.toPlayableTrack(): LocalTrack = LocalTrack(
     id = id, uri = "", title = title, artist = artist, album = album, durationSec = durationSec,
-    sourceId = sourceId, coverUrl = coverUrl, bvid = bvid, cid = cid, pageCount = pageCount.coerceAtLeast(1),
+    sourceId = sourceId, coverUrl = coverUrl.takeUnless { id.isPrivateTrack }, bvid = bvid, cid = cid, pageCount = pageCount.coerceAtLeast(1),
     hash = hash.orEmpty(), isTrial = isTrial, playable = playable, albumId = albumId, fee = fee, vip = vip,
 )
 
@@ -102,7 +109,7 @@ internal fun LocalTrack.toTrackReference(): JsonObject = buildJsonObject {
     put("duration", durationSec)
     val source = toOnlineTrack().sourceId
     put("source", if (source == "qq") "qqapp" else source)
-    coverUrl?.let { put("coverUrl", it) }
+    if (!id.isPrivateTrack) coverUrl?.let { put("coverUrl", it) }
     albumId?.let { put("albumMid", it) }
 }
 
@@ -113,7 +120,7 @@ internal fun JsonObject.toOnlinePlayableTrack(): LocalTrack? {
     return LocalTrack(
         id = id, uri = "", title = field("title"), artist = field("artist"), album = field("album"),
         durationSec = field("duration").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: 0.0,
-        sourceId = source, coverUrl = field("coverUrl").ifBlank { null }, albumId = field("albumMid").ifBlank { null },
+        sourceId = source, coverUrl = field("coverUrl").takeUnless { id.isPrivateTrack || it.isBlank() }, albumId = field("albumMid").ifBlank { null },
     )
 }
 
@@ -145,6 +152,9 @@ data class AppSettingsState(
     val customFontRevision: Long = 0L,
     val desktopLyrics: DesktopLyricConfig = DesktopLyricConfig(),
     val lyricShowTranslation: Boolean = true,
+    val lanServer: LanServerConfig = LanServerConfig(),
+    val navidrome: NavidromeServerConfig = NavidromeServerConfig(),
+    val webdav: WebDavServerConfig = WebDavServerConfig(),
     val lyricOffsets: Map<String, Double> = emptyMap(),
 ) {
     val usbExclusive: UsbExclusiveMode get() = UsbExclusiveMode.fromId(usbExclusiveMode)

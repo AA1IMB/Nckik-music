@@ -43,9 +43,10 @@ function plToItem(t) {
     duration: Number(t && t.duration) || 0
   };
   /* 上游曲目要带 albumMid：QQ 的封面地址是按「专辑 mid」拼的，丢了就只剩占位图 */
+  if (isPrivateTrack(t)) it.codec = String(t.codec || '').slice(0, 16);
   if (t && t.albumMid) it.albumMid = String(t.albumMid);
   if (t && t.album) it.album = String(t.album).slice(0, 120);
-  if (typeof t?.coverUrl === 'string' && /^(?:https?:)?\/\//i.test(t.coverUrl)) {
+  if (typeof t?.coverUrl === 'string' && /^(?:https?:|privaudio:)?\/\//i.test(t.coverUrl)) {
     it.coverUrl = t.coverUrl.slice(0, 2048);
   }
   return it;
@@ -68,9 +69,10 @@ function plNormalize(list) {
       duration: Number(x.duration) || 0
     };
     /* 落盘的播放列表要能复原上游封面：albumMid 是 QQ 拼封面图的关键字段 */
+    if (/^(nd|wd):/.test(id)) it.codec = String(x.codec || '').slice(0, 16);
     if (x.albumMid) it.albumMid = String(x.albumMid).slice(0, 40);
     if (x.album) it.album = String(x.album).slice(0, 120);
-    if (typeof x.coverUrl === 'string' && /^(?:https?:)?\/\//i.test(x.coverUrl)) {
+    if (typeof x.coverUrl === 'string' && /^(?:https?:|privaudio:)?\/\//i.test(x.coverUrl)) {
       it.coverUrl = x.coverUrl.slice(0, 2048);
     }
     out.push(it);
@@ -737,7 +739,7 @@ function plBind() {
 
 /* ------------------------------------------------------------------ 红心、最近播放与自建歌单 */
 const USER_LIST_NAMES = { fav: '红心收藏', recent: '最近播放' };
-const USER_LIST_SOURCES = { local: '本地', netease: '网易云', bilibili: 'B站', qqapp: 'QQ', kugou: '酷狗' };
+const USER_LIST_SOURCES = { local: '本地', netease: '网易云', bilibili: 'B站', qqapp: 'QQ', kugou: '酷狗', navidrome: 'Navidrome', webdav: 'WebDAV' };
 const HISTORY_LIMIT = 200;
 const MAX_CUSTOM_PLAYLISTS = 100;
 const MAX_CUSTOM_TRACKS = 2000;
@@ -1051,6 +1053,7 @@ function paintLibQuick() {
     const on = S.srcMode === mode;
     button.classList.toggle('on', on);
     button.setAttribute('aria-pressed', String(on));
+    if (mode === 'private') return;
     $('.lib-quick-count', button).textContent = String(userListEntries(mode).length);
   });
 }

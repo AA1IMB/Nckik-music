@@ -1750,3 +1750,19 @@ body.mini .mini-shell { display: flex; }
   border: 1px solid var(--border-ctrl); font-size: var(--fs-2xs); line-height: 15px;
   color: var(--fg3); vertical-align: 1px;
 }
+
+/* 私有曲库与手机配对 */
+#libQuick [hidden], .server-card [hidden], #lanStreamPair[hidden] { display: none; }
+.server-card { display: grid; gap: 9px; padding: 12px; margin-bottom: 12px; }
+.server-card .line { padding: 0; gap: 8px; }
+.server-card [role=status] { font-size: var(--fs-sm); color: var(--fg); overflow-wrap: anywhere; }
+.server-card .vin { width: 100%; min-width: 0; box-sizing: border-box; text-align: left; }
+.server-card option { background: var(--panel); color: var(--fg); }
+.server-fields, #lanStreamPair { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.server-fields > .vin { flex: 1 1 0; width: 0; min-width: 0; }
+.server-fields:has(> [hidden] + [hidden]) { display: none; }
+#lanStreamQr { flex: 0 0 148px; background: white; border-radius: var(--r-sm); }
+#lanStreamQr svg { display: block; width: 100%; }
+#lanStreamUrl { min-width: 0; overflow-wrap: anywhere; user-select: text; font-size: var(--fs-xs); }
+.private-playlists { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.private-playlists button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

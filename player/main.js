@@ -219,6 +219,7 @@ ctx.sourceRegistry = createSourceRegistry({
     createKugouSource(sourceDeps)
   ]
 });
+ctx.privateSources = require('./main/private-sources').createPrivateSources(ctx);
 ctx.protocols = createProtocols(ctx);
 ctx.sources = createSourcesIpc(ctx);
 ctx.system = createSystemIpc(ctx);
@@ -234,6 +235,7 @@ system.registerSettingsIpc();
 sources.registerFallbackIpc();
 system.registerListsIpc();
 const backupTheme = registerBackupThemeIpc(ctx);
+const lanStream = require('./main/lan-stream-ipc').registerLanStreamIpc(ctx);
 const lanTransfer = registerLanTransferIpc(ctx, ipcMain, backupTheme);
 protocols.registerMediaUrlIpc();
 sources.registerNeteaseIpc();
@@ -314,6 +316,7 @@ app.whenReady().then(() => {
    * 上面已经回退到 pid 锁，这里必须继续启动，否则表现为「双击没反应」。 */
   if (!gotLock && pidState === 'held') return;
   migrateOldUserData();             // 改名后第一次启动：把老目录里的曲库/设置/凭证接过来
+  protocols.registerPrivateProtocol();
   protocols.registerMediaProtocol();
   protocols.registerNeProtocol();
   protocols.registerBilProtocol();
@@ -344,6 +347,7 @@ app.whenReady().then(() => {
 }).catch(e => logCrash('whenReady', e));
 
 app.on('before-quit', () => {
+  lanStream.stop();
   windowShell.markQuitting();
   ctx.exclusiveProxy.dispose();
   ctx.audioExclusive.dispose();

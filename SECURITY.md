@@ -10,7 +10,12 @@
 
 Windows 桌面端通过 Electron `safeStorage` 调用 Windows DPAPI，在主进程加密多平台账号凭据后落盘。网易云音乐和哔哩哔哩分别使用 `ne-auth.bin` 和 `bil-auth.bin`，QQ 音乐和酷狗音乐的凭据写入 `accounts.bin` 的加密字段。系统密钥库不可用时，应用拒绝以明文保存凭据。`accounts.bin` 中的昵称、头像等展示信息按元数据保存，分享诊断材料前也应检查这些字段。
 
-Android 端使用 Android Keystore 管理密钥，以 AES-GCM 加密并校验本地账号凭据。迁移备份不携带密钥或登录凭据。
+Android 端使用 Android Keystore 管理密钥，以 AES-GCM 加密并校验本地账号凭据（含在线平台 Cookie、Navidrome 密码、WebDAV 密码/令牌与局域网配对令牌）。Windows 端同样通过 Electron `safeStorage`（DPAPI）将 Navidrome 与 WebDAV 私有凭据加密保存至 `private-sources.bin`，并通过 `privaudio://` 主进程代理隔离认证头，禁止在渲染层 URL 或迁移备份中明文暴露。
+
+## 局域网串流、遥控与私有曲库
+
+- 电脑端局域网串流与遥控服务默认关闭，仅由用户在可信局域网手动启停，且仅监听私有 IPv4 网段、校验来访局域网地址；所有请求均需 192-bit 随机配对令牌（常量时间比对，连续 20 次失败自动熔断），曲库索引严格使用不透明哈希标识而不暴露本机真实文件路径。
+- WebDAV XML 解析显式禁用 DTD / 外部实体（防 XXE）；Android 端私有音频流禁用 HTTP 重定向并绕过共享磁盘缓存，防止认证信息泄露。
 
 ## Android 可选授权
 

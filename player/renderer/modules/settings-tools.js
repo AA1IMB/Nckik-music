@@ -1073,3 +1073,116 @@ function bindPeqSettings() {
   renderPeqSettings(effectivePeq(S.settings.usbExclusive));
   new ResizeObserver(drawPeqCurve).observe($('#peqCurveCanvas'));
 }
+
+function bindPrivateSources() {
+  const api = window.api;
+  if (!api.privStatus) return;
+  const auth = $('#wdAuthType');
+  function authFields() {
+    $('#wdUsername').hidden = auth.value !== 'basic';
+    $('#wdPassword').hidden = auth.value === 'anonymous';
+    $('#wdPassword').placeholder = auth.value === 'bearer' ? '访问令牌' : '密码';
+    $('#wdPassword').value = '';
+  }
+  auth.onchange = authFields;
+  function paint(status, scope = '') {
+    privateStatus = status;
+    const { navidrome: n, webdav: w } = status;
+    const chip = $('[data-qsrc="private"]');
+    chip.hidden = !n.configured && !w.configured;
+    if (scope !== 'wd') {
+      $('#ndServerUrl').value = n.serverUrl;
+      $('#ndUsername').value = n.username;
+      $('#ndPassword').value = '';
+      $('#ndStatus').textContent = n.enabled ? '已保存 · ' + n.serverVersion : n.configured ? '系统加密不可用' : '未连接';
+    }
+    if (scope !== 'nd') {
+      $('#wdServerUrl').value = w.serverUrl;
+      $('#wdRootPath').value = w.rootPath;
+      $('#wdUsername').value = w.username;
+      auth.value = w.authType;
+      authFields();
+      $('#wdStatus').textContent = w.enabled ? '已保存 · ' + w.trackCount + ' 首' : w.configured ? '系统加密不可用' : '未连接';
+    }
+    if (scope !== 'wd') $('#btnNdClear').disabled = !n.configured;
+    if (scope !== 'nd') {
+      $('#btnWdClear').disabled = !w.configured;
+      $('#btnWdScan').disabled = !w.enabled;
+    }
+    if (S.srcMode === 'private') setSource(chip.hidden ? 'local' : 'private');
+  }
+  function bind(id, scope, action) {
+    $(id).onclick = async () => {
+      const buttons = $$('#' + scope + 'Card button');
+      const status = $('#' + scope + 'Status');
+      const before = buttons.map(button => button.disabled);
+      buttons.forEach(button => { button.disabled = true; });
+      status.textContent = id === '#btnWdScan' ? '正在扫描…' : '正在处理…';
+      try {
+        const result = await action();
+        buttons.forEach(button => { button.disabled = false; });
+        paint(result, scope);
+      } catch (err) {
+        buttons.forEach((button, i) => { button.disabled = before[i]; });
+        status.textContent = err.message.split('Error: ').pop();
+      } finally {
+        $('#' + scope + 'Password').value = '';
+      }
+    };
+  }
+  bind('#btnNdSave', 'nd', () => api.privSaveNavidrome({
+    serverUrl: $('#ndServerUrl').value.trim(), username: $('#ndUsername').value.trim(), password: $('#ndPassword').value
+  }));
+  bind('#btnNdClear', 'nd', () => api.privClearNavidrome());
+  bind('#btnWdSave', 'wd', () => api.privSaveWebDav({
+    serverUrl: $('#wdServerUrl').value.trim(), rootPath: $('#wdRootPath').value.trim() || '/',
+    authType: auth.value, username: auth.value === 'basic' ? $('#wdUsername').value.trim() : '',
+    password: auth.value === 'basic' ? $('#wdPassword').value : '',
+    token: auth.value === 'bearer' ? $('#wdPassword').value : ''
+  }));
+  bind('#btnWdClear', 'wd', () => api.privClearWebDav());
+  bind('#btnWdScan', 'wd', async () => {
+    await api.privWebDavScan();
+    return api.privStatus();
+  });
+  api.privStatus().then(status => paint(status)).catch(() => toast('读取私有曲库配置失败'));
+}
+
+let refreshLanStream;
+function bindLanStream() {
+  const api = window.api;
+  if (!api.onLanStreamCommand) return;
+  api.onLanStreamCommand(lanRequest);
+  const hosts = $('#selLanStreamHost'), state = $('#lanStreamState');
+  const toggle = $('#btnLanStreamToggle'), rotate = $('#btnLanStreamRotate');
+  let running = false, busy = false;
+  async function refresh(action) {
+    if (busy) return;
+    busy = true;
+    toggle.disabled = rotate.disabled = true;
+    try {
+      const status = await (action ? action() : api.lanStreamStatus());
+      running = status.running;
+      toggle.textContent = running ? '停止服务' : '开启服务';
+      $('#lanStreamPair').hidden = !running;
+      $('#lanStreamQr').innerHTML = status.qrSvg;
+      $('#lanStreamUrl').textContent = status.pairUrl;
+      const preferred = status.host || hosts.value;
+      const interfaces = await api.lanStreamInterfaces();
+      hosts.replaceChildren(...interfaces.map(i => new Option(i.name + ' · ' + i.address, i.address)));
+      if (interfaces.some(i => i.address === preferred)) hosts.value = preferred;
+      hosts.disabled = running || !interfaces.length;
+      state.textContent = running ? '运行中 · ' + status.trackCount + ' 首' : interfaces.length ? '已停止' : '未检测到局域网网卡';
+    } catch (err) {
+      state.textContent = err.message.split('Error: ').pop();
+    } finally {
+      busy = false;
+      toggle.disabled = !running && !hosts.value;
+      rotate.disabled = !running;
+    }
+  }
+  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value }));
+  rotate.onclick = () => refresh(() => api.lanStreamRegenerate());
+  refreshLanStream = () => refresh();
+  refreshLanStream();
+}

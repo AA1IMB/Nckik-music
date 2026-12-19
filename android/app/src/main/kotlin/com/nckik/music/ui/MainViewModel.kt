@@ -45,6 +45,12 @@ import com.nckik.music.data.LanMode
 import com.nckik.music.data.LanSessionInfo
 import com.nckik.music.data.LanTarget
 import com.nckik.music.data.LanTransferClient
+import com.nckik.music.data.LanLinkClient
+import com.nckik.music.data.LanServerConfig
+import com.nckik.music.data.LanHandoffPayload
+import com.nckik.music.data.playableQueue
+import com.nckik.music.data.handoff
+import com.nckik.music.sources.LAN_KEY
 import com.nckik.music.data.LanTransferException
 import com.nckik.music.data.LocalLibraryScanner
 import com.nckik.music.data.LocalTrack
@@ -1212,9 +1218,47 @@ class MainViewModel(
         mutableState.update { it.copy(importPreview = null) }
     }
 
+    internal val privateLibrary get() = sourceRegistry.privateLibrary
+
+    internal suspend fun configureLibrary(key: String, secret: String, change: (AppSettingsState) -> AppSettingsState) {
+        writes.withLock {
+            val next = change(uiState.value.settings)
+            withContext(kotlinx.coroutines.NonCancellable) {
+                io { privateLibrary.save(key, next, secret) }
+                saveSettings(next)
+            }
+        }
+    }
+
+    internal fun currentHandoff() = playback.currentHandoff()
+
+    internal fun pauseAfterHandoff(payload: LanHandoffPayload) {
+        val current = playback.state.value
+        if (payload.playing && current.currentIndex == payload.currentIndex &&
+            current.queue.map { it.id } == payload.items.map { it.id }) playback.pause()
+    }
+
+    internal fun receiveHandoff(payload: LanHandoffPayload) {
+        val tracks = payload.playableQueue()
+        queueRequest?.cancel()
+        playback.setQueue(tracks, payload.currentIndex, payload.playing,
+            kotlin.math.round(payload.positionSec * 1000).toLong())
+    }
+
     fun inspectAndFetchLanUrl(rawUrl: String) {
         val state = mutableLanState.value
         if (state.busyMessage != null || state.preview != null || state.result != null) return
+        if (runCatching { java.net.URI(rawUrl.trim()).rawPath }.getOrNull() == "/pair") {
+            runLanOperation("正在配对…", "配对失败，请检查地址、令牌和电脑端服务") {
+                val target = LanLinkClient.parseAndValidatePairUrl(rawUrl)
+                val info = io { LanLinkClient.fetchInfo(target) }
+                configureLibrary(LAN_KEY, target.token) {
+                    it.copy(lanServer = LanServerConfig(target.host, target.port, info.deviceName, info.appVersion))
+                }
+                LanTransferUiState()
+            }
+            return
+        }
         val target = try {
             LanTransferClient.parseAndValidateLanUrl(rawUrl)
         } catch (error: IllegalArgumentException) {
