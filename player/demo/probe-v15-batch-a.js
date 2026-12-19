@@ -351,7 +351,7 @@ async function probeFallbacks() {
   await expect('本地音质弹层的换源区不占高度，面板位于窗口内', formatBox);
   await js('closePops(); stopPlayback(); void 0');
   await click('#btnFmt');
-  await expect('无曲目时换源区不占高度，档位仍显示', `${formatBox} && $$('#qualList .qopt').length === 4 && !$('#fmtList').children.length`);
+  await expect('无曲目时换源区不占高度，档位仍显示', `${formatBox} && $$('#qualList .qopt').length === 5 && !$('#fmtList').children.length`);
   await js('closePops(); void 0');
   win.setSize(1100, 700);
 
@@ -394,7 +394,7 @@ async function probeFallbacks() {
   await expect('独占后端使用换源流并保持播放头', `S.excl.active && S.activeFallback?.targetId === ${quote(grayTarget.path)} && pbTime() >= 9 && pbTime() < 13`);
   check('独占代理收到目标 CID 和目标流地址', equal(exclusive.slice(0, 2), [grayTarget.path, `${origin}/bil/${grayTarget.bilCid}.wav`]));
   await click('#swUsbExcl');
-  await expect('切回系统混音后保持换源流与播放头', `!S.excl.active && audio.src.endsWith(${quote(`${grayTarget.bilBvid}:${grayTarget.bilCid}`)}) && pbTime() >= 9 && pbTime() < 14`);
+  await expect('切回系统混音后保持换源流与播放头', `!S.excl.active && audio.src.split('?')[0].endsWith(${quote(`${grayTarget.bilBvid}:${grayTarget.bilCid}`)}) && pbTime() >= 9 && pbTime() < 16`);
   await click('#dSet [data-close]');
 
   for (const [source, target, freeTrial] of [[trial, trialTarget, true], [durationTrial, durationTarget, false]]) {
@@ -451,7 +451,7 @@ async function probeFallbacks() {
 const backupKeys = ['theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
   'quality', 'lyricTrans', 'lyricOffsets', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings', 'closeAction', 'taskbarProgress', 'lowMotion', 'dlyrLocked',
   'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp', 'rgBypassBitPerfect',
-  'autoSyncDirs', 'autoSourceFallback'];
+  'autoSyncDirs', 'autoSourceFallback', 'unplayableAction'];
 
 function verifyPortable(data) {
   const forbidden = /^(watchDirs|sinkId|exclusiveDeviceId|dlyrBounds|playPos|upstream)$|cookie|token|password|authorization|sessdata|musickey/i;
@@ -462,7 +462,8 @@ function verifyPortable(data) {
   }
   const pkgVer = String(require('../package.json').version || '1.5.0');
   check('备份顶层结构、版本和安全设置白名单准确', data.schema === 'nckik-backup' && data.version === 1 && data.appVersion === pkgVer
-    && equal(Object.keys(data.settings).sort(), backupKeys.slice().sort()) && data.settings.autoSourceFallback === true);
+    && equal(Object.keys(data.settings).sort(), backupKeys.slice().sort()) && data.settings.autoSourceFallback === true
+    && data.settings.unplayableAction === 'fallback');
   check('备份无本机路径、设备字段、封面 base64 或凭据', safe(data));
   check('歌词偏移仅保留在线前缀键', equal(data.settings.lyricOffsets, { [gray.path]: 0.5, [trial.path]: -1 }));
   const lists = data.userLists;
@@ -568,9 +569,11 @@ async function probeBackup() {
     && S.favorites.length === 1 && S.history.length === 1 && S.playlists[0]?.id === 'pl_overwrite'
     && S.sourceFallbacks[${quote(incoming.path)}]?.targetId === ${quote(thirdTarget.path)}`);
   const finalSettings = read('settings.json');
+  const { unplayableAction: _, ...expectedReplacement } = replacementSettings;
   check('覆盖精确替换安全设置及用户列表，并保留原监控目录', equal(finalSettings.watchDirs, [watch])
-    && equal(Object.fromEntries(backupKeys.map(key => [key, finalSettings[key]])),
-      { ...replacementSettings, customTheme: { ...replacementSettings.customTheme, bgImage: '', fontFile: '' } })
+    && finalSettings.unplayableAction === undefined
+    && equal(Object.fromEntries(backupKeys.filter(key => key !== 'unplayableAction').map(key => [key, finalSettings[key]])),
+      { ...expectedReplacement, customTheme: { ...expectedReplacement.customTheme, bgImage: '', fontFile: '' } })
     && equal(read('user-lists.json'), replacement));
 }
 

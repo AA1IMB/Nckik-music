@@ -275,7 +275,7 @@ class ThemeAndCodecTest {
         val keys = """
             theme glassStyle customTheme volume shuffle repeat muted lat lon city globalKeys quality lyricTrans lyricOffsets
             closeAction taskbarProgress lowMotion dlyrLocked dlyrStyle keyMap usbExclusive gapless replayGain
-            rgPreamp rgBypassBitPerfect autoSyncDirs autoSourceFallback bilAutoLyric bilLyricBindings lyricBindings
+            rgPreamp rgBypassBitPerfect autoSyncDirs autoSourceFallback unplayableAction bilAutoLyric bilLyricBindings lyricBindings
         """.trim().split(Regex("\\s+"))
         assertEquals(keys, PlaylistCodec.BACKUP_SETTINGS_ALLOWLIST)
         val all = JsonObject(PlaylistCodec.DEFAULT_BACKUP_SETTINGS + obj("""{"sinkId":"device","cookie":"private","watchDirs":[]}"""))

@@ -2,6 +2,15 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [2.0.0] - 2026-12-20
+
+### Windows 与 Android 同步正式发布
+
+- **跨端备份**统一不可播放策略，`unplayableAction` 支持换源（`fallback`）和跳过（`skip`），同时保留旧版 `autoSourceFallback`。两端可通过文件或局域网迁移主题、音质、配词与歌词偏移。
+- **Windows** 将 WASAPI 原生引擎同步至 2.0.0。音质浮层新增「信号链路」，显示系统混音、独占输出、软件音量、ReplayGain 增益或位完美直通及旁路状态。
+- **Android** 将截至 beta.9 的功能纳入正式版，涵盖多音源账号与歌单、CUE 分轨、逐字与悬浮歌词、双玻璃主题、本机字体与背景、USB 双引擎、信号链路、在线缓存和桌面小组件。
+- **安全与持续集成**补充 Windows DPAPI、Android Keystore AES-GCM、可选授权与本机素材脱敏说明。协议测试覆盖新旧策略兼容，CI 检查共享黄金向量、桌面 Node 测试、Android 单测、Release Lint 和 arm64-v8a APK 的 10 MiB 上限。
+
 ## [android-v1.9.0-beta.9] - 2026-12-20
 
 ### Added（新增）

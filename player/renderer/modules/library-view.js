@@ -29,6 +29,23 @@ function registerQualitySource(def) {
 window.registerQualitySource = registerQualitySource;
 const qualitySourceOf = k => (k ? QUALITY_SOURCES.find(s => s.match(k)) || null : null);
 
+function audioPathText(track) {
+  const exclusive = !!S.excl?.active;
+  const info = exclusive && S.excl.info;
+  const rg = playbackRg(track, exclusive);
+  const path = [exclusive ? 'WASAPI 独占' : '系统混音（Web Audio）'];
+  if (info?.bitPerfect) {
+    path.push('Bit-Perfect 直通');
+  } else if (exclusive && (S.settings.muted || S.settings.volume < 0.999)) {
+    path.push('软件音量');
+  }
+  if (rg.active && !info?.bitPerfect) {
+    const db = info?.rgGain > 0 ? 20 * Math.log10(info.rgGain) : rg.db;
+    path.push('ReplayGain ' + db.toFixed(1) + ' dB（' + (rg.mode === 'album' ? '专辑' : '单曲') + '）');
+  }
+  return path.join(' · ') + (rg.bypassed ? '（已旁路 ReplayGain）' : '');
+}
+
 function renderFmtPopover() {
   renderQualityList();
   const original = curTrack();
@@ -55,6 +72,7 @@ function renderFmtPopover() {
   const duration = k === original ? k.duration : pbDuration() || k.duration;
   rows.push(['时长', duration ? fmt(duration) : '未知']);
   rows.push(['歌词', S.lyricSrc || '无']);
+  rows.push(['信号链路', audioPathText(original)]);
   if (S.excl && S.excl.active && S.excl.info) {
     const xi = S.excl.info;
     rows.push(['输出链路', `WASAPI 独占（${xi.driverMode === 'timer' ? '定时' : '事件驱动'}）`]);

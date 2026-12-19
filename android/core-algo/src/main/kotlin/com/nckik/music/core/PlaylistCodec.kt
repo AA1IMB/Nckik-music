@@ -27,7 +27,7 @@ object PlaylistCodec {
         "theme", "glassStyle", "customTheme", "volume", "shuffle", "repeat", "muted", "lat", "lon", "city", "globalKeys",
         "quality", "lyricTrans", "lyricOffsets", "closeAction", "taskbarProgress", "lowMotion",
         "dlyrLocked", "dlyrStyle", "keyMap", "usbExclusive", "gapless", "replayGain", "rgPreamp",
-        "rgBypassBitPerfect", "autoSyncDirs", "autoSourceFallback", "bilAutoLyric", "bilLyricBindings", "lyricBindings",
+        "rgBypassBitPerfect", "autoSyncDirs", "autoSourceFallback", "unplayableAction", "bilAutoLyric", "bilLyricBindings", "lyricBindings",
     )
 
     private val bilTrackId = Regex("""bil:BV[0-9A-Za-z]{10}(?::\d+)?""")
@@ -558,6 +558,7 @@ object PlaylistCodec {
         "theme" to setOf("auto", "dark", "light"), "glassStyle" to setOf("frosted", "liquid"),
         "repeat" to setOf("off", "one", "all"),
         "quality" to setOf("standard", "higher", "exhigh", "lossless", "hires"), "closeAction" to setOf("exit", "tray"),
+        "unplayableAction" to setOf("fallback", "skip"),
         "replayGain" to setOf("off", "track", "album"),
     )
     private val settingRanges = mapOf("volume" to 0.0..1.0, "lat" to -89.9..89.9, "lon" to -180.0..180.0, "rgPreamp" to -6.0..6.0)
@@ -620,6 +621,7 @@ object PlaylistCodec {
         put("rgBypassBitPerfect", true)
         put("autoSyncDirs", true)
         put("autoSourceFallback", false)
+        put("unplayableAction", "skip")
         put("bilAutoLyric", true)
         put("bilLyricBindings", emptyObject)
         put("lyricBindings", emptyObject)
@@ -934,6 +936,10 @@ object PlaylistCodec {
                 val default = defaultSettings[key]
                 if (default == null) settings.remove(key) else settings[key] = default
             }
+        }
+        // 旧备份只带布尔开关，不能让本机或覆盖模式的默认枚举遮蔽它。
+        if ("autoSourceFallback" in incoming && "unplayableAction" !in incoming) {
+            settings.remove("unplayableAction")
         }
         settings.putAll(incoming)
         if (mode == "merge" && "customTheme" in incoming) {

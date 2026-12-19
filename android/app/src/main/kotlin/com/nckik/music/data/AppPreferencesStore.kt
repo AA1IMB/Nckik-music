@@ -251,6 +251,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         put("rgPreamp", settings.rgPreamp)
         put("gapless", settings.gapless)
         put("lowMotion", settings.lowMotion)
+        put("unplayableAction", settings.trackAction.id)
         put("autoSourceFallback", settings.trackAction == UnplayableTrackAction.Fallback)
         put("lyricTrans", settings.lyricShowTranslation)
         if (offsets.isNotEmpty()) put("lyricOffsets", buildJsonObject {
@@ -294,7 +295,10 @@ class AppPreferencesStore internal constructor(private val directory: File) {
                 else -> current.streamQuality
             },
             playMode = mode,
-        ).withTrackAction(UnplayableTrackAction.fromSetting(null, value("autoSourceFallback")?.booleanOrNull ?: current.autoFallback))
+        ).withTrackAction(UnplayableTrackAction.fromSetting(
+            value("unplayableAction")?.content,
+            value("autoSourceFallback")?.booleanOrNull ?: current.autoFallback,
+        ))
     }
 
     internal fun bindLocalTracks(lists: UserLists, tracks: List<LocalTrack>): UserLists =

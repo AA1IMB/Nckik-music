@@ -345,7 +345,7 @@
     'theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
     'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
     'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
-    'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings'
+    'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback', 'unplayableAction', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings'
   ]);
 
   const onlineTrackId = /^(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*$/i;
@@ -354,6 +354,7 @@
   const backupSettingEnums = {
     theme: ['auto', 'dark', 'light'], glassStyle: ['frosted', 'liquid'], repeat: ['off', 'one', 'all'],
     quality: ['standard', 'higher', 'exhigh', 'lossless', 'hires'], closeAction: ['exit', 'tray'],
+    unplayableAction: ['fallback', 'skip'],
     replayGain: ['off', 'track', 'album']
   };
   const backupSettingRanges = { volume: [0, 1], lat: [-89.9, 89.9], lon: [-180, 180], rgPreamp: [-6, 6] };
@@ -566,6 +567,10 @@
     const settings = { ...current };
     if (mode === 'overwrite') {
       for (const key of BACKUP_SETTINGS_ALLOWLIST) settings[key] = defaultSettings[key];
+    }
+    // 旧备份只带布尔开关，不能让本机或覆盖模式的默认枚举遮蔽它。
+    if (Object.hasOwn(incoming, 'autoSourceFallback') && !Object.hasOwn(incoming, 'unplayableAction')) {
+      delete settings.unplayableAction;
     }
     Object.assign(settings, incoming);
     if (mode === 'merge' && Object.hasOwn(incoming, 'customTheme')) {

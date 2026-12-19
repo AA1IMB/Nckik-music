@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { createContext, runInContext } from 'node:vm';
 
 const require = createRequire(import.meta.url);
+const appVersion = require('../package.json').version;
 const lyrics = require('../core/lyrics.js');
 const replaygain = require('../core/replaygain.js');
 const playlist = require('../core/playlist-codec.js');
@@ -293,7 +294,7 @@ group('歌单编解码与备份', () => {
   });
   eq('拒绝含凭据的封面地址', normalizeUserLists({ favorites: [{ ...track, coverUrl: 'https://a:b@img.example/cover.jpg' }] }).favorites[0].coverUrl, undefined);
 
-  const defaultSettings = { muted: false, shuffle: false, repeat: 'off', theme: 'auto', lyricOffsets: {},
+  const defaultSettings = { muted: false, autoSourceFallback: false, shuffle: false, repeat: 'off', theme: 'auto', lyricOffsets: {},
     customTheme: theme.DEFAULT_CUSTOM_THEME };
   const options = { defaultSettings, normalizeKeyMap, normalizeDlyrStyle, hashFn: value => createHash('sha256').update(value).digest('hex') };
   const local = { path: localPath, title: '本地', artist: '歌手', duration: 80 };
@@ -315,6 +316,22 @@ group('歌单编解码与备份', () => {
     }
   };
   const backup = createBackup(source, options);
+  for (const action of ['fallback', 'skip']) {
+    const settings = { unplayableAction: action, autoSourceFallback: action === 'fallback' };
+    const encoded = createBackup({ ...source, settings }, options);
+    const restored = decodeBackup(JSON.stringify(encoded), options).settings;
+    eq('不可播放策略往返：' + action, [restored.unplayableAction, restored.autoSourceFallback], [action, settings.autoSourceFallback]);
+  }
+  for (const mode of ['merge', 'overwrite']) {
+    const previous = { ...defaultSettings, unplayableAction: 'skip' };
+    const legacy = mergeBackupSettings(previous, { autoSourceFallback: true }, mode, previous);
+    eq('旧备份布尔开关优先于本机策略：' + mode, [legacy.unplayableAction, legacy.autoSourceFallback], [undefined, true]);
+  }
+  for (const invalid of ['repeat', true, null]) {
+    const settings = { unplayableAction: invalid };
+    eq('导出过滤无效策略：' + invalid, Object.hasOwn(createBackup({ ...source, settings }, options).settings, 'unplayableAction'), false);
+    throws('导入拒绝无效策略：' + invalid, () => decodeBackup(JSON.stringify({ ...backup, settings }), options), /设置值无效/);
+  }
   const portable = backup.userLists.favorites[0];
   eq('可移植备份 schema、版本与导出时间', [backup.schema, backup.version, backup.exportedAt], ['nckik-backup', 1, 1000]);
   eq('备份使用允许键并拒绝设备、凭据及监视目录', Object.keys(backup.settings).every(k => BACKUP_SETTINGS_ALLOWLIST.includes(k)) &&
@@ -433,15 +450,15 @@ group('跨端玻璃材质、Hi-Res 与全来源配词记忆互通', () => {
   const disabled = { disabled: true, updatedAt: 30 };
 
   // 主题文件支持携带液态玻璃材质并在默认毛玻璃时保持向后兼容
-  const liquidJson = theme.encodeThemeFile({ preset: 'oled' }, '1.7.6', 'liquid');
+  const liquidJson = theme.encodeThemeFile({ preset: 'oled' }, appVersion, 'liquid');
   eq('导出液态玻璃主题携带 glassStyle', JSON.parse(liquidJson).glassStyle, 'liquid');
   eq('解包主题文件同时读取材质', theme.decodeThemePackage(liquidJson).glassStyle, 'liquid');
-  eq('默认毛玻璃导出不冗余写出 glassStyle', Object.hasOwn(JSON.parse(theme.encodeThemeFile({ preset: 'oled' }, '1.7.6', 'frosted')), 'glassStyle'), false);
+  eq('默认毛玻璃导出不冗余写出 glassStyle', Object.hasOwn(JSON.parse(theme.encodeThemeFile({ preset: 'oled' }, appVersion, 'frosted')), 'glassStyle'), false);
   throws('拒绝非法主题材质', () => theme.decodeThemePackage('{"schema":"nckik-theme","version":1,"theme":{},"glassStyle":"crystal"}'), /glassStyle/);
 
   // 备份支持 glassStyle、quality=hires 与全来源 lyricBindings（含本地路径指纹脱敏与回绑）
   const backup = createBackup({
-    appVersion: '1.7.6', exportedAt: 2000,
+    appVersion, exportedAt: 2000,
     settings: {
       glassStyle: 'liquid', quality: 'hires',
       lyricBindings: { [localPath]: bound, 'ne:998': disabled, 'qq:00112233': bound, 'C:\\未入库.flac': bound }

@@ -47,8 +47,10 @@ function registerBackupThemeIpc(ctx) {
 
   async function exportBackup() {
     await waitForJSONWrites(backupProfilePaths);
+    const settings = normalizeSettings(readBackupProfile(settingsPath, {}));
+    settings.unplayableAction = settings.autoSourceFallback ? 'fallback' : 'skip';
     return createBackup({
-      appVersion: APP_VERSION, exportedAt: Date.now(), settings: normalizeSettings(readBackupProfile(settingsPath, {})),
+      appVersion: APP_VERSION, exportedAt: Date.now(), settings,
       userLists: readBackupProfile(userListsPath, null), library: readBackupLibrary()
     }, backupOptions);
   }
@@ -60,6 +62,11 @@ function registerBackupThemeIpc(ctx) {
     const lists = normalizeUserLists(readBackupProfile(userListsPath, null));
     const library = readBackupLibrary();
     const settings = mergeBackupSettings(current, payload.settings, mode, DEFAULT_SETTINGS);
+    // 桌面播放与开关仍以布尔值为准，枚举只在备份边界转换。
+    if (payload.settings.unplayableAction) {
+      settings.autoSourceFallback = payload.settings.unplayableAction === 'fallback';
+    }
+    delete settings.unplayableAction;
     if (settings.lyricBindings) {
       settings.lyricBindings = bindBackupLyricBindings(settings.lyricBindings, library, backupOptions.hashFn);
     }

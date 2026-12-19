@@ -119,6 +119,28 @@ class AppPreferencesIntegrationTest {
     }
 
     @Test
+    fun backupPrefersExplicitActionAndDiscardsUnknownValues() {
+        for (action in listOf("fallback", "skip")) {
+            val backup = PlaylistCodec.createBackup("2.0.0", 1, buildJsonObject {
+                put("unplayableAction", action)
+                put("autoSourceFallback", action != "fallback")
+            })
+            store.importBackupJson(backup.toString(), emptyList())
+            assertEquals(action, store.loadSettings().unplayableAction)
+            val exported = decodeAndroidBackup(store.exportBackupJson(emptyList())).getValue("settings").jsonObject
+            assertEquals(JsonPrimitive(action), exported["unplayableAction"])
+            assertEquals(JsonPrimitive(action == "fallback"), exported["autoSourceFallback"])
+        }
+        val invalid = PlaylistCodec.createBackup("2.0.0", 1, buildJsonObject {
+            put("unplayableAction", "repeat")
+            put("autoSourceFallback", true)
+        })
+        assertFalse("unplayableAction" in invalid.getValue("settings").jsonObject)
+        store.importBackupJson(invalid.toString(), emptyList())
+        assertEquals("fallback", store.loadSettings().unplayableAction)
+    }
+
+    @Test
     fun oldBackupCanSwitchBothWaysWithoutErasingOtherOffsets() {
         store.saveSettings(custom)
         for (enabled in listOf(true, false)) {
