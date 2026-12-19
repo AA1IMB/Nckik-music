@@ -6,9 +6,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -41,43 +39,34 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -93,8 +82,6 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
-
-private data class LyricSlot(val lineIndex: Int, val gap: Lyrics.Gap? = null)
 
 // 只在点击时读取坐标，滚动时更新引用无需触发重组。
 private class LyricCoordinates {
@@ -128,26 +115,13 @@ internal fun computeLyricScrollDelta(
     return item.offset - collapsingHeight + targetHeight / 2f - anchorOffset
 }
 
-internal fun lyricUnsungAlpha(
-    highlight: Float,
-    rowOpacity: Float = 1f,
-    inactiveAlpha: Float = 0.64f,
-): Float {
-    val h = highlight.coerceIn(0f, 1f)
-    // 让最终屏幕亮度（unsungAlpha * rowOpacity）沿 [0.56 -> inactiveAlpha] 精确线性单调过渡，消除任意距离行下的回升或下探。
-    val desiredScreenBrightness = inactiveAlpha + (0.56f - inactiveAlpha) * h
-    return (desiredScreenBrightness / rowOpacity.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
-}
+private const val HighlightThreshold = .001f
 
-internal fun computeLyricWipeTarget(
-    selected: Boolean,
-    textLength: Int,
-    activeProgress: Float,
-    frozenProgress: Float,
-): Float {
-    val maxLen = textLength.coerceAtLeast(0).toFloat()
-    // 离开激活态时冻结在退场瞬间的实际进度，不再强行补满整句导致未唱区域骤亮闪白。
-    return if (selected) activeProgress.coerceIn(0f, maxLen) else frozenProgress.coerceIn(0f, maxLen)
+internal fun lyricUnsungAlpha(highlight: Float, rowOpacity: Float): Float {
+    val h = highlight.coerceIn(0f, 1f)
+    if (h == 0f) return 1f
+    // 已唱与未唱的屏幕亮度差为 0.44 * h。直接跟随实际行透明度，距离变化时无需重算退场终点。
+    return 1f - .44f * h / maxOf(h, rowOpacity)
 }
 
 private val interludeEnter = expandVertically(
@@ -185,6 +159,8 @@ fun LyricsStream(
     onMatchOnlineLyrics: (() -> Unit)? = null,
     playing: Boolean = false,
     readPositionSec: (() -> Double?)? = null,
+    trackId: String? = null,
+    seekRevision: Long = 0L,
     topBlockedHeight: Dp = 0.dp,
     bottomBlockedHeight: Dp = 0.dp,
 ) {
@@ -206,30 +182,12 @@ fun LyricsStream(
     }
 
     val tokens = LocalNckikTheme.current
-    val active = remember(lines, positionSec) { Lyrics.findActiveLyricIndex(lines, positionSec) }
-    val slots = remember(lines, clipStartSec) {
-        buildList {
-            val first = lines.first().t
-            if (first - clipStartSec > 3.0) {
-                add(LyricSlot(-1, Lyrics.Gap(-1, clipStartSec, first, 0)))
-            }
-            lines.forEachIndexed { index, line ->
-                add(LyricSlot(index))
-                val end = line.chars?.lastOrNull()?.t1 ?: return@forEachIndexed
-                Lyrics.findLyricGap(lines, index, end)?.takeIf { it.index == index }?.let {
-                    add(LyricSlot(index, it))
-                }
-            }
-        }
-    }
-    val lineSlots = remember(slots) { slots.indices.filter { slots[it].gap == null } }
-    val gapSlots = remember(slots) { slots.indices.filter { slots[it].gap != null } }
-    // 直接用空档的实际边界判定，保留核心算法给普通歌词的 40 毫秒提前量。
-    val activeGap = gapSlots.lastOrNull { slot ->
-        val gap = checkNotNull(slots[slot].gap)
-        positionSec >= gap.from && positionSec < gap.to
-    }
-    val target = activeGap ?: lineSlots[active.coerceAtLeast(0)]
+    val timeline = remember(lines, clipStartSec) { LyricTimeline(lines, clipStartSec) }
+    val slots = timeline.slots
+    val clock = rememberLyricClock(timeline, trackId, seekRevision, positionSec, playing, lowMotion, readPositionSec)
+    // 组合只观察行号。帧时间仅在正在显示的歌词或间奏绘制时读取。
+    val activeSlot = clock.activeSlot
+    val target = if (activeSlot >= 0) activeSlot else timeline.firstLineSlot
     val focusLine = slots[target].lineIndex
     val lyricStyle = MaterialTheme.typography.headlineSmall.copy(
         fontSize = 28.sp * tokens.fontScale,
@@ -291,7 +249,7 @@ fun LyricsStream(
         val edgeCache = if (useEdgeShader) remember { ProgressiveEdgeEffectCache() } else null
         val density = LocalDensity.current
         val edgeFadePx = with(density) { 40.dp.toPx() }
-        val edgeBlurPx = with(density) { 5.dp.toPx() }
+        val edgeBlurPx = with(density) { 5.dp.toPx() } * tokens.blurScale
         val lyricsEdgeModifier = if (Build.VERSION.SDK_INT >= 33 && edgeCache != null) {
             // 单通道原位渐进模糊 + 渐隐，避免双层叠画或底色遮罩造成上下染色条。
             Modifier.graphicsLayer {
@@ -346,55 +304,35 @@ fun LyricsStream(
                 val row = slots[slot]
                 val gap = row.gap
                 if (gap != null) {
-                    val gapActive = slot == activeGap
+                    val gapActive = slot == activeSlot
                     AnimatedVisibility(
                         visible = gapActive,
                         enter = if (lowMotion) EnterTransition.None else interludeEnter,
                         exit = if (lowMotion) ExitTransition.None else interludeExit,
                     ) {
                         Box(Modifier.fillMaxWidth().height(gapHeight), contentAlignment = Alignment.CenterStart) {
-                            LyricInterlude(gap, gapActive, positionSec, playing, readPositionSec, lowMotion, ink, lyricStyle)
+                            LyricInterlude(gap, slot, gapActive, clock, playing, lowMotion, ink, lyricStyle)
                         }
                     }
                     return@items
                 }
                 val index = row.lineIndex
                 val line = lines[index]
-                val selected = activeGap == null && index == active
+                val selected = slot == activeSlot
                 val distance = abs(index - focusLine).coerceAtMost(4)
                 val inactiveAlpha = if (browsing) .78f else .64f - (distance - 1).coerceAtLeast(0) * .075f
                 val targetAlpha = if (selected) 1f else inactiveAlpha
                 val targetScale = if (selected || lowMotion) 1f else .96f
-                val scale = if (lowMotion) targetScale else animateFloatAsState(
+                val scale = if (lowMotion) null else animateFloatAsState(
                     targetScale, NckikMotion.ReboundSpring, label = "歌词缩放",
-                ).value
-                val opacity = if (lowMotion) targetAlpha else animateFloatAsState(
+                )
+                val opacity = if (lowMotion) rememberUpdatedState(targetAlpha) else animateFloatAsState(
                     targetAlpha, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "歌词透明度",
-                ).value
-                val lift = if (lowMotion) 0.dp else animateDpAsState(
-                    if (selected) (-2).dp else 0.dp, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "歌词位移",
-                ).value
+                )
                 val targetHighlight = if (selected) 1f else 0f
-                val highlight = if (lowMotion) targetHighlight else animateFloatAsState(
+                val highlight = if (lowMotion) rememberUpdatedState(targetHighlight) else animateFloatAsState(
                     targetHighlight, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "逐字高亮透明度",
-                ).value
-                val blurRadius = if (Build.VERSION.SDK_INT >= 31 && tokens.blurScale > 0f) {
-                    val targetBlur = if (selected || browsing || lowMotion) 0.dp else
-                        (.35f + (distance - 1).coerceAtLeast(0) * .48f).dp * tokens.blurScale
-                    if (lowMotion) targetBlur else animateDpAsState(
-                        targetBlur, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "歌词模糊",
-                    ).value
-                } else 0.dp
-                // 量化模糊半径并缓存 RenderEffect，避免动态插拔 Modifier.blur 触发 RenderNode 重建闪烁。
-                val blurQuarterPx = if (Build.VERSION.SDK_INT >= 31) {
-                    (with(density) { blurRadius.toPx() } * 4f).roundToInt().coerceAtLeast(0)
-                } else 0
-                val rowBlurEffect = remember(blurQuarterPx) {
-                    if (Build.VERSION.SDK_INT >= 31 && blurQuarterPx >= 2) {
-                        val px = blurQuarterPx / 4f
-                        BlurEffect(px, px, TileMode.Decal)
-                    } else null
-                }
+                )
                 val nextTime = lines.getOrNull(index + 1)?.t ?: (clipStartSec + durationSec)
                 val rowLayout = remember { LyricCoordinates() }
                 val seekToLine by rememberUpdatedState {
@@ -426,21 +364,20 @@ fun LyricsStream(
                         .padding(vertical = NckikSpacing.sm)
                         .graphicsLayer {
                             transformOrigin = TransformOrigin(0f, .5f)
-                            scaleX = scale
-                            scaleY = scale
-                            alpha = opacity
-                            translationY = lift.toPx()
-                            clip = false
-                            renderEffect = rowBlurEffect
+                            val factor = scale?.value ?: 1f
+                            scaleX = factor
+                            scaleY = factor
+                            alpha = opacity.value
+                            val h = highlight.value
+                            translationY = if (lowMotion) 0f else (-2).dp.toPx() * h
+                            // 复用行图层隔离文字遮罩。模糊只在列表边缘应用，避免逐行更换嵌套的渲染效果。
+                            compositingStrategy = if (!lowMotion && (selected || h > HighlightThreshold)) {
+                                CompositingStrategy.Offscreen
+                            } else CompositingStrategy.ModulateAlpha
                         },
                     verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
                 ) {
-                    if (selected || highlight > .001f) {
-                        ActiveLyric(line, selected, positionSec, nextTime, lowMotion, ink, lyricStyle, highlight, opacity, inactiveAlpha)
-                    } else {
-                        // 与活跃态保持完全一致的 Bold 字重与满透明度 ink，切出活跃态时零字重跳变、零亮度闪烁。
-                        Text(line.text, color = ink, style = lyricStyle, textAlign = TextAlign.Start)
-                    }
+                    LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, lyricStyle, highlight, opacity)
                     line.tr?.takeIf(String::isNotBlank)?.let { translation ->
                         Text(
                             translation,
@@ -454,33 +391,24 @@ fun LyricsStream(
     }
 }
 
+private class InterludeFrame {
+    var progress = Lyrics.GapProgress(0.0, 0.0)
+    var breath: Float? = null
+}
+
 @Composable
 private fun LyricInterlude(
     gap: Lyrics.Gap,
+    slot: Int,
     active: Boolean,
-    positionSec: Double,
+    clock: LyricClock,
     playing: Boolean,
-    readPositionSec: (() -> Double?)?,
     lowMotion: Boolean,
     ink: Color,
     style: TextStyle,
 ) {
-    var lastPosition by remember(gap) { mutableDoubleStateOf(gap.from) }
-    var lastBreath by remember(gap) { mutableStateOf<Float?>(null) }
-    val position = if (active && playing && readPositionSec != null) {
-        var framePosition by remember(gap, readPositionSec) { mutableStateOf<Double?>(null) }
-        LaunchedEffect(gap, readPositionSec) {
-            while (true) withFrameNanos {
-                // 跳转时逐帧时钟可能先于界面状态越界，保留上一帧进度。
-                val time = readPositionSec()
-                if (time == null || (time >= gap.from && time < gap.to)) framePosition = time
-            }
-        }
-        framePosition ?: positionSec
-    } else if (active) positionSec else lastPosition
-    val progress = Lyrics.computeGapProgress(position, gap.from, gap.to)
-    val fill = (progress.percent / 100).toFloat()
-    val breath = if (!active) lastBreath else if (playing && !lowMotion) {
+    val frame = remember(gap) { InterludeFrame() }
+    val breath = if (active && playing && !lowMotion) {
         val transition = rememberInfiniteTransition(label = "间奏呼吸")
         transition.animateFloat(
             initialValue = 0f,
@@ -490,144 +418,99 @@ private fun LyricInterlude(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "间奏呼吸相位",
-        ).value
+        )
     } else null
-    if (active) SideEffect {
-        // 退场时冻结最后显示的进度和呼吸相位，仅由外层过渡控制淡出与收起。
-        lastPosition = position
-        lastBreath = breath
-    }
-    Box(Modifier.graphicsLayer { alpha = progress.opacity.toFloat() }) {
-        Box(Modifier.graphicsLayer {
+    Text(
+        "…", color = ink, style = style,
+        modifier = Modifier.graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
             transformOrigin = TransformOrigin(0f, .5f)
-            alpha = breath?.let { .35f + .65f * it } ?: 1f
-            val scale = breath?.let { .88f + .26f * it } ?: 1f
+            if (active) frame.breath = breath?.value
+            alpha = frame.breath?.let { .35f + .65f * it } ?: 1f
+            val scale = frame.breath?.let { .88f + .26f * it } ?: 1f
             scaleX = scale
             scaleY = scale
-        }) {
-            Text(
-                "…", color = ink.copy(alpha = .32f), style = style,
-                modifier = Modifier.drawWithContent {
-                    clipRect(left = size.width * fill) { this@drawWithContent.drawContent() }
-                },
+        }.drawWithContent {
+            drawContent()
+            if (active) clock.positionFor(slot)?.let {
+                frame.progress = Lyrics.computeGapProgress(it, gap.from, gap.to)
+            }
+            val fill = (frame.progress.percent / 100).toFloat()
+            val opacity = frame.progress.opacity.toFloat()
+            drawLyricGradient(
+                0f, size.height, lyricMaskEdge(0f, size.width, fill, rtl = false),
+                rtl = false, sungAlpha = opacity, unsungAlpha = opacity * .32f,
             )
-            Text(
-                "…", color = ink, style = style,
-                modifier = Modifier.clearAndSetSemantics { }.drawWithContent {
-                    clipRect(right = size.width * fill) {
-                        this@drawWithContent.drawContent()
-                    }
-                },
-            )
-        }
-    }
+        },
+    )
 }
 
 @Composable
-private fun ActiveLyric(
+private fun LyricText(
     line: LyricLine,
+    slot: Int,
     selected: Boolean,
-    position: Double,
+    clock: LyricClock,
     nextTime: Double,
     lowMotion: Boolean,
     ink: Color,
     style: TextStyle,
-    highlight: Float,
-    rowOpacity: Float,
-    inactiveAlpha: Float,
+    highlight: State<Float>,
+    rowOpacity: State<Float>,
 ) {
-    val chars = line.chars
-    val charOffsets = remember(line) {
-        if (chars != null && chars.joinToString("") { it.c } == line.text) {
-            chars.runningFold(0) { offset, char -> offset + char.c.length }
-        } else emptyList()
-    }
-    val rawProgress = when {
-        lowMotion -> line.text.length.toFloat()
-        chars.isNullOrEmpty() -> {
-            val span = (nextTime - line.t).coerceAtLeast(.1)
-            (((position - line.t) / span).coerceIn(0.0, 1.0) * line.text.length).toFloat()
-        }
-        charOffsets.isEmpty() -> (Lyrics.computeLineProgress(chars, position) * line.text.length / 100).toFloat()
-        else -> {
-            val active = Lyrics.findActiveLyricChar(chars, position)
-            val index = active.chIdx.coerceIn(0, chars.size)
-            val start = charOffsets[index]
-            val end = charOffsets.getOrElse(index + 1) { start }
-            (start + (end - start) * active.frac).toFloat()
-        }
-    }
-    var frozenWipe by remember(line.t, line.text) { mutableFloatStateOf(0f) }
-    val targetProgress = computeLyricWipeTarget(selected, line.text.length, rawProgress, frozenWipe)
-    val wipe by animateFloatAsState(
-        targetProgress,
-        tween(if (lowMotion || !selected) 0 else NckikMotion.PressDurationMs, easing = LinearEasing),
-        label = "歌词进度",
+    val wipe = remember(line) { LyricWipe(line) }
+    var layout by remember(line.text) { mutableStateOf<LyricMaskLayout?>(null) }
+    Text(
+        line.text,
+        color = ink,
+        style = style,
+        textAlign = TextAlign.Start,
+        onTextLayout = { layout = LyricMaskLayout(it) },
+        modifier = Modifier.drawWithContent {
+            drawContent()
+            if (lowMotion || line.text.isEmpty()) return@drawWithContent
+            val h = highlight.value
+            if (!selected && h <= HighlightThreshold) return@drawWithContent
+            val progress = wipe.drawProgress(if (selected) clock.positionFor(slot) else null, nextTime)
+            val unsungAlpha = lyricUnsungAlpha(h, rowOpacity.value)
+            if (unsungAlpha == 1f || progress >= line.text.length) return@drawWithContent
+            if (progress <= 0f) {
+                drawRect(Color.Black.copy(alpha = unsungAlpha), blendMode = BlendMode.DstIn)
+                return@drawWithContent
+            }
+            val band = layout?.lineAt(progress)
+            // 首帧排版结果尚不可用时，按整句比例过渡。已经唱完的折行不重复绘制。
+            val top = band?.top?.coerceIn(0f, size.height) ?: 0f
+            val bottom = band?.bottom?.coerceIn(top, size.height) ?: size.height
+            val edge = band?.edgeAt(progress) ?: lyricMaskEdge(0f, size.width, progress / line.text.length, rtl = false)
+            drawLyricGradient(top, bottom, edge, band?.rtl == true, 1f, unsungAlpha)
+            if (bottom < size.height) {
+                drawRect(
+                    Color.Black.copy(alpha = unsungAlpha),
+                    topLeft = Offset(0f, bottom),
+                    size = Size(size.width, size.height - bottom),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+        },
     )
-    SideEffect {
-        if (selected) frozenWipe = wipe
-    }
-    var layout by remember(line.text) { mutableStateOf<TextLayoutResult?>(null) }
-    val unsungColor = ink.copy(alpha = lyricUnsungAlpha(highlight, rowOpacity, inactiveAlpha))
-    val sungPath = remember { Path() }
-    Box {
-        // 底层仅绘制尚未唱到的区域（用 ClipOp.Difference 裁去已唱部分），避免两层文字重叠造成抗锯齿边缘加粗与卸载闪烁。
-        Text(
-            line.text,
-            color = unsungColor,
-            style = style,
-            textAlign = TextAlign.Start,
-            onTextLayout = { layout = it },
-            modifier = Modifier.drawWithContent {
-                val result = layout
-                if (result == null) {
-                    drawContent()
-                    return@drawWithContent
-                }
-                val offset = wipe.toInt().coerceIn(0, line.text.length)
-                if (offset >= line.text.length) return@drawWithContent
-                val fraction = (wipe - offset).coerceIn(0f, 1f)
-                if (offset == 0 && fraction <= 0f) {
-                    drawContent()
-                    return@drawWithContent
-                }
-                sungPath.reset()
-                if (offset > 0) sungPath.addPath(result.getPathForRange(0, offset))
-                if (fraction > 0f) {
-                    val bounds = result.getBoundingBox(offset)
-                    val distance = bounds.width * fraction
-                    val rtl = result.getBidiRunDirection(offset) == ResolvedTextDirection.Rtl
-                    val left = if (rtl) bounds.right - distance else bounds.left
-                    val right = if (rtl) bounds.right else bounds.left + distance
-                    sungPath.addRect(androidx.compose.ui.geometry.Rect(left, bounds.top, right, bounds.bottom))
-                }
-                clipPath(sungPath, clipOp = ClipOp.Difference) { this@drawWithContent.drawContent() }
-            },
-        )
-        // 上层以满透明度 ink 精确绘制已唱区域；播完整句后仅此层绘制一次，与非活跃态单层 Text 像素完全一致。
-        Text(
-            line.text,
-            color = ink,
-            style = style,
-            textAlign = TextAlign.Start,
-            modifier = Modifier.clearAndSetSemantics { }.drawWithContent {
-                val result = layout ?: return@drawWithContent
-                val offset = wipe.toInt().coerceIn(0, line.text.length)
-                if (offset >= line.text.length) {
-                    drawContent()
-                    return@drawWithContent
-                }
-                if (offset > 0) clipPath(result.getPathForRange(0, offset)) { this@drawWithContent.drawContent() }
-                val fraction = (wipe - offset).coerceIn(0f, 1f)
-                if (fraction > 0f) {
-                    val bounds = result.getBoundingBox(offset)
-                    val distance = bounds.width * fraction
-                    val rtl = result.getBidiRunDirection(offset) == ResolvedTextDirection.Rtl
-                    val left = if (rtl) bounds.right - distance else bounds.left
-                    val right = if (rtl) bounds.right else bounds.left + distance
-                    clipRect(left, bounds.top, right, bounds.bottom) { this@drawWithContent.drawContent() }
-                }
-            },
-        )
-    }
+}
+
+private fun DrawScope.drawLyricGradient(
+    top: Float,
+    bottom: Float,
+    edge: Float,
+    rtl: Boolean,
+    sungAlpha: Float,
+    unsungAlpha: Float,
+) {
+    if (bottom <= top) return
+    val sung = Color.Black.copy(alpha = sungAlpha)
+    val unsung = Color.Black.copy(alpha = unsungAlpha)
+    val brush = Brush.horizontalGradient(
+        colors = if (rtl) listOf(unsung, sung) else listOf(sung, unsung),
+        startX = edge - LyricFeatherPx,
+        endX = edge + LyricFeatherPx,
+    )
+    drawRect(brush, Offset(0f, top), Size(size.width, bottom - top), blendMode = BlendMode.DstIn)
 }

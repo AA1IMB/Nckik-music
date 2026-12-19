@@ -1,25 +1,28 @@
 package com.nckik.music.ui.components
 
+import com.nckik.music.core.Lyrics
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsOverlayTransitionTest {
     @Test
     fun inactiveHighlightTransitionsStrictlyMonotonicallyForAllDistances() {
-        // 覆盖浏览态（0.78）、紧邻行（0.64）、中距行（0.565）与远距行（0.42 / 0.415）的 21 帧连续亮度：
+        // 覆盖浏览态（0.78）、紧邻行（0.64）、中距行（0.565）与远距行（0.42 / 0.415），包括遮罩关闭的临界区。
         // 已唱区严格单调递减，未唱区沿 [0.56 -> inactiveAlpha] 严格单调过渡，零下探回升、零过冲闪白。
         for (inactiveAlpha in listOf(0.78f, 0.64f, 0.565f, 0.42f, 0.415f)) {
-            assertEquals(0.56f, lyricUnsungAlpha(1f, 1f, inactiveAlpha), 1e-4f)
-            assertEquals(1f, lyricUnsungAlpha(0f, inactiveAlpha, inactiveAlpha), 1e-4f)
+            assertEquals(0.56f, lyricUnsungAlpha(1f, 1f), 1e-4f)
+            assertEquals(1f, lyricUnsungAlpha(0f, inactiveAlpha), 1e-4f)
             val expectIncreasing = inactiveAlpha >= 0.56f
             var prevSung = Float.MAX_VALUE
             var prevUnsung: Float? = null
-            for (step in 20 downTo 0) {
-                val h = step / 20f
+            for (step in 2000 downTo 0) {
+                val h = step / 2000f
                 val rowOpacity = inactiveAlpha + (1f - inactiveAlpha) * h
                 val sungBrightness = 1f * rowOpacity
-                val unsungBrightness = lyricUnsungAlpha(h, rowOpacity, inactiveAlpha) * rowOpacity
+                val unsungBrightness = lyricUnsungAlpha(h, rowOpacity) * rowOpacity
+                assertEquals(inactiveAlpha + (.56f - inactiveAlpha) * h, unsungBrightness, 1e-5f)
                 assertTrue("已唱区应在 h=$h 处单调不增", sungBrightness <= prevSung + 1e-5f)
                 prevUnsung?.let { prev ->
                     if (expectIncreasing) {
@@ -35,9 +38,34 @@ class LyricsOverlayTransitionTest {
     }
 
     @Test
-    fun exitingLineFreezesWipeSnapshotInsteadOfSnappingFull() {
-        assertEquals(8f, computeLyricWipeTarget(selected = false, textLength = 8, activeProgress = 8f, frozenProgress = 8f), 1e-4f)
-        assertEquals(4.2f, computeLyricWipeTarget(selected = false, textLength = 8, activeProgress = 7.9f, frozenProgress = 4.2f), 1e-4f)
-        assertEquals(5.5f, computeLyricWipeTarget(selected = true, textLength = 8, activeProgress = 5.5f, frozenProgress = 4.2f), 1e-4f)
+    fun interruptedExitMatchesUnmaskedTextEvenIfOpacityIsStillAnimating() {
+        for (target in listOf(.415f, .565f, .64f, .78f)) {
+            for (step in 0..100) {
+                // 高亮先归零时，行透明度可能还在向新的距离目标过渡。
+                val opacity = target + (1f - target) * step / 100
+                assertEquals(1f, lyricUnsungAlpha(0f, opacity), 0f)
+                assertEquals(opacity, lyricUnsungAlpha(.001f, opacity) * opacity, .00045f)
+                assertEquals(opacity - .44f * .002f, lyricUnsungAlpha(.002f, opacity) * opacity, 1e-6f)
+            }
+        }
+        assertEquals(1f, lyricUnsungAlpha(0f, 0f), 0f)
+    }
+
+    @Test
+    fun exitingLineFreezesLastDrawEvenBeforeSelectionRecomposes() {
+        val line = Lyrics.Line(0.0, "一二三四五六七八")
+        val clock = LyricClock(LyricTimeline(listOf(line, Lyrics.Line(1.0, "下一行")), 0.0), .90)
+        val wipe = LyricWipe(line)
+        val oldSnapshot = wipe.drawProgress(clock.positionFor(0), 1.0)
+        clock.update(.951, playing = true)
+        val rendered = wipe.drawProgress(clock.positionFor(0), 1.0)
+        assertTrue(rendered > oldSnapshot && rendered < line.text.length)
+        // 40 毫秒提前切行，旧行最后一帧不能被时钟补满，也不能退回上一轮重组值。
+        clock.update(.961, playing = true)
+        assertEquals(1, clock.activeSlot)
+        assertNull(clock.positionFor(0))
+        assertEquals(rendered, wipe.drawProgress(clock.positionFor(0), 1.0), 0f)
+        assertEquals(rendered, wipe.drawProgress(null, 1.0), 0f)
+        assertEquals(1.6f, wipe.drawProgress(.2, 1.0), 1e-5f)
     }
 }

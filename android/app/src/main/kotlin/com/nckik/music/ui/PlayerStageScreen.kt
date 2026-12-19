@@ -518,7 +518,7 @@ private fun MorphingStage(
     rhythmFrame: () -> RhythmFrame,
     favorite: Boolean,
     controlsAlpha: Float,
-    readLyricPositionSec: (String) -> Double?,
+    readLyricPositionSec: (String, Long) -> Double?,
     externalAudioConnected: Boolean,
     onOutput: () -> Unit,
     onSourceAccount: () -> Unit,
@@ -546,8 +546,9 @@ private fun MorphingStage(
     val playback = state.playback
     val track = playback.currentTrack
     val trackId = track?.id
-    val readPositionSec = remember(trackId, readLyricPositionSec) {
-        trackId?.let { id -> { readLyricPositionSec(id) } }
+    val seekRevision = playback.seekRevision
+    val readPositionSec = remember(trackId, seekRevision, readLyricPositionSec) {
+        trackId?.let { id -> { readLyricPositionSec(id, seekRevision) } }
     }
     val lowMotion = state.settings.lowMotion
     val targetAccent = remember(playback.coverAccent, tokens.ac) {
@@ -664,6 +665,8 @@ private fun MorphingStage(
                             LyricsStream(
                                 lines = lyrics,
                                 positionSec = playback.lyricPositionSec,
+                                trackId = trackId,
+                                seekRevision = seekRevision,
                                 playing = playback.isPlaying,
                                 readPositionSec = readPositionSec,
                                 clipStartSec = clipStart,
@@ -760,6 +763,8 @@ private fun MorphingStage(
                 LyricsStream(
                     lines = lyrics,
                     positionSec = playback.lyricPositionSec,
+                    trackId = trackId,
+                    seekRevision = seekRevision,
                     playing = playback.isPlaying,
                     readPositionSec = readPositionSec,
                     clipStartSec = clipStart,

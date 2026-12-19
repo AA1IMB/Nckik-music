@@ -2,6 +2,14 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [android-v1.9.0-beta.7] - 2026-12-19
+
+### Fixed（修复）
+
+- **彻底修复歌词填充条倒吸与阶梯卡顿**：移除基于 60ms 轮询的 100ms 线性进度 `tween` 与滞后的 `SideEffect` 退场快照；新增 `LyricClock` 与 `PlaybackPositionClock`，以 `withFrameNanos` 逐帧驱动活跃歌词与间奏进度并过滤 `< 350ms` 的 Media3 时钟微回跳，切行退场直接冻结在绘制阶段最后已渲染的精确位置；同时透传 `seekRevision`，确保手动微调进度条、点击跳句、暂停定位、切歌与单曲循环重播立即响应。
+- **彻底修复歌词播放与切行闪烁**：取消 `ActiveLyric` 与普通 `Text` 的动态挂载卸载以及双层 `Text` + `ClipOp.Difference` 裁剪，重构为单层 `Text` + `BlendMode.DstIn` 8px 柔边渐进遮罩（支持多行折行、RTL、空格与 Emoji 代理对）；修正 `lyricUnsungAlpha` 亮度公式，确保任意行距变化下 `highlight -> 0` 时未唱透明度恒精确收敛至 `1f`；将行级动画延迟至图层/绘制期读取并移除嵌套于边缘模糊下的逐行动态 `BlurEffect`，消除 HWUI RenderNode 重建闪烁。
+- **补齐回归测试与既有 Lint 清理**：新增 `LyricClockTest`、`LyricWipeTest` 并扩展 `LyricsOverlayTransitionTest`（全量 99 项单测：`:core-algo` 19 项 + `:app` 80 项），同步修复 `NckikTheme.kt` 自动主题与 `themes.xml`（API 26 兼容）两处既有 Lint 错误。
+
 ## [android-v1.9.0-beta.6] - 2026-12-14
 
 ### Added（新增）

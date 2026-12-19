@@ -1,0 +1,87 @@
+package com.nckik.music.ui.components
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import com.nckik.music.audio.stablePlaybackPositionSec
+import com.nckik.music.core.Lyrics
+import com.nckik.music.data.LyricLine
+
+internal data class LyricSlot(val lineIndex: Int, val gap: Lyrics.Gap? = null)
+
+internal class LyricTimeline(private val lines: List<LyricLine>, clipStartSec: Double) {
+    val slots = buildList {
+        val first = lines.first().t
+        if (first - clipStartSec > 3.0) {
+            add(LyricSlot(-1, Lyrics.Gap(-1, clipStartSec, first, 0)))
+        }
+        lines.forEachIndexed { index, line ->
+            add(LyricSlot(index))
+            val end = line.chars?.lastOrNull()?.t1 ?: return@forEachIndexed
+            Lyrics.findLyricGap(lines, index, end)?.takeIf { it.index == index }?.let {
+                add(LyricSlot(index, it))
+            }
+        }
+    }
+    private val lineSlots = slots.indices.filter { slots[it].gap == null }
+    private val gapSlots = slots.indices.filter { slots[it].gap != null }
+    val firstLineSlot = lineSlots.first()
+
+    fun slotAt(positionSec: Double): Int {
+        // 间奏严格按实际起止时间切换，普通歌词保留核心算法的 40 毫秒提前量。
+        val gapSlot = gapSlots.lastOrNull { slot ->
+            val gap = checkNotNull(slots[slot].gap)
+            positionSec >= gap.from && positionSec < gap.to
+        }
+        return gapSlot ?: lineSlots.getOrNull(Lyrics.findActiveLyricIndex(lines, positionSec)) ?: -1
+    }
+}
+
+@Stable
+internal class LyricClock(private val timeline: LyricTimeline, initialSec: Double) {
+    private var positionSec by mutableDoubleStateOf(initialSec)
+    var activeSlot by mutableIntStateOf(timeline.slotAt(initialSec))
+        private set
+
+    fun update(sampleSec: Double, playing: Boolean) {
+        val next = stablePlaybackPositionSec(positionSec, sampleSec, playing)
+        if (next == positionSec) return
+        positionSec = next
+        activeSlot = timeline.slotAt(next)
+    }
+
+    // 切行和绘制可能相隔一帧。旧行在重组前也不能拿新行的时间推进或倒退。
+    fun positionFor(slot: Int): Double? = if (slot == activeSlot) positionSec else null
+}
+
+@Composable
+internal fun rememberLyricClock(
+    timeline: LyricTimeline,
+    trackId: String?,
+    seekRevision: Long,
+    positionSec: Double,
+    playing: Boolean,
+    lowMotion: Boolean,
+    readPositionSec: (() -> Double?)?,
+): LyricClock {
+    // 切歌、换词或显式跳转直接用新位置起步，不继承上一段的单调下限。
+    val clock = remember(timeline, trackId, seekRevision) { LyricClock(timeline, positionSec) }
+    if (playing && !lowMotion && readPositionSec != null) {
+        val fallback by rememberUpdatedState(positionSec)
+        LaunchedEffect(clock, readPositionSec) {
+            while (true) withFrameNanos {
+                clock.update(readPositionSec() ?: fallback, playing = true)
+            }
+        }
+    } else {
+        LaunchedEffect(clock, positionSec, playing) { clock.update(positionSec, playing) }
+    }
+    return clock
+}

@@ -1,11 +1,11 @@
-# Nckik′s music（Windows v1.7.6 · Android v1.9.0-beta.6）
+# Nckik′s music（Windows v1.7.6 · Android v1.9.0-beta.7）
 
 这是一个面向 **Windows（Electron 33 + 原生 C++20 WASAPI 引擎）** 与 **Android（Kotlin + Jetpack Compose + Media3）** 的双端单仓库音乐播放器项目：同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 在线音源，并通过零依赖跨平台共享核心与 7 份语言无关黄金向量保持双端算法行为一致。
 
 - **开源治理与规划文档**：[更新日志](CHANGELOG.md) · [v1.6–v2.0 升级路线](docs/v2.0-roadmap.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [第三方组件与字体许可](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
 - **安装包下载**：前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
   - Windows：`NckiksMusic-Setup-1.7.6.exe`（安装版）或 `NckiksMusic-Portable-1.7.6.exe`（免安装版）
-  - Android：`NckiksMusic-Android-1.9.0-beta.6-arm64-v8a.apk`（正式签名，约 `2.5 MB`）
+  - Android：`NckiksMusic-Android-1.9.0-beta.7-arm64-v8a.apk`（正式签名，约 `2.5 MB`）
 - **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明windows-v176)。
 
 ---
@@ -22,7 +22,7 @@
 - **脱敏备份与局域网二维码互传**：在「设置 → 存储 → 数据备份与迁移」可通过文件或一次性二维码与同局域网设备（含 Android 端）互传 `.nckik-backup.json`（完整覆盖 `glassStyle`、`hires` 音质与跨端可移植全来源 `lyricBindings`）与 `.nckik-theme.json`，自动剥离凭据与本机路径，接收端先预览摘要再确认应用。
 - **全来源持久化配词与轻量桌面交互**：支持 LRC / YRC 逐字高亮与外文双语翻译；本地及全部四大在线来源曲目均支持手动搜词预览、持久化配词记忆（含清除状态与一键恢复默认）与无词曲目自动匹配；内置置顶桌面悬浮歌词（穿透锁、长句横向滚动、后台时钟续播）、迷你模式（`M`）、自定义全局快捷键、监控目录增量同步及 GitHub 应用内检查更新（严格筛选 `.exe` 资产，自动跳过纯 APK 发布）。
 
-### Android 原生端（`android/` · v1.9.0-beta.6）
+### Android 原生端（`android/` · v1.9.0-beta.7）
 
 - **轻量现代架构与毛玻璃 / 液态玻璃双材质设计语言**：基于 Kotlin + Jetpack Compose + Media3，开启 R8 混淆与 ABI 拆分后正式签名 `arm64-v8a` APK 体积仅约 **`2.5 MB`**；纯 Kotlin 模块 `:core-algo` 100% 通过与桌面共享的 7 组跨端黄金向量；全应用支持在「毛玻璃」与「液态玻璃」（Android 13+ AGSL 圆角 SDF 镜头折射、七段色散、方向镜面高光与鲜活度增强，低版本与省电低动效自动分级降级）之间自由切换，采用纯透明度平滑边缘羽化消除滚动染色条，并统一五级动态圆角阶梯。
 - **曲库首页、大屏适配与连续形变播放/歌词舞台**：首页按时段问候语、搜索栏、横排自建歌单与响应式多列（手机 2 列 / 折叠屏与平板 3–4 列）推荐歌单，左右滑动切换网易云 / QQ 音乐 / 哔哩哔哩 / 本地曲库；播放列表与歌单二级弹窗支持小灰条区域防误触 1:1 跟手下滑关闭、当前队列曲目上移/下移与移出、本地自建歌单重命名；底栏迷你播放器上滑进入播放舞台（带播放失败一键重试条）、左滑进入歌词页（封面位移过渡、无闪烁逐字高亮退场、高斯模糊层、上下栏位防误触保护、10 秒无操作渐隐控播栏，以及播到时动态展开、播完即收起的 `>3s` 间奏 `…` 呼吸动效）。

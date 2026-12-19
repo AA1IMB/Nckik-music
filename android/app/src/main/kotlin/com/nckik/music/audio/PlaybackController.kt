@@ -61,9 +61,42 @@ data class PlaybackUiState(
     val coverAccent: String? = null,
     val error: String? = null,
     val streamQualityLabel: String = "",
+    val seekRevision: Long = 0L,
 ) {
     /** 同名歌词与内嵌歌词使用底层音频文件的时间轴。 */
     val lyricPositionSec: Double get() = positionSec + (currentTrack?.startSec ?: 0.0)
+}
+
+// 播放中会话同步可能短暂落后于上一帧。真实跳转和暂停定位不受该阈值限制。
+internal fun stablePlaybackPositionSec(
+    lastSec: Double,
+    sampleSec: Double,
+    playing: Boolean,
+    discontinuity: Boolean = false,
+): Double {
+    if (!sampleSec.isFinite()) return if (discontinuity) 0.0 else lastSec
+    val next = sampleSec.coerceAtLeast(0.0)
+    // 毫秒转为秒后，容许 1 纳秒的浮点误差，确保恰好回跳 350 毫秒也能重置。
+    return if (playing && !discontinuity && lastSec - next < .35 - 1e-9) maxOf(lastSec, next) else next
+}
+
+// 逐帧读取和低频状态发布共享上次采样值，避免用 60 毫秒前的位置判断回跳幅度。
+internal class PlaybackPositionClock {
+    var positionSec = 0.0
+        private set
+    var seekRevision = 0L
+        private set
+
+    fun sample(positionMs: Long, playing: Boolean, sameTrack: Boolean = true): Double {
+        val sample = if (positionMs == C.TIME_UNSET) Double.NaN else positionMs / 1000.0
+        positionSec = stablePlaybackPositionSec(positionSec, sample, playing, discontinuity = !sameTrack)
+        return positionSec
+    }
+
+    fun seekTo(positionMs: Long) {
+        seekRevision++
+        sample(positionMs, playing = false)
+    }
 }
 
 /** 在主线程创建和调用。界面进入或离开前台时调用 setUiVisible。 */
@@ -96,6 +129,7 @@ class PlaybackController(
     private val rhythmClient = Any()
     private var uiVisible = false
     private var closed = false
+    private val positionClock = PlaybackPositionClock()
     private var ticker: Job? = null
     private var coverJob: Job? = null
     private var lyricJob: Job? = null
@@ -108,6 +142,13 @@ class PlaybackController(
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            // 包含外部控制器跳转和同一媒体项的单曲循环，普通时钟校准不重置。
+            if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                positionClock.seekTo(newPosition.positionMs)
+            }
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             syncState()
         }
@@ -230,19 +271,30 @@ class PlaybackController(
 
     internal fun armSleepBoundary(armed: Boolean): Boolean = PlaybackService.armSleepBoundary(armed)
 
-    internal fun readLyricPositionSec(trackId: String): Double? {
+    internal fun readLyricPositionSec(trackId: String, revision: Long): Double? {
         val player = controller ?: return null
-        val track = mutableState.value.currentTrack?.takeIf { it.id == trackId } ?: return null
-        if (player.currentMediaItem?.mediaId != trackId) return null
-        return player.currentPosition.coerceAtLeast(0L) / 1000.0 + (track.startSec ?: 0.0)
+        val state = mutableState.value
+        val track = state.currentTrack?.takeIf { it.id == trackId } ?: return null
+        // 旧歌词页可能在跳转后的重组之前再请求一帧，不能把新位置画到退场行上。
+        if (revision != positionClock.seekRevision || player.currentMediaItem?.mediaId != trackId) return null
+        return positionClock.sample(player.currentPosition, player.isPlaying) + (track.startSec ?: 0.0)
     }
 
     fun seekTo(positionSec: Double) {
         val player = controller ?: return
-        if (!positionSec.isFinite()) return
+        if (!positionSec.isFinite() || !player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
         val positionMs = (positionSec.coerceAtLeast(0.0) * 1000).roundToLong()
         val duration = player.duration
-        player.seekTo(if (duration >= 0) positionMs.coerceAtMost(duration) else positionMs)
+        val targetMs = if (duration >= 0) positionMs.coerceAtMost(duration) else positionMs
+        val before = positionClock.seekRevision
+        player.seekTo(targetMs)
+        // 有些跳转没有同步回调。即使只回退几毫秒，也立即一起发布目标位置和跳转序号。
+        if (positionClock.seekRevision == before) positionClock.seekTo(targetMs)
+        if (mutableState.value.seekRevision != positionClock.seekRevision) {
+            mutableState.value = mutableState.value.copy(
+                positionSec = positionClock.positionSec, seekRevision = positionClock.seekRevision,
+            )
+        }
     }
 
     fun skipTo(index: Int) {
@@ -401,7 +453,8 @@ class PlaybackController(
             isPlaying = player?.isPlaying == true,
             playWhenReady = player?.playWhenReady == true,
             isBuffering = player?.playbackState == Player.STATE_BUFFERING,
-            positionSec = (player?.currentPosition ?: 0L).coerceAtLeast(0L) / 1000.0,
+            positionSec = positionClock.sample(player?.currentPosition ?: 0L, player?.isPlaying == true, sameTrack),
+            seekRevision = positionClock.seekRevision,
             durationSec = player?.duration?.takeIf { it >= 0 }?.div(1000.0) ?: track?.durationSec ?: 0.0,
             streamQualityLabel = if (track?.isOnline == true) streamQualityLabelFlow.value else "",
             lyrics = if (sameTrack) previous.lyrics else emptyList(),
@@ -433,8 +486,13 @@ class PlaybackController(
             ticker = scope.launch {
                 while (isActive) {
                     delay(60)
-                    val position = controller?.currentPosition ?: break
-                    mutableState.value = mutableState.value.copy(positionSec = position.coerceAtLeast(0L) / 1000.0)
+                    val player = controller ?: break
+                    val previous = mutableState.value
+                    if (player.currentMediaItem?.mediaId != previous.currentTrack?.id ||
+                        previous.seekRevision != positionClock.seekRevision
+                    ) continue
+                    val position = positionClock.sample(player.currentPosition, player.isPlaying)
+                    mutableState.value = previous.copy(positionSec = position)
                 }
             }
         }

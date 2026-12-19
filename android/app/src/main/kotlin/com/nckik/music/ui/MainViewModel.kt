@@ -636,7 +636,8 @@ class MainViewModel(private val application: Application) : AndroidViewModel(app
 
     fun seekTo(ms: Long) = playback.seekTo(ms / 1000.0)
 
-    internal fun readLyricPositionSec(trackId: String): Double? = playback.readLyricPositionSec(trackId)
+    internal fun readLyricPositionSec(trackId: String, revision: Long): Double? =
+        playback.readLyricPositionSec(trackId, revision)
 
     fun setSleepTimer(minutes: Int) {
         require(minutes in listOf(0, 15, 30, 45, 60))

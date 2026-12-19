@@ -13,11 +13,13 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -154,13 +156,13 @@ fun NckikTheme(
     val resolvedMode = when (settings.themeMode) {
         "light" -> "light"
         "auto" -> {
-            val mode by produceState(
-                Solar.resolveAutoThemeMode(settings.autoLat, settings.autoLon),
-                settings.autoLat, settings.autoLon,
-            ) {
+            var mode by remember(settings.autoLat, settings.autoLon) {
+                mutableStateOf(Solar.resolveAutoThemeMode(settings.autoLat, settings.autoLon))
+            }
+            LaunchedEffect(settings.autoLat, settings.autoLon) {
                 while (true) {
-                    value = Solar.resolveAutoThemeMode(settings.autoLat, settings.autoLon)
                     delay(30_000)
+                    mode = Solar.resolveAutoThemeMode(settings.autoLat, settings.autoLon)
                 }
             }
             mode
