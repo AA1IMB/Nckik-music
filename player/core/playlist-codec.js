@@ -1,13 +1,14 @@
 (function (root, factory) {
   const commonJS = typeof module === 'object' && module.exports;
   const api = factory(commonJS ? require('./theme.js') : root.NckikCore.theme,
-    commonJS ? require('./cue.js') : root.NckikCore.cue);
+    commonJS ? require('./cue.js') : root.NckikCore.cue,
+    commonJS ? require('./peq.js') : root.NckikCore.peq);
   if (commonJS) module.exports = api;
   if (root) {
     root.NckikCore = root.NckikCore || {};
     root.NckikCore.playlistCodec = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme, cue) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme, cue, peq) {
   'use strict';
 
   const PLAYLIST_JSON_EXT = '.nckik-pl.json';
@@ -345,7 +346,7 @@
     'theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
     'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
     'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
-    'rgBypassBitPerfect', 'autoSyncDirs', 'autoSourceFallback', 'unplayableAction', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings'
+    'rgBypassBitPerfect', 'peq', 'autoSyncDirs', 'autoSourceFallback', 'unplayableAction', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings'
   ]);
 
   const onlineTrackId = /^(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*$/i;
@@ -389,6 +390,8 @@
         settings.bilLyricBindings = normalizeBilLyricBindings(value);
       } else if (key === 'lyricBindings' && isRecord(value)) {
         settings.lyricBindings = normalizeLyricBindings(value);
+      } else if (key === 'peq' && isRecord(value)) {
+        settings.peq = peq.normalizePeqConfig(value);
       } else if (key === 'customTheme' && isRecord(value)) {
         const cleaned = theme.normalizeCustomTheme(value, { stripLocal: true });
         delete cleaned.bgImage;

@@ -27,7 +27,7 @@ object PlaylistCodec {
         "theme", "glassStyle", "customTheme", "volume", "shuffle", "repeat", "muted", "lat", "lon", "city", "globalKeys",
         "quality", "lyricTrans", "lyricOffsets", "closeAction", "taskbarProgress", "lowMotion",
         "dlyrLocked", "dlyrStyle", "keyMap", "usbExclusive", "gapless", "replayGain", "rgPreamp",
-        "rgBypassBitPerfect", "autoSyncDirs", "autoSourceFallback", "unplayableAction", "bilAutoLyric", "bilLyricBindings", "lyricBindings",
+        "rgBypassBitPerfect", "peq", "autoSyncDirs", "autoSourceFallback", "unplayableAction", "bilAutoLyric", "bilLyricBindings", "lyricBindings",
     )
 
     private val bilTrackId = Regex("""bil:BV[0-9A-Za-z]{10}(?::\d+)?""")
@@ -619,6 +619,7 @@ object PlaylistCodec {
         put("replayGain", "off")
         put("rgPreamp", 0)
         put("rgBypassBitPerfect", true)
+        put("peq", codecJson.encodeToJsonElement(PeqConfig.serializer(), PeqConfig()))
         put("autoSyncDirs", true)
         put("autoSourceFallback", false)
         put("unplayableAction", "skip")
@@ -645,6 +646,7 @@ object PlaylistCodec {
                 }
                 key == "bilLyricBindings" && value is JsonObject -> normalizeBilLyricBindings(value)
                 key == "lyricBindings" && value is JsonObject -> normalizeLyricBindings(value)
+                key == "peq" && value is JsonObject -> codecJson.encodeToJsonElement(PeqConfig.serializer(), Peq.normalizePeqConfig(value))
                 key == "customTheme" && value is JsonObject -> Theme.portableTheme(value)
                 key == "dlyrStyle" && value is JsonObject -> options.normalizeDlyrStyle(value)
                 key == "keyMap" && value is JsonObject -> options.normalizeKeyMap(JsonObject(value.filterValues(::isBackupAccelerator)))

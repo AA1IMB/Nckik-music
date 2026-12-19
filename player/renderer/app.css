@@ -1508,6 +1508,28 @@ button.keychip.recording {
   color: var(--fg2); word-break: break-all;
 }
 .cache-acts .ghost.mini { width: 52px; }
+#peqPanel { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+#peqPanel .peq-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#peqPanel label { display: flex; align-items: center; gap: 6px; }
+#peqPanel .vin { min-width: 0; width: 100%; padding: 5px; }
+#peqPanel select, #peqPanel #peqName { text-align: left; }
+#peqPanel option { background: var(--panel); color: var(--fg); }
+#peqPanel button:disabled { opacity: .45; cursor: default; }
+#peqPanel button[aria-pressed="true"] { border-color: var(--ac); color: var(--fg); }
+#btnPeqAb { margin-left: auto; }
+#peqPanel #selPeqPreset, #peqPanel #peqName, #peqDevName, #peqHeadroom { flex: 1 1 120px; min-width: 0; }
+#peqDevName { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#peqDevName, #peqHeadroom, #peqStatus { color: var(--fg2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+#peqCurveCanvas { display: block; width: 100%; height: 144px; background: var(--field); border-radius: var(--r-sm); }
+#rngPeqPreamp { flex: 1; min-width: 0; accent-color: var(--ctl); }
+#peqPreampVal { min-width: 62px; text-align: right; }
+#peqPanel summary { cursor: pointer; padding-block: 4px; }
+#peqBandList { display: grid; gap: 5px; margin-block: 4px 8px; }
+.peq-band { display: grid; grid-template-columns: 18px 56px 1.3fr 1fr 1fr 26px; gap: 5px; align-items: center; min-width: 0; }
+.peq-band:first-child { font-size: var(--fs-xs); color: var(--fg2); text-align: center; }
+.peq-band input { margin: 0; accent-color: var(--ctl); }
+.peq-band input::-webkit-inner-spin-button { appearance: none; }
+#peqBandList button { max-width: 100%; padding: 0; font-size: 16px; }
 .rg-mode { width: 78px; text-align: start; }
 .rg-mode option { background: var(--panel); color: var(--fg); }
 .rg-preamp { display: flex; align-items: center; gap: 8px; }

@@ -7,6 +7,7 @@ const fsp = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { waitForJSONWrites, writeJSONBatch } = require('../storage');
 const { DEFAULT_KEY_MAP, normalizeKeyMap, normalizeDlyrStyle } = require('../renderer/settings-m7');
+const { exportAutoEqText } = require('../core/peq');
 const themeCore = require('../core/theme.js');
 const {
   normalizeUserLists, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, bindBackupLyricBindings, mergeUserLists, mergeBackupSettings
@@ -26,6 +27,45 @@ function registerBackupThemeIpc(ctx) {
   };
 
   /* ---------------- 脱敏备份与跨设备迁移 ---------------- */
+  const peqFilters = [{ name: 'AutoEQ 参数均衡', extensions: ['txt'] }];
+  ipcMain.handle('peq:importFile', async () => {
+    try {
+      const { canceled, filePaths } = await dialog.showOpenDialog(ctx.win, {
+        title: '导入 AutoEQ', properties: ['openFile'], filters: peqFilters
+      });
+      if (canceled) return { canceled };
+      const file = filePaths[0];
+      if (path.extname(file).toLowerCase() !== '.txt') throw new Error('请选择 .txt 文件');
+      const handle = await fsp.open(file, 'r');
+      try {
+        const limit = 256 * 1024;
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > limit) throw new Error('请选择不超过 256 KB 的文本文件');
+        const data = Buffer.alloc(limit + 1);
+        let size = 0;
+        while (size <= limit) {
+          const { bytesRead } = await handle.read(data, size, data.length - size);
+          if (!bytesRead) break;
+          size += bytesRead;
+        }
+        if (size > limit) throw new Error('文件超过 256 KB');
+        return { ok: true, text: data.toString('utf8', 0, size), name: path.parse(file).name };
+      } finally { await handle.close(); }
+    } catch (error) { return backupError(error); }
+  });
+
+  ipcMain.handle('peq:exportFile', async (_event, preset) => {
+    try {
+      const { canceled, filePath } = await dialog.showSaveDialog(ctx.win, {
+        title: '导出 AutoEQ', defaultPath: 'AutoEQ.txt', filters: peqFilters
+      });
+      if (canceled) return { canceled };
+      if (path.extname(filePath).toLowerCase() !== '.txt') throw new Error('请使用 .txt 扩展名');
+      await fsp.writeFile(filePath, exportAutoEqText(preset), 'utf8');
+      return { ok: true };
+    } catch (error) { return backupError(error); }
+  });
+
   const backupFilters = [{ name: 'Nckik 备份', extensions: ['nckik-backup.json'] }, { name: 'JSON', extensions: ['json'] }];
   async function readBackup(filePath) {
     return decodeBackup(await fsp.readFile(filePath, 'utf8'), backupOptions);

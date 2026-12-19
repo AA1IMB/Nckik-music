@@ -83,6 +83,7 @@ private fun PathStage(title: String, summary: String, badge: String? = null) {
 
 @Composable
 internal fun OutputDeviceSheet(
+    onOpenPeq: () -> Unit,
     audioPath: AudioPathSnapshot,
     onDacHardwareVolumeChange: (Int) -> Unit,
     devices: List<AudioOutputDevice>,
@@ -122,6 +123,7 @@ internal fun OutputDeviceSheet(
                 audioPath.exclusiveActive -> "USB 独占"
                 else -> null
             })
+            GlassButton(onClick = onOpenPeq) { Text("PEQ 调音") }
             if (audioPath.statusNote.isNotBlank()) {
                 Text(audioPath.statusNote, color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
             }
@@ -350,7 +352,7 @@ private fun TimerOption(label: String, selected: Boolean, onClick: () -> Unit, e
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun UtilitySheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun UtilitySheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     GlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

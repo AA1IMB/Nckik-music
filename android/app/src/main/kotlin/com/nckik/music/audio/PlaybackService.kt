@@ -1,5 +1,8 @@
 package com.nckik.music.audio
 
+import com.nckik.music.core.Peq
+import com.nckik.music.core.PeqConfig
+import com.nckik.music.core.EffectivePeq
 import android.app.PendingIntent
 import android.content.Context
 import android.media.AudioDeviceCallback
@@ -97,7 +100,7 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var streamCacheLimit = StreamCacheLimit.Mb512
     private var widgetCover: Bitmap? = null
     private var lastWidget: PlaybackWidgetSnapshot? = null
-    private var outputLabel = ""
+    @Volatile private var outputLabel = ""
     private val outputCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
             refreshOutput()
@@ -110,11 +113,15 @@ class PlaybackService : MediaSessionService() {
 
     private fun refreshOutput() {
         if (!scope.isActive) return
-        outputLabel = AudioOutputHelper.connectedOutputs(this).firstOrNull { it.active }?.label.orEmpty()
+        val label = AudioOutputHelper.connectedOutputs(this).firstOrNull { it.active }?.label.orEmpty()
+        if (label == outputLabel) return
+        outputLabel = label
         publishAudioPath()
     }
 
     private lateinit var player: ExoPlayer
+    private lateinit var peqProcessor: PeqAudioProcessor
+    private var appliedPeq: EffectivePeq? = null
     private lateinit var processor: RhythmAudioProcessor
     private lateinit var bufferSizes: LowLatencyBufferSizeProvider
     private lateinit var islandPresenter: IslandPresenter
@@ -171,6 +178,8 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         }
+        peqConfig = savedSettings.peq
+        peqProcessor = PeqAudioProcessor()
         processor = RhythmAudioProcessor()
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -180,7 +189,7 @@ class PlaybackService : MediaSessionService() {
             ): AudioSink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(processor))
+                .setAudioProcessors(arrayOf(peqProcessor, processor))
                 .setAudioTrackBufferSizeProvider(bufferSizes)
                 .setAudioTrackProvider(bufferSizes::createAudioTrack)
                 .build().let { inner ->
@@ -193,7 +202,11 @@ class PlaybackService : MediaSessionService() {
                                 fallbackNotices.tryEmit("USB DAC 已断开，已暂停播放")
                             }
                         },
-                        onAudioPathChanged = { scope.launch { applyReplayGain() } },
+                        onAudioPathChanged = {
+                            // 在接收器写入首帧前切换旁路，避免位完美输出混入已调音的样本。
+                            updateEffectivePeq()
+                            scope.launch { applyReplayGain() }
+                        },
                     ).also { usbSink = it }
                 }
         }
@@ -287,6 +300,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) refreshOutput()
                 syncDesktopPlayback()
                 updateRhythm()
             }
@@ -356,6 +370,15 @@ class PlaybackService : MediaSessionService() {
             .setCallback(SessionCallback())
             .build()
         activeService = this
+        // 媒体路由切换不一定触发设备增删回调。
+        scope.launch {
+            while (isActive) {
+                delay(1000)
+                if ((player.isPlaying && peqConfig.devicePresets.isNotEmpty()) ||
+                    audioPathState.subscriptionCount.value > 0
+                ) refreshOutput()
+            }
+        }
         getSystemService(AudioManager::class.java)?.registerAudioDeviceCallback(outputCallback, null)
         refreshOutput()
         scope.launch { streamQualityLabelFlow.collect { publishAudioPath() } }
@@ -483,6 +506,7 @@ class PlaybackService : MediaSessionService() {
         activeService = null
         getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputCallback)
         audioPathState.value = AudioPathSnapshot()
+        effectivePeqState.value = Peq.resolveEffectivePeq(peqConfig, "")
         PlaybackWidgetProvider.updateAll(this, PlaybackWidgetSnapshot())
         desktopLyricOverlay.destroy()
         islandPresenter.updateEnabled(false)
@@ -554,6 +578,22 @@ class PlaybackService : MediaSessionService() {
         publishAudioPath()
     }
 
+    @Synchronized
+    private fun updateEffectivePeq(): EffectivePeq {
+        val label = usbSink.currentAudioPath().outputDeviceLabel.ifBlank { outputLabel }
+        val resolved = Peq.resolveEffectivePeq(
+            if (peqTempBypass) peqConfig.copy(enabled = false) else peqConfig,
+            label, usbSink.isExclusiveActive(), usbSink.isBitPerfectActive(),
+        )
+        // 相同参数不重复下发，保留滤波器延迟状态。
+        if (appliedPeq != resolved) {
+            peqProcessor.updateEffective(resolved)
+            appliedPeq = resolved
+            effectivePeqState.value = resolved
+        }
+        return resolved
+    }
+
     private fun publishAudioPath(inputFormat: Format? = player.audioFormat) {
         val track = currentTrack()
         val format = inputFormat.takeIf { track != null }
@@ -562,6 +602,12 @@ class PlaybackService : MediaSessionService() {
         val gain = ReplayGain.computeRgGain(
             ReplayGain.Track(track?.replayGain), gainSettings, ReplayGain.Playback(path.exclusiveActive, 1.0, false),
         )
+        val peq = updateEffectivePeq()
+        val replay = when {
+            bypass -> "USB 位完美直通已旁路 ReplayGain"
+            gain.active -> String.format(java.util.Locale.ROOT, "ReplayGain %+.1f dB", gain.db)
+            else -> ""
+        }
         audioPathState.value = path.copy(
             sourceCodec = if (track == null) "" else codecNameFromMime(format?.sampleMimeType ?: track.mimeType)
                 .ifBlank { path.sourceCodec },
@@ -571,14 +617,10 @@ class PlaybackService : MediaSessionService() {
             sourceQualityLabel = streamQualityLabelState.value, isOnline = track?.isOnline == true,
             replayGainMode = gainSettings.replayGain, replayGainDb = gain.db.takeIf { gain.active },
             replayGainBypassed = bypass,
-            dspLabel = when {
-                bypass -> "USB 位完美直通已旁路"
-                gain.active -> String.format(java.util.Locale.ROOT, "ReplayGain %+.1f dB", gain.db)
-                path.dspLabel != "直通" -> path.dspLabel
-                else -> "原始 PCM 直通"
-            },
+            dspLabel = listOf(replay, peq.dspSummary(), path.dspLabel.takeUnless { it == "直通" }.orEmpty())
+                .filter(String::isNotBlank).joinToString(" · ").ifEmpty { "原始 PCM 直通" },
             engineKind = if (!path.exclusiveActive && bufferSizes.enabled) OutputEngineKind.LowLatency else path.engineKind,
-            outputDeviceLabel = if (path.exclusiveActive) path.outputDeviceLabel else outputLabel,
+            outputDeviceLabel = usbSink.currentAudioPath().outputDeviceLabel.ifBlank { outputLabel },
         )
     }
 
@@ -710,6 +752,23 @@ class PlaybackService : MediaSessionService() {
         // 服务和控制器均使用主线程。
         private val rhythmClients = mutableSetOf<Any>()
         @Volatile private var activeService: PlaybackService? = null
+        @Volatile private var peqConfig = PeqConfig()
+        @Volatile private var peqTempBypass = false
+        private val effectivePeqState = MutableStateFlow(Peq.resolveEffectivePeq(peqConfig, ""))
+        val effectivePeqFlow: StateFlow<EffectivePeq> = effectivePeqState.asStateFlow()
+
+        fun updatePeqConfig(config: PeqConfig) {
+            peqConfig = config
+            val service = activeService
+            if (service != null) service.publishAudioPath()
+            else effectivePeqState.value = Peq.resolveEffectivePeq(config, "")
+        }
+
+        fun setPeqTempBypass(bypass: Boolean) {
+            peqTempBypass = bypass
+            activeService?.publishAudioPath()
+        }
+
         private val audioPathState = MutableStateFlow(AudioPathSnapshot())
         val audioPathFlow: StateFlow<AudioPathSnapshot> = audioPathState.asStateFlow()
         private var usbOverride: UsbExclusiveMode? = null

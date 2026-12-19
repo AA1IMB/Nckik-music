@@ -1,5 +1,7 @@
 package com.nckik.music.data
 
+import com.nckik.music.core.Peq
+import com.nckik.music.core.PeqConfig
 import android.content.Context
 import com.nckik.music.BuildConfig
 import com.nckik.music.audio.DesktopLyricConfig
@@ -248,6 +250,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         put("lon", settings.autoLon)
         put("customTheme", json.encodeToJsonElement(CustomTheme.serializer(), settings.customTheme))
         put("replayGain", settings.replayGain)
+        put("peq", json.encodeToJsonElement(PeqConfig.serializer(), settings.peq))
         put("rgPreamp", settings.rgPreamp)
         put("gapless", settings.gapless)
         put("lowMotion", settings.lowMotion)
@@ -282,6 +285,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             customTheme = (raw["customTheme"] as? JsonObject)?.let { Theme.normalizeCustomTheme(it) }
                 ?: current.customTheme,
             replayGain = value("replayGain")?.content ?: current.replayGain,
+            peq = (raw["peq"] as? JsonObject)?.let { Peq.normalizePeqConfig(it) } ?: current.peq,
             rgPreamp = value("rgPreamp")?.doubleOrNull ?: current.rgPreamp,
             gapless = value("gapless")?.booleanOrNull ?: current.gapless,
             lowMotion = value("lowMotion")?.booleanOrNull ?: current.lowMotion,

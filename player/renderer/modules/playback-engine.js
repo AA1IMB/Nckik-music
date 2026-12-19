@@ -569,6 +569,7 @@ async function loadQueueTrack(qi, opts, seq) {
           path: exclPath,
           deviceId: S.settings.exclusiveDeviceId || '',
           ...loadGain,
+          peq: nativePeqConfig(effectivePeq(true, null, k)),
           ...(cue ? { startSec: cue.start, endSec: cue.end } : {}),
           autoplay,
           seekTo: seekToVal
@@ -592,6 +593,7 @@ async function loadQueueTrack(qi, opts, seq) {
       S.excl.pos = Number.isFinite(Number(er.pos)) ? Number(er.pos) : seekToVal;
       S.excl.dur = Number(er.duration) || Number(playbackTrack.duration) || 0;
       S.excl.info = er;
+      syncPeq();
       if (loadGain && (loadGain.volume !== S.settings.volume || loadGain.muted !== !!S.settings.muted
           || loadGain.rgGain !== playbackRg(k, true).gain)) applyPlaybackGain();
       armHistoryPlayback(true, S.excl.pos);
@@ -634,6 +636,7 @@ async function loadQueueTrack(qi, opts, seq) {
     sharedCue = cue ? { ...cue, seq, seekTo } : null;
     armHistoryPlayback(false, 0);
     audio.src = url;
+    if (S.settings.peq) syncPeq();
     audio.load();
     switchingStream = false;
     prevPct = -1;
@@ -1038,6 +1041,7 @@ async function handleGaplessAdvanced(ev) {
   S.excl.pos = 0;
   S.excl.dur = Number(ev.duration) || Number(k.duration) || 0;
   S.excl.info = ev;
+  syncPeq();
   if (Math.abs((ev.rgGain ?? 1) - playbackRg(k, true).gain) > 1e-6) applyPlaybackGain();
   errStreak = 0;
   clock.stalled = false;

@@ -127,6 +127,7 @@ import com.nckik.music.ui.sheets.AppUpdateActions
 import com.nckik.music.ui.sheets.LanTransferSheet
 import com.nckik.music.ui.sheets.LibraryQueueSheet
 import com.nckik.music.ui.sheets.LyricMatchSheet
+import com.nckik.music.ui.sheets.PeqSheet
 import com.nckik.music.ui.sheets.OutputDeviceSheet
 import com.nckik.music.ui.sheets.PlaylistDetailSheet
 import com.nckik.music.ui.sheets.QrLoginDialog
@@ -147,7 +148,7 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class StageOverlay { Queue, Settings, LanTransfer, Output, SourceAccount, SleepTimer }
+private enum class StageOverlay { PeqSettings, PeqOutput, Queue, Settings, LanTransfer, Output, SourceAccount, SleepTimer }
 
 @Composable
 fun PlayerStageScreen(
@@ -399,6 +400,8 @@ fun PlayerStageScreen(
         val appUpdateState by viewModel.appUpdateState.collectAsState()
         stageState.SaveableStateProvider("settings") {
             SettingsSheet(
+                onOpenPeq = { overlay = StageOverlay.PeqSettings },
+                peqName = viewModel.effectivePeq.collectAsState().value.preset.name,
                 audioPath = audioPath,
                 usbDacInfo = usbDacInfo,
                 streamCacheBytes = streamCacheBytes,
@@ -448,9 +451,20 @@ fun PlayerStageScreen(
             },
         )
     }
+    if (overlay == StageOverlay.PeqSettings || overlay == StageOverlay.PeqOutput) {
+        PeqSheet(
+            config = state.settings.peq,
+            path = viewModel.audioPath.collectAsState().value,
+            onUpdate = viewModel::updatePeq,
+            onImport = settingsActions.onImportAutoEq,
+            onExport = settingsActions.onExportAutoEq,
+            onDismiss = { overlay = if (overlay == StageOverlay.PeqOutput) StageOverlay.Output else StageOverlay.Settings },
+        )
+    }
     if (overlay == StageOverlay.Output) {
         stageState.SaveableStateProvider("output") {
             OutputDeviceSheet(
+                onOpenPeq = { overlay = StageOverlay.PeqOutput },
                 audioPath = viewModel.audioPath.collectAsState().value,
                 onDacHardwareVolumeChange = viewModel::setDacHardwareVolume,
                 devices = outputs,

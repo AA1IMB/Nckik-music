@@ -31,6 +31,7 @@
   if (!['off', 'track', 'album'].includes(S.settings.replayGain)) S.settings.replayGain = 'off';
   S.settings.rgPreamp = Math.round(clamp(Number(S.settings.rgPreamp) || 0, -6, 6) * 2) / 2;
   S.settings.rgBypassBitPerfect = S.settings.rgBypassBitPerfect !== false;
+  S.settings.peq = peqCore.normalizePeqConfig(S.settings.peq);
   S.settings.watchDirs = Array.isArray(S.settings.watchDirs) ? S.settings.watchDirs.filter(dir => typeof dir === 'string' && dir) : [];
   S.settings.autoSyncDirs = S.settings.autoSyncDirs !== false;
   S.settings.playlist = plNormalize(S.settings.playlist);
@@ -44,6 +45,10 @@
   $('#muteMark').classList.toggle('on', !!S.settings.muted);
   $('#inGeo').value = `${S.settings.lat}, ${S.settings.lon}`;
 
+  if (S.settings.sinkId) {
+    try { await audio.setSinkId(S.settings.sinkId); }
+    catch {}
+  }
   bind();
   plBind();                             // 播放列表入口（原音质标签位置）
   if (window.P2) window.P2.init();
@@ -81,6 +86,7 @@
   renderLibrary();
   plSyncBadge();
   renderPl();
+  await loadDevices();
   if (window.api.consumeOpenFiles) {
     window.api.onOpenFiles(files => enqueueOpenFiles(files));
     enqueueOpenFiles(window.api.consumeOpenFiles().catch(() => []), true);
@@ -91,7 +97,6 @@
   syncTaskbarState(true);
   healNetCovers();                       // 补齐老数据里缺失的网易云封面（后台跑，不挡启动）
 
-  loadDevices();
   idnInit();
   registerGlobalKeys();
   /* 设置页的版本号取自打包元数据（package.json 的 version），不再手写常量 */

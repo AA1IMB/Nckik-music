@@ -556,6 +556,49 @@
               <input class="setting-checkbox" type="checkbox" id="setRgBypass" checked>
             </label>
           </div>
+          <div class="group" id="peqPanel">
+            <div class="line">
+              <span class="k" id="peqTitle">PEQ 参数均衡 / AutoEQ</span>
+              <button type="button" class="sw" id="swPeq" role="switch" aria-checked="false" aria-labelledby="peqTitle"><i></i></button>
+            </div>
+            <div class="line col">
+              <div class="peq-row">
+                <label><input type="checkbox" class="setting-checkbox" id="chkPeqBypassBp"> 位完美直通时旁路 PEQ</label>
+                <button class="keychip" id="btnPeqAb" aria-pressed="false">A/B 旁路</button>
+              </div>
+              <div class="peq-row">
+                <select class="vin" id="selPeqPreset" aria-label="均衡预设"></select>
+                <button class="keychip" id="btnPeqNew">新建</button>
+                <button class="keychip" id="btnPeqDelete">删除</button>
+              </div>
+              <div class="peq-row">
+                <button class="keychip" id="btnPeqImport">导入 AutoEQ</button>
+                <button class="keychip" id="btnPeqExport">导出 .txt</button>
+                <input class="vin" id="peqName" maxlength="60" aria-label="预设名称" placeholder="预设名称">
+              </div>
+              <div class="peq-row">
+                <span id="peqDevName"></span>
+                <button class="keychip" id="btnPeqBindDev">记住当前设备</button>
+                <button class="keychip" id="btnPeqUnbindDev">解除绑定</button>
+              </div>
+              <canvas id="peqCurveCanvas" role="img" aria-label="预设频响曲线，20 Hz 至 20 kHz，含前级增益"></canvas>
+              <div class="peq-row">
+                <span id="peqHeadroom"></span>
+                <button class="keychip" id="btnPeqAutoPreamp" hidden>自动防削波</button>
+              </div>
+              <div class="peq-row">
+                <label for="rngPeqPreamp">前级</label>
+                <input type="range" id="rngPeqPreamp" min="-24" max="12" step="0.1">
+                <output id="peqPreampVal" for="rngPeqPreamp"></output>
+              </div>
+              <details open>
+                <summary>滤波频段</summary>
+                <div id="peqBandList"></div>
+                <button class="keychip" id="btnPeqAdd">+ 添加频段</button>
+              </details>
+              <span id="peqStatus" role="status"></span>
+            </div>
+          </div>
           <div class="group">
             <div class="line"><div class="k" id="autoFallbackLabel">灰歌 / 试听自动跨源匹配<small id="autoFallbackHint">遇到无版权、需会员或 30 秒试听时，自动在其他可用音源寻找完整版并记住换源</small></div>
               <button type="button" class="sw" id="swAutoFallback" role="switch" aria-labelledby="autoFallbackLabel" aria-describedby="autoFallbackHint" aria-checked="false"><i></i></button></div>
@@ -804,6 +847,7 @@
 
 <script src="../core/lyrics.js"></script>
 <script src="../core/replaygain.js"></script>
+<script src="../core/peq.js"></script>
 <script src="../core/queue.js"></script>
 <script src="../core/solar.js"></script>
 <script src="../core/palette.js"></script>

@@ -8,6 +8,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { normalizePeqPreset } = require('./core/peq');
+
+function sanitizePeq(cfg) {
+  const { preamp, bands } = normalizePeqPreset(cfg);
+  return { enabled: cfg?.enabled === true, preamp, bands };
+}
 
 function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
   const logPath = path.join(userDir, 'audio-exclusive.log');
@@ -15,6 +21,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
   let readyPromise = null;
   let closing = false;
   let telemetryRequested = false;
+  let cachedPeq = null;
   let reqId = 0;
   let buf = '';
   const pending = new Map();
@@ -59,6 +66,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     }
 
     closing = false;
+    const initialPeq = cachedPeq;
     telemetryRequested = false;
     buf = '';
     readyPromise = new Promise((resolve, reject) => {
@@ -90,7 +98,16 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
             if (msg.ev === 'ready' && !settled) {
               settled = true;
               clearTimeout(bootTimer);
-              resolve(true);
+              // 启动期间的新请求仍按调用顺序排在初始配置之后。
+              if (initialPeq) {
+                writeRequest('set_peq', initialPeq, 4000).then(reply => {
+                  if (reply.ok) resolve(true);
+                  else {
+                    reject(Object.assign(new Error(reply.message || '恢复均衡器配置失败'), { code: reply.code }));
+                    proc.kill();
+                  }
+                });
+              } else resolve(true);
               continue;
             }
             send('excl:event', msg);
@@ -159,8 +176,12 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
         message: (e && e.message) || '独占音频引擎不可用'
       };
     }
+    return writeRequest(cmd, params, timeoutMs);
+  }
+
+  function writeRequest(cmd, params, timeoutMs) {
     if (!child || !child.stdin || !child.stdin.writable) {
-      return { ok: false, code: 'STDIN_CLOSED', message: '独占音频引擎通道未就绪' };
+      return Promise.resolve({ ok: false, code: 'STDIN_CLOSED', message: '独占音频引擎通道未就绪' });
     }
     const id = ++reqId;
     return new Promise((resolve) => {
@@ -203,7 +224,10 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
   function load(opts = {}) {
     const targetPath = String(opts.path || '');
     const isHttp = /^https?:\/\//i.test(targetPath);
-    return request('load', {
+    const peq = opts.peq && typeof opts.peq === 'object' && !Array.isArray(opts.peq)
+      ? sanitizePeq(opts.peq) : undefined;
+    const result = request('load', {
+      peq,
       path: targetPath,
       deviceId: String(opts.deviceId || ''),
       volume: Number.isFinite(Number(opts.volume)) ? Number(opts.volume) : 0.78,
@@ -214,6 +238,8 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
       startSec: Number.isFinite(opts.startSec) ? opts.startSec : undefined,
       endSec: Number.isFinite(opts.endSec) ? opts.endSec : undefined
     }, isHttp ? 18000 : 8000);
+    if (peq) cachedPeq = peq;
+    return result;
   }
 
   function play() {
@@ -233,6 +259,12 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
   function seek(time) {
     if (!isRunning()) return Promise.resolve({ ok: false, code: 'NOT_RUNNING', message: '未运行' });
     return request('seek', { time: Number(time) || 0 }, 4000);
+  }
+
+  function setPeq(cfg) {
+    cachedPeq = sanitizePeq(cfg);
+    if (!isRunning()) return Promise.resolve({ ok: true, cached: true });
+    return request('set_peq', cachedPeq);
   }
 
   function setVolume(volume, muted, rgGain, next) {
@@ -299,6 +331,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     stop,
     seek,
     setVolume,
+    setPeq,
     queueNext,
     clearNext,
     setTelemetry,

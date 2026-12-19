@@ -28,7 +28,9 @@ const {
 } = require('./local-library');
 const { isNeKey, isBilKey } = require('./protocols');
 
+const peqCore = require('../core/peq');
 const DEFAULT_SETTINGS = {
+  peq: peqCore.DEFAULT_PEQ_CONFIG,
   theme: 'auto', glassStyle: 'frosted', volume: 0.78, shuffle: false, repeat: 'off', sinkId: '', muted: false,
   customTheme: { ...themeCore.DEFAULT_CUSTOM_THEME },
   lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true,
@@ -105,6 +107,7 @@ async function writeTextFiles(files) {
 
 function normalizeSettings(s) {
   const st = { ...DEFAULT_SETTINGS, ...s };
+  st.peq = peqCore.normalizePeqConfig(st.peq);
   st.glassStyle = themeCore.normalizeGlassStyle(st.glassStyle);
   st.watchDirs = normalizeWatchDirs(st.watchDirs);
   st.keyMap = normalizeKeyMap(st.keyMap);
@@ -662,6 +665,7 @@ function createSystemIpc(ctx) {
     ipcMain.handle('excl:stop', () => audioExclusive.stop());
     ipcMain.handle('excl:seek', (_e, time) => audioExclusive.seek(time));
     ipcMain.handle('excl:volume', (_e, arg = {}) => audioExclusive.setVolume(arg?.volume, arg?.muted, arg?.rgGain, arg?.next));
+    ipcMain.handle('excl:peq', (_e, cfg) => audioExclusive.setPeq(cfg));
     ipcMain.handle('excl:queue-next', (_e, arg) => audioExclusive.queueNext(arg || {}));
     ipcMain.handle('excl:clear-next', () => audioExclusive.clearNext());
     ipcMain.handle('excl:telemetry', (_e, enabled) => audioExclusive.setTelemetry(

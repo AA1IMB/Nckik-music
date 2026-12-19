@@ -8,6 +8,7 @@ const require = createRequire(import.meta.url);
 const appVersion = require('../package.json').version;
 const lyrics = require('../core/lyrics.js');
 const replaygain = require('../core/replaygain.js');
+const peq = require('../core/peq.js');
 const playlist = require('../core/playlist-codec.js');
 const queue = require('../core/queue.js');
 const solar = require('../core/solar.js');
@@ -333,6 +334,30 @@ group('歌单编解码与备份', () => {
     throws('导入拒绝无效策略：' + invalid, () => decodeBackup(JSON.stringify({ ...backup, settings }), options), /设置值无效/);
   }
   const portable = backup.userLists.favorites[0];
+  eq('旧设置不添加 PEQ', Object.hasOwn(backup.settings, 'peq'), false);
+  const dirty = {
+    enabled: true, bypassBitPerfect: 'false', activePresetId: ' test ', secret: 'private',
+    presets: [{ id: 'test', name: ' A\x00 ', preamp: 99, path: 'private',
+      bands: [{ type: 'HS', freq: 99999, gain: -40, q: 50, extra: true }, { type: 'LP' }] }],
+    devicePresets: { '  USB  DAC ': 'test', bad: 'missing' }
+  };
+  const safe = {
+    enabled: true, bypassBitPerfect: true, activePresetId: 'test',
+    presets: [{ id: 'test', name: 'A', preamp: 12,
+      bands: [{ enabled: true, type: 'HSQ', freq: 20000, gain: -24, q: 20 }] }],
+    devicePresets: { 'usb dac': 'test' }
+  };
+  const peqBackup = createBackup({ ...source, settings: { peq: dirty } }, options);
+  eq('导出只保留规范化 PEQ', peqBackup.settings.peq, safe);
+  eq('PEQ 备份往返', decodeBackup(JSON.stringify(peqBackup), options).settings.peq, safe);
+  eq('导入也清洗 PEQ', decodeBackup(JSON.stringify({ ...backup, settings: { peq: dirty } }), options).settings.peq, safe);
+  throws('拒绝非对象 PEQ', () => decodeBackup(JSON.stringify({ ...backup, settings: { peq: [] } }), options), /设置值无效/);
+  const cappedPeq = peq.normalizePeqConfig({
+    presets: Array.from({ length: 25 }, (_, i) => ({ id: 'p' + i, name: '长'.repeat(61) })),
+    devicePresets: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [i + '长'.repeat(81), 'flat']))
+  });
+  eq('预设和设备的数量及长度上限', [cappedPeq.presets.length, cappedPeq.presets[0].name.length,
+    Object.keys(cappedPeq.devicePresets).length, Object.keys(cappedPeq.devicePresets)[0].length], [24, 60, 64, 80]);
   eq('可移植备份 schema、版本与导出时间', [backup.schema, backup.version, backup.exportedAt], ['nckik-backup', 1, 1000]);
   eq('备份使用允许键并拒绝设备、凭据及监视目录', Object.keys(backup.settings).every(k => BACKUP_SETTINGS_ALLOWLIST.includes(k)) &&
     ['sinkId', 'cookie', 'watchDirs'].every(k => !Object.hasOwn(backup.settings, k)), true);
@@ -534,8 +559,29 @@ group('播放队列', () => {
     ['seq', 'one', 'shuffle', 'seq']);
 });
 
+group('PEQ 数字频响', () => {
+  for (const rate of [44100, 48000, 96000]) {
+    check(rate + ' Hz 频响与复数传递函数一致', () => {
+      for (const type of ['PK', 'LSQ', 'HSQ']) {
+        const band = { type, freq: 1000, gain: 6, q: 1.2 };
+        const coeffs = peq.computeBiquadCoeffs(band, rate);
+        const { b0, b1, b2, a1, a2 } = coeffs;
+        for (const freq of [0, ...peq.DEFAULT_RESPONSE_FREQS, 1000, rate / 2]) {
+          const w = 2 * Math.PI * freq / rate;
+          const magnitude = (x, y, z) => Math.hypot(x + y * Math.cos(w) + z * Math.cos(2 * w),
+            y * Math.sin(w) + z * Math.sin(2 * w));
+          const expected = 20 * Math.log10(magnitude(b0, b1, b2) / magnitude(1, a1, a2));
+          assert.ok(Math.abs(peq.biquadMagnitudeDb(coeffs, freq, rate) - expected) <= 1e-4);
+        }
+        const center = type === 'PK' ? 1000 : type === 'LSQ' ? 0 : rate / 2;
+        assert.ok(Math.abs(peq.biquadMagnitudeDb(coeffs, center, rate) - band.gain) <= 1e-4);
+      }
+    });
+  }
+});
+
 const modules = [
-  ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain],
+  ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain], ['peq', 'peq', peq],
   ['queue', 'queue', queue], ['solar', 'solar', solar], ['palette', 'palette', palette],
   ['theme', 'theme', theme], ['cue', 'cue', cue], ['playlist-codec', 'playlistCodec', playlist]
 ];
@@ -552,7 +598,8 @@ group('核心模块边界', () => {
       assert.deepEqual(Object.keys(browser.NckikCore[key]), Object.keys(api));
     });
     check(key + ' 的 CommonJS 边界只允许声明的同目录核心模块', () => {
-      const declared = { theme: [['./palette.js', 'palette']], playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue']] }[key] || [];
+      const declared = { theme: [['./palette.js', 'palette']],
+        playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue'], ['./peq.js', 'peq']] }[key] || [];
       const dependencies = [];
       const commonJS = createContext({ URL, module: { exports: {} }, require(specifier) {
         dependencies.push(specifier);
@@ -600,6 +647,9 @@ for (const [file, key, api] of modules.filter(([file]) => file !== 'playlist-cod
             const actual = run();
             assertGolden(operation === 'encodeThemeFile' ? JSON.parse(actual) : structuredClone(actual),
               expected, tolerance);
+            if (operation === 'exportAutoEqText') {
+              assert.deepEqual(structuredClone(implementation.parseAutoEqText(actual).preset), args[0]);
+            }
           }
         });
       }

@@ -81,7 +81,9 @@ function applyImportedBackup(result) {
     else if (keys.failed.length) setKeyStatus(keys.failed.length + ' 个键位注册失败', true);
     else setKeyStatus(keys.total ? '已注册' : '未设置');
   }
+  peqCompare = false;
   applyPlaybackGain();
+  if (!peqUsesExclusive()) syncPeq();
   applyTheme();
   syncToggles();
   renderReplayGainSettings();
@@ -854,4 +856,220 @@ function idnInit() {
     const cur = S.idn.current;
     if (cur === 'qqapp' || cur === 'kugou') upEnsure(cur, false);
   }, 1200);
+}
+
+/* ---------------- 参数均衡与设备预设 ---------------- */
+let peqView;
+
+function drawPeqCurve() {
+  const canvas = $('#peqCurveCanvas');
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!peqView || !w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const style = getComputedStyle(canvas);
+  const width = w - 52;
+  const x = hz => 30 + width * Math.log10(hz / 20) / 3;
+  const y = db => 10 + (12 - db) * (h - 32) / 24;
+  ctx.font = '10px system-ui';
+  ctx.fillStyle = style.getPropertyValue('--fg2');
+  ctx.strokeStyle = style.getPropertyValue('--border-ctrl');
+  ctx.lineWidth = 1 / dpr;
+  ctx.textAlign = 'right';
+  ctx.beginPath();
+  for (const db of [12, 6, 0, -6, -12]) {
+    ctx.fillText((db > 0 ? '+' : '') + db, 24, y(db) + 3);
+    ctx.moveTo(30, y(db));
+    ctx.lineTo(w - 22, y(db));
+  }
+  ctx.textAlign = 'center';
+  for (const hz of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+    ctx.fillText(hz >= 1000 ? hz / 1000 + 'k' : hz, x(hz), h - 6);
+    ctx.moveTo(x(hz), y(12));
+    ctx.lineTo(x(hz), y(-12));
+  }
+  ctx.stroke();
+  const freqs = Array.from({ length: width + 1 }, (_, i) => 20 * 1000 ** (i / width));
+  const response = peqCore.sampleFrequencyResponse(peqView.preset, peqView.rate, freqs);
+  canvas.onpointermove = event => {
+    const i = clamp(Math.round(event.offsetX - 30), 0, width);
+    canvas.title = Math.round(freqs[i]) + ' Hz · ' + response[i].toFixed(2) + ' dB';
+  };
+  ctx.strokeStyle = style.getPropertyValue('--ac');
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  response.forEach((db, i) => ctx.lineTo(30 + i, y(clamp(db, -12, 12))));
+  ctx.stroke();
+}
+
+function renderPeqSettings(effective) {
+  const cfg = S.settings.peq;
+  const { preset, device, fromDeviceMemory } = effective;
+  const rate = (S.excl.active ? S.excl.info?.hwRate : rhythm.context?.sampleRate) || 48000;
+  const analysis = peqCore.computeHeadroomAnalysis(preset, rate);
+  const previous = peqView;
+  peqView = { ...effective, analysis, rate };
+  $('#swPeq').classList.toggle('on', cfg.enabled);
+  $('#swPeq').setAttribute('aria-checked', String(cfg.enabled));
+  $('#chkPeqBypassBp').checked = cfg.bypassBitPerfect;
+  $('#btnPeqAb').setAttribute('aria-pressed', String(peqCompare));
+  $('#btnPeqAb').textContent = peqCompare ? 'A/B 恢复' : 'A/B 旁路';
+  $('#btnPeqAb').disabled = !cfg.enabled;
+  const builtin = Object.hasOwn(peqCore.BUILTIN_PRESETS, preset.id);
+  const select = $('#selPeqPreset');
+  const presets = [...Object.values(peqCore.BUILTIN_PRESETS), ...cfg.presets];
+  const optionsKey = JSON.stringify(presets.map(p => [p.id, p.name]));
+  if (select.dataset.key !== optionsKey) {
+    select.replaceChildren(...presets.map(p => new Option(p.name, p.id)));
+    select.dataset.key = optionsKey;
+  }
+  select.value = preset.id;
+  $('#btnPeqDelete').disabled = builtin;
+  $('#peqName').hidden = builtin;
+  if (document.activeElement !== $('#peqName')) $('#peqName').value = preset.name;
+  $('#peqDevName').title = device;
+  $('#peqDevName').textContent = (fromDeviceMemory ? '已绑定 · ' : '') + device;
+  $('#btnPeqUnbindDev').disabled = !fromDeviceMemory;
+  $('#btnPeqBindDev').disabled = fromDeviceMemory;
+  $('#rngPeqPreamp').value = preset.preamp;
+  $('#peqPreampVal').textContent = preset.preamp.toFixed(1) + ' dB';
+  $('#peqHeadroom').textContent = analysis.hasClippingRisk
+    ? '削波风险 · 超出 ' + analysis.clippingRiskDb.toFixed(1) + ' dB'
+    : '预计峰值 ' + (analysis.maxBoostDb + preset.preamp).toFixed(1) + ' dB';
+  $('#btnPeqAutoPreamp').hidden = !analysis.hasClippingRisk;
+  $('#btnPeqAdd').disabled = preset.bands.length >= 20;
+  $('#peqStatus').textContent = !cfg.enabled ? 'PEQ 已关闭' : peqCompare ? 'A/B · 暂时旁路 PEQ'
+    : effective.bypassed ? '位完美直通已旁路 PEQ' : 'PEQ 已启用 · ' + effective.activeBands.length + ' 个有效频段';
+  if (previous?.preset.bands.length !== preset.bands.length) {
+    const header = '<div class="peq-band"><span>开</span><span>类型</span><span>频率 Hz</span><span>增益 dB</span><span>Q</span></div>';
+    $('#peqBandList').innerHTML = preset.bands.length ? header + preset.bands.map((b, i) => {
+      const number = (key, label, min, max, step) =>
+        `<input class="vin" type="number" data-field="${key}" aria-label="${label}" min="${min}" max="${max}" step="${step}" value="${b[key]}">`;
+      return `<div class="peq-band" data-band="${i}" role="group" aria-label="频段 ${i + 1}">
+        <input type="checkbox" data-field="enabled" aria-label="启用" ${b.enabled ? 'checked' : ''}>
+        <select class="vin" data-field="type" aria-label="类型">${['PK', 'LSQ', 'HSQ'].map(t =>
+          `<option ${t === b.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        ${number('freq', '频率', 20, 20000, 1)}
+        ${number('gain', '增益', -24, 24, 0.1)}
+        ${number('q', '品质因数', 0.1, 20, 0.01)}
+        <button class="keychip" aria-label="删除频段">×</button></div>`;
+    }).join('') : '';
+  } else {
+    // 保留输入焦点，避免连续调参时重建整个频段列表。
+    for (const row of $$('#peqBandList [data-band]')) {
+      const band = preset.bands[row.dataset.band];
+      for (const el of row.querySelectorAll('[data-field]')) {
+        const value = band[el.dataset.field];
+        if (el.type === 'checkbox') el.checked = value;
+        else if (el !== document.activeElement) el.value = value;
+      }
+    }
+  }
+  drawPeqCurve();
+}
+
+function bindPeqSettings() {
+  const config = () => S.settings.peq;
+  const key = () => peqCore.deviceName(peqView.device);
+  function commit() {
+    S.settings.peq = peqCore.normalizePeqConfig(config());
+    saveSettings();
+    syncPeq();
+  }
+  function choose(id) {
+    if (peqView.fromDeviceMemory) config().devicePresets[key()] = id;
+    else config().activePresetId = id;
+  }
+  function addPreset(source) {
+    if (config().presets.length >= 24) {
+      peqView = null;
+      renderPeqSettings(effectivePeq(peqUsesExclusive()));
+      $('#peqStatus').textContent = '最多保存 24 个自定义预设，请先删除一个';
+      return null;
+    }
+    const preset = peqCore.normalizePeqPreset({ ...source, id: crypto.randomUUID() });
+    config().presets.push(preset);
+    choose(preset.id);
+    return preset;
+  }
+  function editPreset(change) {
+    const current = peqView.preset;
+    const preset = config().presets.find(p => p.id === current.id)
+      || addPreset({ ...current, name: current.name + ' 副本' });
+    if (!preset) return;
+    change(preset);
+    commit();
+  }
+  $('#swPeq').onclick = () => {
+    peqCompare = false;
+    config().enabled = !config().enabled;
+    commit();
+  };
+  $('#chkPeqBypassBp').onchange = e => { config().bypassBitPerfect = e.target.checked; commit(); };
+  $('#btnPeqAb').onclick = () => { peqCompare = !peqCompare; syncPeq(); };
+  $('#selPeqPreset').onchange = e => { choose(e.target.value); commit(); };
+  $('#btnPeqNew').onclick = () => {
+    if (!addPreset({ name: '自定义 ' + (config().presets.length + 1) })) return;
+    commit();
+    $('#peqName').select();
+  };
+  $('#peqName').onchange = e => editPreset(p => { p.name = e.target.value; });
+  $('#btnPeqDelete').onclick = () => {
+    config().presets = config().presets.filter(p => p.id !== peqView.preset.id);
+    commit();
+  };
+  $('#btnPeqBindDev').onclick = () => {
+    const map = config().devicePresets;
+    if (Object.keys(map).length >= 64) {
+      $('#peqStatus').textContent = '最多绑定 64 个设备';
+      return;
+    }
+    config().devicePresets = { ...map, [key()]: peqView.preset.id };
+    commit();
+  };
+  $('#btnPeqUnbindDev').onclick = () => { delete config().devicePresets[key()]; commit(); };
+  $('#rngPeqPreamp').oninput = e => editPreset(p => { p.preamp = Number(e.target.value); });
+  $('#btnPeqAutoPreamp').onclick = () => editPreset(p => { p.preamp = peqView.analysis.recommendedPreampDb; });
+  $('#btnPeqAdd').onclick = () => editPreset(p => {
+    p.bands.push({ enabled: true, type: 'PK', freq: 1000, gain: 0, q: 1 });
+  });
+  $('#peqBandList').onclick = e => {
+    if (e.target.matches('button')) editPreset(p => p.bands.splice(+e.target.parentElement.dataset.band, 1));
+  };
+  $('#peqBandList').oninput = e => {
+    const el = e.target;
+    if (el.type !== 'number' || !Number.isFinite(el.valueAsNumber) || el.validity.rangeOverflow || el.validity.rangeUnderflow) return;
+    editPreset(p => { p.bands[el.parentElement.dataset.band][el.dataset.field] = el.valueAsNumber; });
+  };
+  $('#peqBandList').onchange = e => {
+    const el = e.target, field = el.dataset.field, i = +el.parentElement.dataset.band;
+    if (el.type === 'number') {
+      el.value = Number.isFinite(el.valueAsNumber) ? clamp(el.valueAsNumber, +el.min, +el.max) : peqView.preset.bands[i][field];
+    }
+    const value = field === 'enabled' ? el.checked : field === 'type' ? el.value : el.valueAsNumber;
+    if (value !== peqView.preset.bands[i][field]) editPreset(p => { p.bands[i][field] = value; });
+  };
+  $('#btnPeqImport').onclick = async () => {
+    try {
+      const file = await window.api.importPeqFile();
+      if (file.canceled) return;
+      if (!file.ok) throw new Error(file.error);
+      const parsed = peqCore.parseAutoEqText(file.text, file.name);
+      if (!parsed.ok) throw new Error(parsed.error);
+      if (!addPreset(parsed.preset)) return;
+      commit();
+      $('#peqStatus').textContent = ['已导入 ' + parsed.preset.name, ...parsed.warnings.slice(0, 3)].join(' · ');
+    } catch (error) { $('#peqStatus').textContent = '导入失败 · ' + error.message; }
+  };
+  $('#btnPeqExport').onclick = async () => {
+    try {
+      const result = await window.api.exportPeqFile(peqView.preset);
+      if (!result.canceled) $('#peqStatus').textContent = result.ok ? '已导出 AutoEQ' : result.error;
+    } catch (error) { $('#peqStatus').textContent = '导出失败 · ' + error.message; }
+  };
+  renderPeqSettings(effectivePeq(S.settings.usbExclusive));
+  new ResizeObserver(drawPeqCurve).observe($('#peqCurveCanvas'));
 }

@@ -1,5 +1,8 @@
 package com.nckik.music.data
 
+import com.nckik.music.core.PeqConfig
+import com.nckik.music.core.PeqPreset
+import com.nckik.music.core.PeqBand
 import com.nckik.music.audio.DesktopLyricConfig
 import com.nckik.music.audio.UnplayableTrackAction
 import com.nckik.music.core.PlaylistCodec
@@ -19,6 +22,22 @@ import org.junit.rules.TemporaryFolder
 class AppPreferencesIntegrationTest {
     @get:Rule val directory = TemporaryFolder()
     private val store get() = AppPreferencesStore(directory.root)
+    @Test
+    fun peqBackupRestoresCustomBandsAndDeviceMemory() {
+        val preset = PeqPreset("studio", "监听", -3.5, listOf(
+            PeqBand("PK", 1200.0, 3.0, 1.25), PeqBand("LSQ", 90.0, -2.0, enabled = false),
+        ))
+        val config = PeqConfig(true, false, preset.id, listOf(preset),
+            mapOf("usb · dac" to preset.id, "扬声器" to "vocal_clear"))
+        store.saveSettings(AppSettingsState(peq = config.copy(devicePresets =
+            mapOf(" USB  · DAC " to preset.id, "扬声器" to "vocal_clear", "无效" to "missing"))))
+        assertEquals(config, store.loadSettings().peq)
+        val backup = store.exportBackupJson(emptyList())
+        store.saveSettings(AppSettingsState())
+        store.importBackupJson(backup, emptyList())
+        assertEquals(config, store.loadSettings().peq)
+    }
+
     private val custom = AppSettingsState(
         themeMode = "light",
         customFontName = "本地专用字体",

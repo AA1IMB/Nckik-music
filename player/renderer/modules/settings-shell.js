@@ -1,10 +1,21 @@
 'use strict';
 
 /* ------------------------------------------------------------------ 输出设备 */
+let deviceRequest = 0;
 async function loadDevices() {
+  const request = ++deviceRequest;
+  // 独占失败时可能回退混音，保留共享端点名称供设备预设匹配。
+  let outputs = [];
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    outputs = all.filter(d => d.kind === 'audiooutput');
+  } catch {}
+  if (request !== deviceRequest) return;
+  S.devices = outputs;
   if (S.settings && S.settings.usbExclusive && window.api && window.api.exclDevices) {
     let res = null;
     try { res = await window.api.exclDevices(); } catch { res = null; }
+    if (request !== deviceRequest) return;
     const devs = (res && res.ok && Array.isArray(res.devices)) ? res.devices : [];
     S.excl.devices = devs;
     const list = $('#devList');
@@ -50,13 +61,10 @@ async function loadDevices() {
     const curDev = devs.find(d => d.id === curId) || devs.find(d => d.isDefault);
     S.excl.deviceName = curDev ? curDev.name : '默认音频端点';
     $('#setDev').textContent = S.excl.deviceName;
+    syncPeq();
     return;
   }
 
-  try {
-    const all = await navigator.mediaDevices.enumerateDevices();
-    S.devices = all.filter(d => d.kind === 'audiooutput');
-  } catch { S.devices = []; }
   const list = $('#devList');
   if (!S.devices.length) {
     list.innerHTML = '<div class="pop-row"><span>未发现输出设备</span></div>';
@@ -71,6 +79,7 @@ async function loadDevices() {
           if (rhythm.context) await rhythm.context.setSinkId(id || '');
           else await audio.setSinkId(id || '');
           S.settings.sinkId = id;
+          syncPeq();
           saveSettings();
           $('#setDev').textContent = el.firstChild.textContent;
           toast('已切换到 ' + el.firstChild.textContent);
@@ -85,6 +94,7 @@ async function loadDevices() {
   devNote.hidden = !devNote.textContent;
   const cur = S.devices.find(d => d.deviceId === S.settings.sinkId);
   $('#setDev').textContent = cur ? cur.label : '系统默认';
+  syncPeq();
 }
 
 async function toggleUsbExclusive(want) {
@@ -257,6 +267,7 @@ const FALLBACK_SETTINGS = {
   lyricTrans: true, autoCheckUpdate: true, playlist: [], playMode: 'seq', playPos: null,
   bilAutoLyric: true, bilLyricBindings: {}, lyricBindings: {},
   usbExclusive: false, exclusiveDeviceId: '', gapless: false,
+  peq: peqCore?.DEFAULT_PEQ_CONFIG,
   replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true, watchDirs: [], autoSyncDirs: true, autoSourceFallback: false
 };
 
@@ -1299,7 +1310,7 @@ function bind() {
           playAt(S.i, { autoplay: true, seekTo: at, forceShared: true });
         }
       } else if (ev.ev === 'devices_changed') {
-        if (S.settings && S.settings.usbExclusive && ($('#popDev').classList.contains('show') || $('#dSet').classList.contains('show'))) {
+        if (S.settings?.usbExclusive) {
           loadDevices();
         }
       } else if (ev.ev === 'crashed') {
@@ -1467,6 +1478,8 @@ function bind() {
   if (swGapless) {
     swGapless.onclick = () => toggleGapless(!S.settings.gapless);
   }
+  bindPeqSettings();
+  navigator.mediaDevices?.addEventListener('devicechange', loadDevices);
   function updateReplayGain() {
     renderReplayGainSettings();
     saveSettings();

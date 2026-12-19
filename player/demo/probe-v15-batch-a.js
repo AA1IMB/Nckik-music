@@ -450,7 +450,7 @@ async function probeFallbacks() {
 
 const backupKeys = ['theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
   'quality', 'lyricTrans', 'lyricOffsets', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings', 'closeAction', 'taskbarProgress', 'lowMotion', 'dlyrLocked',
-  'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp', 'rgBypassBitPerfect',
+  'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp', 'rgBypassBitPerfect', 'peq',
   'autoSyncDirs', 'autoSourceFallback', 'unplayableAction'];
 
 function verifyPortable(data) {

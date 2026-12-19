@@ -1,5 +1,7 @@
 package com.nckik.music.data
 
+import com.nckik.music.core.Peq
+import com.nckik.music.core.PeqConfig
 import com.nckik.music.audio.UsbExclusiveMode
 import com.nckik.music.storage.StreamCacheLimit
 import com.nckik.music.storage.CustomBackdropConfig
@@ -122,6 +124,7 @@ data class AppSettingsState(
     val autoLon: Double = 121.4737,
     val customTheme: CustomTheme = DEFAULT_ANDROID_CUSTOM_THEME,
     val replayGain: String = "off",
+    val peq: PeqConfig = PeqConfig(),
     val rgPreamp: Double = 0.0,
     val gapless: Boolean = true,
     val lowMotion: Boolean = false,
@@ -153,6 +156,7 @@ data class AppSettingsState(
         copy(unplayableAction = action.id, autoFallback = action == UnplayableTrackAction.Fallback)
 
     internal fun normalizedSettings() = copy(
+        peq = Peq.normalizePeqConfig(peq),
         usbExclusiveMode = usbExclusive.id,
         streamCacheLimitMb = streamCacheLimit.mb,
         customBackdrop = customBackdrop.normalized(),

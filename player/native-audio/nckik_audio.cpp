@@ -113,11 +113,12 @@ static bool containsIgnoreCase(const std::string& hay, const char* needle) {
 
 /* ---------------- 极简安全 JSON 解析器（仅覆盖命令行对象） ---------------- */
 struct JVal {
-  enum Type { Null, Bool, Num, Str, Obj } type = Null;
+  enum Type { Null, Bool, Num, Str, Obj, Arr } type = Null;
   bool b = false;
   double num = 0.0;
   std::string str;
   std::map<std::string, JVal> obj;
+  std::vector<JVal> arr;
 
   const JVal* get(const char* k) const {
     if (type != Obj) return nullptr;
@@ -232,6 +233,21 @@ public:
       out = JVal{};
       out.type = JVal::Str;
       return parseStr(out.str);
+    }
+    if (c == '[') {
+      pos_++;
+      out = JVal{};
+      out.type = JVal::Arr;
+      skipWs();
+      if (pos_ < src_.size() && src_[pos_] == ']') { pos_++; return true; }
+      while (pos_ < src_.size()) {
+        if (!parseValue(out.arr.emplace_back(), depth + 1)) return false;
+        skipWs();
+        if (pos_ >= src_.size()) return false;
+        if (src_[pos_] == ']') { pos_++; return true; }
+        if (src_[pos_++] != ',') return false;
+      }
+      return false;
     }
     if (c == '{') {
       pos_++;
@@ -832,6 +848,125 @@ static HwFormat makeHwFormat(uint32_t rate, uint16_t ch, uint16_t containerBits,
   return f;
 }
 
+constexpr size_t MAX_PEQ_BANDS = 20;
+constexpr size_t MAX_PEQ_CHANNELS = 8;
+constexpr double kPi = 3.14159265358979323846;
+
+struct PeqBand {
+  double type = 0, freq = 0, gain = 0, q = 0;
+  double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+
+  bool effective(uint32_t rate) const {
+    // 原始频率和归一化频率都必须低于采样率的 49.5%。
+    return std::abs(gain) >= 1e-6 && (!rate || std::max(freq, 20.0) < rate * 0.495);
+  }
+
+  // 与 core/peq.js 的 computeBiquadCoeffs 保持一致，架式滤波器使用 Q。
+  void compile(uint32_t rate) {
+    freq = std::clamp(freq, 20.0, 20000.0);
+    const double A = std::pow(10.0, gain / 40);
+    const double w = 2 * kPi * freq / rate;
+    const double c = std::cos(w), alpha = std::sin(w) / (2 * q);
+    double a0;
+    if (type == 0) {
+      b0 = 1 + alpha * A;
+      b1 = a1 = -2 * c;
+      b2 = 1 - alpha * A;
+      a0 = 1 + alpha / A;
+      a2 = 1 - alpha / A;
+    } else {
+      const double t = 2 * std::sqrt(A) * alpha;
+      const bool low = type == 1;
+      const double p = A + 1, m = A - 1;
+      const double x = p - m * c, y = p + m * c;
+      b0 = A * ((low ? x : y) + t);
+      b1 = low ? 2 * A * (m - p * c) : -2 * A * (m + p * c);
+      b2 = A * ((low ? x : y) - t);
+      a0 = (low ? y : x) + t;
+      a1 = low ? -2 * (m + p * c) : 2 * (m - p * c);
+      a2 = (low ? y : x) - t;
+    }
+    b0 /= a0;
+    b1 /= a0;
+    b2 /= a0;
+    a1 /= a0;
+    a2 /= a0;
+  }
+};
+
+struct PeqSpec {
+  bool enabled = false;
+  double preampLinear = 1;
+  size_t bandCount = 0;
+  PeqBand bands[MAX_PEQ_BANDS]{};
+
+  bool active(uint32_t rate, size_t channels) const {
+    if (!enabled || channels > MAX_PEQ_CHANNELS) return false;
+    if (preampLinear != 1) return true;
+    for (size_t i = 0; i < bandCount; ++i)
+      if (bands[i].effective(rate)) return true;
+    return false;
+  }
+};
+
+static PeqSpec parsePeq(const JVal& req) {
+  PeqSpec spec;
+  spec.enabled = req.getBool("enabled");
+  const double db = req.getNum("preamp");
+  if (std::isfinite(db)) spec.preampLinear = std::pow(10.0, std::clamp(db, -24.0, 12.0) / 20);
+  const auto* bands = req.get("bands");
+  if (!bands || bands->type != JVal::Arr) return spec;
+  size_t valid = 0;
+  for (const auto& item : bands->arr) {
+    const auto type = toLowerAscii(item.getStr("type"));
+    PeqBand b;
+    if (type == "pk") b.type = 0;
+    else if (type == "lsq" || type == "ls" || type == "lsc") b.type = 1;
+    else if (type == "hsq" || type == "hs" || type == "hsc") b.type = 2;
+    else continue;
+    const double freq = item.getNum("freq", NAN), gain = item.getNum("gain", NAN);
+    if (!std::isfinite(freq) || !std::isfinite(gain)) continue;
+    if (++valid > MAX_PEQ_BANDS) break;
+    if (!item.getBool("enabled", true) || freq <= 0) continue;
+    b.freq = freq;
+    b.gain = std::clamp(gain, -24.0, 24.0);
+    const double q = item.getNum("q", NAN);
+    b.q = std::isfinite(q) ? std::clamp(q, 0.1, 20.0) : (b.type == 0 ? 1.414 : 0.7071);
+    spec.bands[spec.bandCount++] = b;
+  }
+  return spec;
+}
+
+struct PeqChain {
+  PeqSpec spec;
+  uint64_t version = 0;
+  uint32_t sampleRate = 0;
+  bool active = false;
+  double z1[MAX_PEQ_BANDS][MAX_PEQ_CHANNELS]{};
+  double z2[MAX_PEQ_BANDS][MAX_PEQ_CHANNELS]{};
+
+  void reset() {
+    std::memset(z1, 0, sizeof(z1));
+    std::memset(z2, 0, sizeof(z2));
+  }
+
+  double process(double input, size_t ch) {
+    double x = std::isfinite(input) ? input * spec.preampLinear : 0;
+    for (size_t i = 0; i < spec.bandCount; ++i) {
+      const auto& b = spec.bands[i];
+      const double y = b.b0 * x + z1[i][ch];
+      z1[i][ch] = b.b1 * x - b.a1 * y + z2[i][ch];
+      z2[i][ch] = b.b2 * x - b.a2 * y;
+      x = y;
+    }
+    if (!std::isfinite(x)) {
+      reset();
+      return 0;
+    }
+    return std::clamp(x, -1.0, 1.0);
+  }
+};
+
 enum class SampleFormat { Pcm16, Pcm24, Pcm32, Float32, Pcm24In32 };
 
 template<SampleFormat Format>
@@ -975,8 +1110,20 @@ static void writeSample(uint8_t* dst, double norm) {
 
 template<SampleFormat Src, SampleFormat Dst>
 static void convertSampleBlock(const uint8_t* src, uint32_t srcStride, uint8_t* dst, uint32_t dstStride,
-                               uint32_t frames, size_t ch, double& curGain, double targetGain, double rampStep) {
+                               uint32_t frames, size_t ch, double& curGain, double targetGain, double rampStep,
+                               PeqChain* peq) {
   auto convert = [&](size_t samples, double gain) {
+    if (peq) {
+      for (size_t i = 0; i < samples; i += ch) {
+        for (size_t channel = 0; channel < ch; ++channel) {
+          const double filtered = peq->process(readSample<Src>(src), channel);
+          writeSample<Dst>(dst, filtered * gain);
+          src += srcStride;
+          dst += dstStride;
+        }
+      }
+      return;
+    }
     for (size_t i = 0; i < samples; i++) {
       writeSample<Dst>(dst, readSample<Src>(src) * gain);
       src += srcStride;
@@ -1001,10 +1148,11 @@ static void convertSampleBlock(const uint8_t* src, uint32_t srcStride, uint8_t* 
 
 template<SampleFormat Src>
 static void convertToHardwareFormat(const uint8_t* src, uint32_t srcStride, uint8_t* dst, const HwFormat& hf,
-                                    uint32_t frames, size_t ch, double& curGain, double targetGain, double rampStep) {
+                                    uint32_t frames, size_t ch, double& curGain, double targetGain, double rampStep,
+                                    PeqChain* peq) {
   const uint32_t dstStride = hf.containerBits / 8;
   auto convert = [&]<SampleFormat Dst>() {
-    convertSampleBlock<Src, Dst>(src, srcStride, dst, dstStride, frames, ch, curGain, targetGain, rampStep);
+    convertSampleBlock<Src, Dst>(src, srcStride, dst, dstStride, frames, ch, curGain, targetGain, rampStep, peq);
   };
   if (hf.isFloat) convert.template operator()<SampleFormat::Float32>();
   else if (hf.containerBits == 16) convert.template operator()<SampleFormat::Pcm16>();
@@ -1015,13 +1163,14 @@ static void convertToHardwareFormat(const uint8_t* src, uint32_t srcStride, uint
 
 static void convertSamples(const uint8_t* src, const SourceFormat& sf,
                            uint8_t* dst, const HwFormat& hf,
-                           uint32_t frames, double& curGain, double targetGain, double rampStep, bool bypass) {
+                           uint32_t frames, double& curGain, double targetGain, double rampStep, bool bypass,
+                           PeqChain* peq) {
   const size_t ch = sf.channels;
   const uint32_t srcStride = sf.bitsPerSample / 8;
   const uint32_t dstStride = hf.containerBits / 8;
 
-  // 快速无失真整数直通：当前与目标增益均满格且整数格式匹配时直接比特搬运，不触碰采样值
-  if (bypass && std::fabs(curGain - 1.0) < 1e-4 && !sf.isFloat && !hf.isFloat) {
+  // 满增益直通时保留浮点原始位模式和整数有效位。
+  if (!peq && bypass && std::fabs(curGain - 1.0) < 1e-4 && sf.isFloat == hf.isFloat) {
     curGain = 1.0;
     const size_t total = (size_t)frames * ch;
     if (sf.bitsPerSample == 16 && hf.containerBits == 16) {
@@ -1056,14 +1205,14 @@ static void convertSamples(const uint8_t* src, const SourceFormat& sf,
     }
   }
 
-  if (curGain <= 1e-9 && targetGain <= 1e-9) {
+  if (!peq && curGain <= 1e-9 && targetGain <= 1e-9) {
     curGain = 0.0;
     std::memset(dst, 0, (size_t)frames * ch * dstStride);
     return;
   }
 
   auto convert = [&]<SampleFormat Src>() {
-    convertToHardwareFormat<Src>(src, srcStride, dst, hf, frames, ch, curGain, targetGain, rampStep);
+    convertToHardwareFormat<Src>(src, srcStride, dst, hf, frames, ch, curGain, targetGain, rampStep, peq);
   };
   if (sf.isFloat) convert.template operator()<SampleFormat::Float32>();
   else if (sf.bitsPerSample == 16) convert.template operator()<SampleFormat::Pcm16>();
@@ -1106,6 +1255,9 @@ class AudioEngine {
   NotificationClient* notify_ = nullptr;
 
   std::mutex ctrlMtx_;
+  std::mutex peqMtx_;
+  PeqSpec peqSpec_;
+  std::atomic<uint64_t> peqVersion_{0};
   std::thread renderThread_;
   std::atomic<bool> stopThread_{false};
   std::atomic<bool> playing_{false};
@@ -1250,8 +1402,38 @@ class AudioEngine {
     return std::isfinite(gain) ? std::clamp(gain, 0.05, 4.0) : fallback;
   }
 
-  bool isBitPerfectFor(const SourceFormat& sf) const {
-    return !sf.isLossy && hwFmt_.sampleRate == sf.sampleRate && hwFmt_.validBits >= sf.bitsPerSample
+  void publishPeq(const JVal& cfg) {
+    const auto spec = parsePeq(cfg);
+    std::lock_guard<std::mutex> lock(peqMtx_);
+    peqSpec_ = spec;
+    peqVersion_.fetch_add(1, std::memory_order_release);
+  }
+
+  void refreshPeq(PeqChain& chain) {
+    const auto rate = hwFmt_.sampleRate;
+    if (chain.version == peqVersion_.load(std::memory_order_acquire) && chain.sampleRate == rate) return;
+    {
+      std::lock_guard<std::mutex> lock(peqMtx_);
+      chain.spec = peqSpec_;
+      chain.version = peqVersion_.load(std::memory_order_relaxed);
+    }
+    chain.sampleRate = rate;
+    chain.reset();
+    chain.active = chain.spec.active(rate, hwFmt_.channels);
+    if (!chain.active) return;
+    for (size_t i = 0; i < chain.spec.bandCount; ++i) {
+      auto& band = chain.spec.bands[i];
+      if (band.effective(rate)) band.compile(rate);
+    }
+  }
+
+  // 命令线程持有 ctrlMtx_，渲染线程只使用本缓冲区的快照。
+  bool peqActiveNow() const {
+    return client_ ? peqSpec_.active(hwFmt_.sampleRate, hwFmt_.channels) : peqSpec_.active(0, 0);
+  }
+
+  bool isBitPerfectFor(const SourceFormat& sf, bool peqActive) const {
+    return !peqActive && !sf.isLossy && hwFmt_.sampleRate == sf.sampleRate && hwFmt_.validBits >= sf.bitsPerSample
         && bypassVolume(muted_.load(), volume_.load(), rgGain_.load());
   }
 
@@ -1262,7 +1444,7 @@ class AudioEngine {
       if (!hasCurSrcFmt_) return false;
       sf = curSrcFmt_;
     }
-    return isBitPerfectFor(sf);
+    return isBitPerfectFor(sf, peqActiveNow());
   }
 
   double currentDurationSafe() const {
@@ -1623,7 +1805,9 @@ class AudioEngine {
     return true;
   }
 
-  void writeRenderBuffer(uint32_t framesToWrite, bool& decEof, bool& streamErr, uint32_t& silentFramesAfterEof) {
+  void writeRenderBuffer(uint32_t framesToWrite, bool& decEof, bool& streamErr, uint32_t& silentFramesAfterEof,
+                         PeqChain& peq) {
+    refreshPeq(peq);
     BYTE* dst = nullptr;
     HRESULT hr = renderClient_->GetBuffer(framesToWrite, &dst);
     if (FAILED(hr) || !dst) {
@@ -1662,7 +1846,7 @@ class AudioEngine {
         const auto& fmt = decoder_->format();
         convertSamples(renderPcmBuf_.data(), fmt,
                        dst + (size_t)writtenTotal * frameBytes,
-                       hwFmt_, gotFrames, curGain_, targetGain, rampStep, bypass);
+                       hwFmt_, gotFrames, curGain_, targetGain, rampStep, bypass, peq.active ? &peq : nullptr);
         collectRhythm(renderPcmBuf_.data(), gotFrames, fmt);
         writtenTotal += gotFrames;
         decodedFramesWritten_.fetch_add(gotFrames, std::memory_order_relaxed);
@@ -1683,6 +1867,7 @@ class AudioEngine {
           }
         }
         if (nxt) {
+          peq.reset();
           disableTelemetry();
           // 同一缓冲区余下的帧立即采用下一曲目标增益，保留上一曲的实际增益供平滑过渡。
           updateGain();
@@ -1699,15 +1884,16 @@ class AudioEngine {
           }
           posAnchorSec_ = 0.0;
           decodedFramesWritten_.store(0, std::memory_order_relaxed);
-          bool bp = isBitPerfectFor(nsf);
+          bool bp = isBitPerfectFor(nsf, peq.active);
           char fields[512];
           std::snprintf(fields, sizeof(fields),
               "\",\"duration\":%.9g,\"pos\":0,\"srcRate\":%u,\"srcBits\":%u,\"srcChannels\":%u,\"srcLossy\":%s,"
               "\"hwRate\":%u,\"hwBits\":%u,\"hwContainerBits\":%u,\"hwChannels\":%u,\"driverMode\":\"%s\","
-              "\"volumeMode\":\"%s\",\"rgGain\":%.9g,\"hwVolumeAvailable\":false,\"bitPerfect\":%s,\"deviceId\":\"",
+              "\"volumeMode\":\"%s\",\"rgGain\":%.9g,\"hwVolumeAvailable\":false,\"bitPerfect\":%s,\"peqActive\":%s,\"deviceId\":\"",
               nsf.duration, nsf.sampleRate, unsigned(nsf.bitsPerSample), unsigned(nsf.channels), nsf.isLossy ? "true" : "false",
               hwFmt_.sampleRate, unsigned(hwFmt_.validBits), unsigned(hwFmt_.containerBits), unsigned(hwFmt_.channels),
-              eventDriven_ ? "event" : "timer", currentVolumeMode(), rgGain_.load(), bp ? "true" : "false");
+              eventDriven_ ? "event" : "timer", currentVolumeMode(), rgGain_.load(), bp ? "true" : "false",
+              peq.active ? "true" : "false");
           {
             std::lock_guard<std::mutex> out(g_outMtx);
             writeStdout("{\"ev\":\"gapless_advanced\",\"trackId\":\"");
@@ -1738,6 +1924,8 @@ class AudioEngine {
   }
 
   void renderLoop() {
+    // 加载、跳转、停止均结束旧渲染线程，新线程从全零延迟状态开始。
+    PeqChain peq{};
     DWORD taskIndex = 0;
     HANDLE hTask = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
@@ -1810,7 +1998,7 @@ class AudioEngine {
         DWORD w = WaitForSingleObject(eventHandle_, 300);
         if (stopThread_.load() || !playing_.load()) continue;
         if (w == WAIT_OBJECT_0) {
-          writeRenderBuffer(bufferFrames_, decEof, streamErr, silentAfterEof);
+          writeRenderBuffer(bufferFrames_, decEof, streamErr, silentAfterEof, peq);
         }
       } else {
         Sleep(10);
@@ -1822,7 +2010,7 @@ class AudioEngine {
           continue;
         }
         if (SUCCEEDED(phr) && bufferFrames_ > pad) {
-          writeRenderBuffer(bufferFrames_ - pad, decEof, streamErr, silentAfterEof);
+          writeRenderBuffer(bufferFrames_ - pad, decEof, streamErr, silentAfterEof, peq);
         }
       }
 
@@ -2004,6 +2192,7 @@ public:
   std::string cmdLoad(int64_t id, const JVal& req) {
     std::lock_guard<std::mutex> lk(ctrlMtx_);
     releaseSessionLocked();
+    if (const auto* cfg = req.get("peq"); cfg && cfg->type == JVal::Obj) publishPeq(*cfg);
 
     std::string filePath = req.getStr("path");
     std::string devId = req.getStr("deviceId");
@@ -2078,6 +2267,7 @@ public:
         << "\"rgGain\":" << rgGain_.load() << ","
         << "\"hwVolumeAvailable\":false,"
         << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
+        << "\"peqActive\":" << (peqActiveNow() ? "true" : "false") << ","
         << "\"deviceId\":\"" << jsonEscape(activeDeviceId_) << "\"}";
     return oss.str();
   }
@@ -2175,6 +2365,16 @@ public:
     return buf;
   }
 
+  std::string cmdSetPeq(int64_t id, const JVal& req) {
+    std::lock_guard<std::mutex> lk(ctrlMtx_);
+    publishPeq(req);
+    std::ostringstream oss;
+    oss << "{\"id\":" << id << ",\"ok\":true,"
+        << "\"peqActive\":" << (peqActiveNow() ? "true" : "false") << ","
+        << "\"bitPerfect\":" << (isBitPerfectNow() ? "true" : "false") << "}";
+    return oss.str();
+  }
+
   std::string cmdVolume(int64_t id, const JVal& req) {
     std::lock_guard<std::mutex> lk(ctrlMtx_);
     const auto nextId = req.getStr("nextTrackId");
@@ -2191,6 +2391,7 @@ public:
     std::ostringstream oss;
     oss << "{\"id\":" << id << ",\"ok\":true,"
         << "\"bitPerfect\":" << (bp ? "true" : "false") << ","
+        << "\"peqActive\":" << (peqActiveNow() ? "true" : "false") << ","
         << "\"volumeMode\":\"" << currentVolumeMode() << "\","
         << "\"rgGain\":" << rgGain_.load() << ","
         << "\"hwVolumeAvailable\":false}";
@@ -2319,7 +2520,7 @@ int main() {
       int64_t id = req.getInt("id", 0);
       std::string cmd = req.getStr("cmd");
       if (cmd == "ping") {
-        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"2.0.0\"}");
+        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"2.1.0\"}");
       } else if (cmd == "devices") {
         emitLine(engine.cmdDevices(id));
       } else if (cmd == "load") {
@@ -2334,6 +2535,8 @@ int main() {
         emitLine(engine.cmdSeek(id, req));
       } else if (cmd == "volume") {
         emitLine(engine.cmdVolume(id, req));
+      } else if (cmd == "set_peq") {
+        emitLine(engine.cmdSetPeq(id, req));
       } else if (cmd == "queue_next") {
         emitLine(engine.cmdQueueNext(id, req));
       } else if (cmd == "clear_next") {

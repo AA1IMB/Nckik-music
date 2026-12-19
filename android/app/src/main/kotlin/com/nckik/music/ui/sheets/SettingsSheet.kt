@@ -119,6 +119,8 @@ class SettingsActions(
     val onScan: () -> Unit,
     val onAddFolder: () -> Unit,
     val onRemoveFolder: (Uri) -> Unit,
+    val onImportAutoEq: () -> Unit,
+    val onExportAutoEq: () -> Unit,
     val onImportTheme: () -> Unit,
     val onExportTheme: () -> Unit,
     val onImportBackup: () -> Unit,
@@ -150,6 +152,8 @@ private enum class Category(val label: String, val description: String, val icon
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SettingsSheet(
+    onOpenPeq: () -> Unit,
+    peqName: String,
     audioPath: AudioPathSnapshot,
     usbDacInfo: UsbDacInfo?,
     onRequestUsbPermission: () -> Unit,
@@ -228,7 +232,7 @@ fun SettingsSheet(
                         Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
                         Category.Account -> AccountSettings(accounts, onGatewayEnabled, onGatewayUrl, onLogin, onLogout)
                         Category.Playback -> {
-                            PlaybackSettings(settings, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
+                            PlaybackSettings(settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
                             UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
                         }
                         Category.Storage -> {
@@ -602,11 +606,15 @@ private fun UsbSettings(
 @Composable
 private fun PlaybackSettings(
     settings: AppSettingsState,
+    onOpenPeq: () -> Unit,
+    peqName: String,
     onUpdate: ((AppSettingsState) -> AppSettingsState) -> Unit,
     onToggleDesktopLyrics: () -> Unit,
     onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
 ) {
     GlassSection("声音与回放") {
+        ActionRow("PEQ 参数均衡 / AutoEQ", NckikIcons.MusicNote, onOpenPeq,
+            summary = if (settings.peq.enabled) peqName else "已关闭")
         GlassChoiceRow("ReplayGain", settings.replayGain, listOf("off" to "关闭", "track" to "曲目", "album" to "专辑")) { gain ->
             onUpdate { it.copy(replayGain = gain) }
         }
@@ -759,7 +767,7 @@ private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) 
         Text("Nckik's music", style = MaterialTheme.typography.titleMedium)
         GlassBadge(BuildConfig.VERSION_NAME, tinted = true)
         Text("共享核心 $CORE_ALGO_VERSION", color = tokens.ctl)
-        GlassBadge("7 组跨端对齐测试向量", tinted = true)
+        GlassBadge("8 组跨端对齐测试向量", tinted = true)
     }
     GlassSection("软件更新") {
         val openReleases = { actions.onOpenUrl(AppUpdater.RELEASES_URL) }
@@ -873,7 +881,7 @@ private fun SettingSlider(
 }
 
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f))
         GlassSwitch(checked, onChange, Modifier.semantics { contentDescription = label })
@@ -881,7 +889,7 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 @Composable
-private fun ActionRow(label: String, icon: ImageVector, onClick: () -> Unit, enabled: Boolean = true) {
+private fun ActionRow(label: String, icon: ImageVector, onClick: () -> Unit, enabled: Boolean = true, summary: String? = null) {
     val tokens = LocalNckikTheme.current
     Row(
         Modifier.fillMaxWidth().clip(tokens.controlShape)
@@ -891,8 +899,10 @@ private fun ActionRow(label: String, icon: ImageVector, onClick: () -> Unit, ena
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp), tint = if (enabled) tokens.acInk else tokens.ctl)
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
-            color = if (enabled) tokens.fg else tokens.ctl)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = if (enabled) tokens.fg else tokens.ctl)
+            if (summary != null) Text(summary, color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
+        }
         Icon(NckikIcons.ChevronRight, null, Modifier.size(18.dp), tint = tokens.ctl)
     }
 }

@@ -17,6 +17,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeAndCodecTest {
+    @Test
+    fun peqBackup() {
+        val dirty = obj("""
+            {"peq":{"enabled":true,"bypassBitPerfect":"false","activePresetId":" test ","secret":"private",
+             "presets":[{"id":"test","name":" A\u0000 ","preamp":99,"path":"private",
+             "bands":[{"type":"HS","freq":99999,"gain":-40,"q":50,"extra":true},{"type":"LP"}]}],
+             "devicePresets":{"  USB  DAC ":"test","bad":"missing"}}}
+        """)
+        val safe = """
+            {"enabled":true,"bypassBitPerfect":true,"activePresetId":"test",
+             "presets":[{"id":"test","name":"A","preamp":12,
+             "bands":[{"enabled":true,"type":"HSQ","freq":20000,"gain":-24,"q":20}]}],
+             "devicePresets":{"usb dac":"test"}}
+        """
+        val backup = PlaylistCodec.createBackup("2.1.0", 1000, dirty)
+        assertJson(safe, backup.child("settings").child("peq"))
+        assertJson(safe, PlaylistCodec.decodeBackup(backup.toString()).child("settings").child("peq"))
+        fun decode(settings: JsonObject) = PlaylistCodec.decodeBackup(JsonObject(backup + ("settings" to settings)).toString())
+        assertJson(safe, decode(dirty).child("settings").child("peq"))
+        assertThrows(IllegalArgumentException::class.java) { decode(obj("""{"peq":[]}""")) }
+        assertFalse("peq" in PlaylistCodec.createBackup("1", 0).child("settings"))
+    }
+
     private fun parse(text: String): JsonElement = Json.parseToJsonElement(text)
     private fun obj(text: String): JsonObject = parse(text).jsonObject
     private fun JsonObject.value(key: String): String = getValue(key).jsonPrimitive.content
@@ -275,7 +298,7 @@ class ThemeAndCodecTest {
         val keys = """
             theme glassStyle customTheme volume shuffle repeat muted lat lon city globalKeys quality lyricTrans lyricOffsets
             closeAction taskbarProgress lowMotion dlyrLocked dlyrStyle keyMap usbExclusive gapless replayGain
-            rgPreamp rgBypassBitPerfect autoSyncDirs autoSourceFallback unplayableAction bilAutoLyric bilLyricBindings lyricBindings
+            rgPreamp rgBypassBitPerfect peq autoSyncDirs autoSourceFallback unplayableAction bilAutoLyric bilLyricBindings lyricBindings
         """.trim().split(Regex("\\s+"))
         assertEquals(keys, PlaylistCodec.BACKUP_SETTINGS_ALLOWLIST)
         val all = JsonObject(PlaylistCodec.DEFAULT_BACKUP_SETTINGS + obj("""{"sinkId":"device","cookie":"private","watchDirs":[]}"""))

@@ -1,5 +1,6 @@
 package com.nckik.music.audio
 
+import com.nckik.music.core.EffectivePeq
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import kotlinx.serialization.Serializable
@@ -78,6 +79,12 @@ data class AudioPathSnapshot(
             if (channels > 0) "$channels 声道" else "",
             label,
         ).filter(String::isNotBlank).joinToString(" · ")
+}
+
+internal fun EffectivePeq.dspSummary(): String = when {
+    bypassed -> "位完美直通已旁路 PEQ"
+    active -> "PEQ · ${preset.name} (${String.format(java.util.Locale.ROOT, "%+.1f", preset.preamp)} dB)"
+    else -> ""
 }
 
 fun formatSampleRateHz(hz: Int): String {

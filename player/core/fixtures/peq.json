@@ -1,0 +1,1662 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "森海塞尔风格十段与行尾注释",
+      "operation": "parseAutoEqText",
+      "args": [
+        "﻿# Sennheiser HD 600 · Harman 风格示例\r\n\r\nPreamp: -6.2 dB\r\nFilter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.71\r\nFilter 2: ON PK Fc 55 Hz Gain 1.1 dB Q 1.1\r\nFilter 3: ON PK Fc 180 Hz Gain -2.2 dB Q 0.9\r\nFilter 4: ON PK Fc 470 Hz Gain 0.8 dB Q 1.3\r\nFilter 5: OFF PK Fc 980 Hz Gain 2 dB Q 1\r\nFilter 6: ON PK Fc 1900 Hz Gain 2.4 dB Q 2\r\nFilter 7: ON PK Fc 3100 Hz Gain -1.6 dB Q 1.7\r\nFilter 8: ON PK Fc 4900 Hz Gain 3.2 dB Q 3\r\nFilter 9: ON PK Fc 7800 Hz Gain -4 dB Q 4\r\nFilter 10: ON HSC Fc 10000 Hz Gain -1.5 dB Q 0.71 # 高频",
+        "HD 600"
+      ],
+      "expected": {
+        "ok": true,
+        "preset": {
+          "id": "hd_600",
+          "name": "HD 600",
+          "preamp": -6.2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "LSQ",
+              "freq": 105,
+              "gain": 5.5,
+              "q": 0.71
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 55,
+              "gain": 1.1,
+              "q": 1.1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 180,
+              "gain": -2.2,
+              "q": 0.9
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 470,
+              "gain": 0.8,
+              "q": 1.3
+            },
+            {
+              "enabled": false,
+              "type": "PK",
+              "freq": 980,
+              "gain": 2,
+              "q": 1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 1900,
+              "gain": 2.4,
+              "q": 2
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 3100,
+              "gain": -1.6,
+              "q": 1.7
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 4900,
+              "gain": 3.2,
+              "q": 3
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 7800,
+              "gain": -4,
+              "q": 4
+            },
+            {
+              "enabled": true,
+              "type": "HSQ",
+              "freq": 10000,
+              "gain": -1.5,
+              "q": 0.71
+            }
+          ]
+        },
+        "warnings": [],
+        "error": null
+      }
+    },
+    {
+      "name": "十段标准文本往返",
+      "operation": "exportAutoEqText",
+      "args": [
+        {
+          "id": "hd_600",
+          "name": "HD 600",
+          "preamp": -6.2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "LSQ",
+              "freq": 105,
+              "gain": 5.5,
+              "q": 0.71
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 55,
+              "gain": 1.1,
+              "q": 1.1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 180,
+              "gain": -2.2,
+              "q": 0.9
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 470,
+              "gain": 0.8,
+              "q": 1.3
+            },
+            {
+              "enabled": false,
+              "type": "PK",
+              "freq": 980,
+              "gain": 2,
+              "q": 1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 1900,
+              "gain": 2.4,
+              "q": 2
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 3100,
+              "gain": -1.6,
+              "q": 1.7
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 4900,
+              "gain": 3.2,
+              "q": 3
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 7800,
+              "gain": -4,
+              "q": 4
+            },
+            {
+              "enabled": true,
+              "type": "HSQ",
+              "freq": 10000,
+              "gain": -1.5,
+              "q": 0.71
+            }
+          ]
+        }
+      ],
+      "expected": "Preamp: -6.2 dB\nFilter 1: ON LSQ Fc 105 Hz Gain 5.5 dB Q 0.71\nFilter 2: ON PK Fc 55 Hz Gain 1.1 dB Q 1.1\nFilter 3: ON PK Fc 180 Hz Gain -2.2 dB Q 0.9\nFilter 4: ON PK Fc 470 Hz Gain 0.8 dB Q 1.3\nFilter 5: OFF PK Fc 980 Hz Gain 2 dB Q 1\nFilter 6: ON PK Fc 1900 Hz Gain 2.4 dB Q 2\nFilter 7: ON PK Fc 3100 Hz Gain -1.6 dB Q 1.7\nFilter 8: ON PK Fc 4900 Hz Gain 3.2 dB Q 3\nFilter 9: ON PK Fc 7800 Hz Gain -4 dB Q 4\nFilter 10: ON HSQ Fc 10000 Hz Gain -1.5 dB Q 0.71\n# Nckik PEQ hd_600 HD 600"
+    },
+    {
+      "name": "自定义标识与小数精度",
+      "operation": "exportAutoEqText",
+      "args": [
+        {
+          "id": "Ab_1",
+          "name": "耳机 #1",
+          "preamp": -1.23456789,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 1000.5,
+              "gain": 1e-7,
+              "q": 1.414
+            }
+          ]
+        }
+      ],
+      "expected": "Preamp: -1.23456789 dB\nFilter 1: ON PK Fc 1000.5 Hz Gain 1e-7 dB Q 1.414\n# Nckik PEQ Ab_1 耳机 #1"
+    },
+    {
+      "name": "大小写与默认品质因数",
+      "operation": "parseAutoEqText",
+      "args": [
+        "preamp: -2db\nPREAMP: -5 dB\nfilter 1: on ls fc 80hz gain +2db\nFilter 2: OFF HS Fc 12Hz Gain -.5dB\nFilter 3: ON PK Fc 23000Hz Gain 1dB"
+      ],
+      "expected": {
+        "ok": true,
+        "preset": {
+          "id": "autoeq",
+          "name": "AutoEQ",
+          "preamp": -5,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "LSQ",
+              "freq": 80,
+              "gain": 2,
+              "q": 0.7071
+            },
+            {
+              "enabled": false,
+              "type": "HSQ",
+              "freq": 20,
+              "gain": -0.5,
+              "q": 0.7071
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 20000,
+              "gain": 1,
+              "q": 1.414
+            }
+          ]
+        },
+        "warnings": [],
+        "error": null
+      }
+    },
+    {
+      "name": "限幅与削波风险",
+      "operation": "parseAutoEqText",
+      "args": [
+        "Preamp: +99dB\nFilter 1: ON PK Fc 200Hz Gain 50dB Q 0\nFilter 2: ON HSQ Fc 8000Hz Gain -25dB Q 25"
+      ],
+      "expected": {
+        "ok": true,
+        "preset": {
+          "id": "autoeq",
+          "name": "AutoEQ",
+          "preamp": 12,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 200,
+              "gain": 24,
+              "q": 0.1
+            },
+            {
+              "enabled": true,
+              "type": "HSQ",
+              "freq": 8000,
+              "gain": -24,
+              "q": 20
+            }
+          ]
+        },
+        "warnings": [
+          "第 1 行前级增益已限幅",
+          "第 2 行滤波增益已限幅",
+          "第 3 行滤波增益已限幅",
+          "存在削波风险，建议降低前级增益"
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "仅前级",
+      "operation": "parseAutoEqText",
+      "args": [
+        "Preamp: -30dB"
+      ],
+      "expected": {
+        "ok": true,
+        "preset": {
+          "id": "autoeq",
+          "name": "AutoEQ",
+          "preamp": -24,
+          "bands": []
+        },
+        "warnings": [
+          "第 1 行前级增益已限幅"
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "不支持的滤波与损坏行",
+      "operation": "parseAutoEqText",
+      "args": [
+        "Filter 0: ON NO Fc 500 Hz Gain 1 dB Q 1\nFilter 1: ON LP Fc 500 Hz Gain 1 dB Q 1\nFilter 2: ON HP Fc 500 Hz Gain 1 dB Q 1\nFilter 3: ON BP Fc 500 Hz Gain 1 dB Q 1\nFilter 4: ON PK Fc 500 Hz Gain 1 dB Q 1\nFilter 6: ???"
+      ],
+      "expected": {
+        "ok": true,
+        "preset": {
+          "id": "autoeq",
+          "name": "AutoEQ",
+          "preamp": 0,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 500,
+              "gain": 1,
+              "q": 1
+            }
+          ]
+        },
+        "warnings": [
+          "第 1 行不支持或格式错误，已忽略",
+          "第 2 行不支持或格式错误，已忽略",
+          "第 3 行不支持或格式错误，已忽略",
+          "第 4 行不支持或格式错误，已忽略",
+          "第 6 行不支持或格式错误，已忽略",
+          "存在削波风险，建议降低前级增益"
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "无效文件",
+      "operation": "parseAutoEqText",
+      "args": [
+        "# 空\nPreamp: NaN dB\nFilter 1: ON PK Fc A Hz Gain 3 dB"
+      ],
+      "expected": {
+        "ok": false,
+        "preset": null,
+        "warnings": [
+          "第 2 行不支持或格式错误，已忽略",
+          "第 3 行不支持或格式错误，已忽略"
+        ],
+        "error": "未识别到有效的 AutoEQ / EqualizerAPO 滤波参数"
+      }
+    },
+    {
+      "name": "超出二十段",
+      "operation": "parseAutoEqText",
+      "args": [
+        "Filter 1: ON PK Fc 100Hz Gain 0dB\nFilter 2: ON PK Fc 101Hz Gain 0dB\nFilter 3: ON PK Fc 102Hz Gain 0dB\nFilter 4: ON PK Fc 103Hz Gain 0dB\nFilter 5: ON PK Fc 104Hz Gain 0dB\nFilter 6: ON PK Fc 105Hz Gain 0dB\nFilter 7: ON PK Fc 106Hz Gain 0dB\nFilter 8: ON PK Fc 107Hz Gain 0dB\nFilter 9: ON PK Fc 108Hz Gain 0dB\nFilter 10: ON PK Fc 109Hz Gain 0dB\nFilter 11: ON PK Fc 110Hz Gain 0dB\nFilter 12: ON PK Fc 111Hz Gain 0dB\nFilter 13: ON PK Fc 112Hz Gain 0dB\nFilter 14: ON PK Fc 113Hz Gain 0dB\nFilter 15: ON PK Fc 114Hz Gain 0dB\nFilter 16: ON PK Fc 115Hz Gain 0dB\nFilter 17: ON PK Fc 116Hz Gain 0dB\nFilter 18: ON PK Fc 117Hz Gain 0dB\nFilter 19: ON PK Fc 118Hz Gain 0dB\nFilter 20: ON PK Fc 119Hz Gain 0dB\nFilter 21: ON PK Fc 120Hz Gain 0dB\nFilter 22: ON PK Fc 121Hz Gain 0dB"
+      ],
+      "expected": {
+        "ok": true,
+        "preset": {
+          "id": "autoeq",
+          "name": "AutoEQ",
+          "preamp": 0,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 100,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 101,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 102,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 103,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 104,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 105,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 106,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 107,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 108,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 109,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 110,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 111,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 112,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 113,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 114,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 115,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 116,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 117,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 118,
+              "gain": 0,
+              "q": 1.414
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 119,
+              "gain": 0,
+              "q": 1.414
+            }
+          ]
+        },
+        "warnings": [
+          "仅保留前 20 个有效滤波器"
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "LSQ 44100",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "LSQ",
+          "freq": 105,
+          "gain": 5.5,
+          "q": 0.71
+        },
+        44100
+      ],
+      "expected": {
+        "b0": 1.0033552229930829,
+        "b1": -1.9819421848387757,
+        "b2": 0.9788913808022178,
+        "a1": -1.9820135886727643,
+        "a2": 0.9821751999613123
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "PK 44100",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "PK",
+          "freq": 3100,
+          "gain": -1.6,
+          "q": 1.7
+        },
+        44100
+      ],
+      "expected": {
+        "b0": 0.979618086710654,
+        "b1": -1.5890246091610516,
+        "b2": 0.7780807939295586,
+        "a1": -1.5890246091610516,
+        "a2": 0.7576988806402125
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "HSQ 44100",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "HSQ",
+          "freq": 10000,
+          "gain": -1.5,
+          "q": 0.71
+        },
+        44100
+      ],
+      "expected": {
+        "b0": 0.9105097104884007,
+        "b1": -0.11032205902367183,
+        "b2": 0.16037681452406466,
+        "a1": -0.22165228360294104,
+        "a2": 0.18221674959173456
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "LSQ 48000",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "LSQ",
+          "freq": 105,
+          "gain": 5.5,
+          "q": 0.71
+        },
+        48000
+      ],
+      "expected": {
+        "b0": 1.0030821883904422,
+        "b1": -1.983414710483562,
+        "b2": 0.9805896689499837,
+        "a1": -1.9834750262788978,
+        "a2": 0.9836115415450899
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "PK 48000",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "PK",
+          "freq": 3100,
+          "gain": -1.6,
+          "q": 1.7
+        },
+        48000
+      ],
+      "expected": {
+        "b0": 0.9810016637336388,
+        "b1": -1.63007058431105,
+        "b2": 0.7931452439701064,
+        "a1": -1.63007058431105,
+        "a2": 0.7741469077037453
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "HSQ 48000",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "HSQ",
+          "freq": 10000,
+          "gain": -1.5,
+          "q": 0.71
+        },
+        48000
+      ],
+      "expected": {
+        "b0": 0.9051590586170554,
+        "b1": -0.234013949123442,
+        "b2": 0.16776773227056868,
+        "a1": -0.3571945694335776,
+        "a2": 0.19610741119775946
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "LSQ 96000",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "LSQ",
+          "freq": 105,
+          "gain": 5.5,
+          "q": 0.71
+        },
+        96000
+      ],
+      "expected": {
+        "b0": 1.0015398851015138,
+        "b1": -1.9917225349180483,
+        "b2": 0.9902472011423054,
+        "a1": -1.9917376759335808,
+        "a2": 0.9917719452282866
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "PK 96000",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "PK",
+          "freq": 3100,
+          "gain": -1.6,
+          "q": 1.7
+        },
+        96000
+      ],
+      "expected": {
+        "b0": 0.9897344085734714,
+        "b1": -1.8394403283587777,
+        "b2": 0.8882277700391569,
+        "a1": -1.8394403283587777,
+        "a2": 0.8779621786126283
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "HSQ 96000",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "enabled": true,
+          "type": "HSQ",
+          "freq": 10000,
+          "gain": -1.5,
+          "q": 0.71
+        },
+        96000
+      ],
+      "expected": {
+        "b0": 0.8743383947440376,
+        "b1": -0.9410315636110135,
+        "b2": 0.3370871567919473,
+        "a1": -1.1439030439449474,
+        "a2": 0.4142970318699189
+      },
+      "tolerance": 1e-9
+    },
+    {
+      "name": "奈奎斯特保护",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "type": "PK",
+          "freq": 15840,
+          "gain": 2,
+          "enabled": true
+        },
+        32000
+      ],
+      "expected": {
+        "b0": 1,
+        "b1": 0,
+        "b2": 0,
+        "a1": 0,
+        "a2": 0
+      }
+    },
+    {
+      "name": "零增益",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "type": "PK",
+          "freq": 200,
+          "gain": 0,
+          "enabled": true
+        },
+        48000
+      ],
+      "expected": {
+        "b0": 1,
+        "b1": 0,
+        "b2": 0,
+        "a1": 0,
+        "a2": 0
+      }
+    },
+    {
+      "name": "微小增益",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "type": "PK",
+          "freq": 100,
+          "gain": 1e-7,
+          "enabled": true
+        },
+        48000
+      ],
+      "expected": {
+        "b0": 1,
+        "b1": 0,
+        "b2": 0,
+        "a1": 0,
+        "a2": 0
+      }
+    },
+    {
+      "name": "已禁用",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "type": "PK",
+          "freq": 150,
+          "gain": 2,
+          "enabled": false
+        },
+        48000
+      ],
+      "expected": {
+        "b0": 1,
+        "b1": 0,
+        "b2": 0,
+        "a1": 0,
+        "a2": 0
+      }
+    },
+    {
+      "name": "无效采样率",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "type": "PK",
+          "freq": 100,
+          "gain": 2,
+          "enabled": true
+        },
+        0
+      ],
+      "expected": {
+        "b0": 1,
+        "b1": 0,
+        "b2": 0,
+        "a1": 0,
+        "a2": 0
+      }
+    },
+    {
+      "name": "无效频率",
+      "operation": "computeBiquadCoeffs",
+      "args": [
+        {
+          "type": "PK",
+          "freq": 0,
+          "gain": 3,
+          "enabled": true
+        },
+        48000
+      ],
+      "expected": {
+        "b0": 1,
+        "b1": 0,
+        "b2": 0,
+        "a1": 0,
+        "a2": 0
+      }
+    },
+    {
+      "name": "十段完整频响",
+      "operation": "sampleFrequencyResponse",
+      "args": [
+        {
+          "id": "hd_600",
+          "name": "HD 600",
+          "preamp": -6.2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "LSQ",
+              "freq": 105,
+              "gain": 5.5,
+              "q": 0.71
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 55,
+              "gain": 1.1,
+              "q": 1.1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 180,
+              "gain": -2.2,
+              "q": 0.9
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 470,
+              "gain": 0.8,
+              "q": 1.3
+            },
+            {
+              "enabled": false,
+              "type": "PK",
+              "freq": 980,
+              "gain": 2,
+              "q": 1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 1900,
+              "gain": 2.4,
+              "q": 2
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 3100,
+              "gain": -1.6,
+              "q": 1.7
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 4900,
+              "gain": 3.2,
+              "q": 3
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 7800,
+              "gain": -4,
+              "q": 4
+            },
+            {
+              "enabled": true,
+              "type": "HSQ",
+              "freq": 10000,
+              "gain": -1.5,
+              "q": 0.71
+            }
+          ]
+        }
+      ],
+      "expected": [
+        -0.599710094323469,
+        -0.5700681166959148,
+        -0.5307433178810302,
+        -0.47848764786812054,
+        -0.4097451328053728,
+        -0.3227112857348956,
+        -0.2237228346092603,
+        -0.14138697488410404,
+        -0.14251680735214356,
+        -0.31665918229463025,
+        -0.7105159832908567,
+        -1.2970010507252734,
+        -2.0268198744987242,
+        -2.866564500675778,
+        -3.7873318928592052,
+        -4.746776393404677,
+        -5.685607919172428,
+        -6.530623866969712,
+        -7.1974278862244665,
+        -7.60762371595864,
+        -7.733000483576404,
+        -7.624037581780199,
+        -7.374864994699953,
+        -7.064996766143908,
+        -6.7357869899578455,
+        -6.402564833663309,
+        -6.085801101351903,
+        -5.844481481147213,
+        -5.749316258596431,
+        -5.78571845406812,
+        -5.867308864732115,
+        -5.933370248741626,
+        -5.965751599605481,
+        -5.962492007720071,
+        -5.920512468499215,
+        -5.8272537014321175,
+        -5.652339779825479,
+        -5.336379778717878,
+        -4.807794462810549,
+        -4.214371009753043,
+        -4.295455035513152,
+        -5.161166125052193,
+        -6.08984804635512,
+        -6.812360572571036,
+        -7.0647419061772,
+        -6.6733543980855545,
+        -5.822222023441818,
+        -4.41637609983693,
+        -3.6404436612909397,
+        -5.129570930219022,
+        -6.472967800608709,
+        -8.295904552517252,
+        -10.204962605042285,
+        -8.053257044630024,
+        -7.4151156717766185,
+        -7.389441809282602,
+        -7.4977297647058245,
+        -7.602678655079876,
+        -7.667522701078939,
+        -7.695612978638703,
+        -7.702004733536918
+      ],
+      "tolerance": 0.0001
+    },
+    {
+      "name": "峰值中心与端点",
+      "operation": "sampleFrequencyResponse",
+      "args": [
+        {
+          "id": "boost",
+          "name": "提升",
+          "bands": [
+            {
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            }
+          ],
+          "preamp": -2
+        },
+        44100,
+        [
+          0,
+          2000,
+          22050
+        ]
+      ],
+      "expected": [
+        -2,
+        4.000000000000045,
+        -2
+      ],
+      "tolerance": 0.0001
+    },
+    {
+      "name": "峰值余量不足",
+      "operation": "computeHeadroomAnalysis",
+      "args": [
+        {
+          "id": "boost",
+          "name": "提升",
+          "bands": [
+            {
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            }
+          ],
+          "preamp": -2
+        }
+      ],
+      "expected": {
+        "maxBoostDb": 6.000000000000002,
+        "recommendedPreampDb": -6,
+        "clippingRiskDb": 4.000000000000002,
+        "hasClippingRisk": true
+      },
+      "tolerance": 0.0001
+    },
+    {
+      "name": "余量充足",
+      "operation": "computeHeadroomAnalysis",
+      "args": [
+        {
+          "id": "hd_600",
+          "name": "HD 600",
+          "preamp": -6.2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "LSQ",
+              "freq": 105,
+              "gain": 5.5,
+              "q": 0.71
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 55,
+              "gain": 1.1,
+              "q": 1.1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 180,
+              "gain": -2.2,
+              "q": 0.9
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 470,
+              "gain": 0.8,
+              "q": 1.3
+            },
+            {
+              "enabled": false,
+              "type": "PK",
+              "freq": 980,
+              "gain": 2,
+              "q": 1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 1900,
+              "gain": 2.4,
+              "q": 2
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 3100,
+              "gain": -1.6,
+              "q": 1.7
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 4900,
+              "gain": 3.2,
+              "q": 3
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 7800,
+              "gain": -4,
+              "q": 4
+            },
+            {
+              "enabled": true,
+              "type": "HSQ",
+              "freq": 10000,
+              "gain": -1.5,
+              "q": 0.71
+            }
+          ]
+        },
+        96000
+      ],
+      "expected": {
+        "maxBoostDb": 6.058598710966085,
+        "recommendedPreampDb": -6.1,
+        "clippingRiskDb": 0,
+        "hasClippingRisk": false
+      },
+      "tolerance": 0.0001
+    },
+    {
+      "name": "建议值下限",
+      "operation": "computeHeadroomAnalysis",
+      "args": [
+        {
+          "id": "boost",
+          "name": "提升",
+          "bands": [
+            {
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            },
+            {
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            },
+            {
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            },
+            {
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            },
+            {
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            }
+          ],
+          "preamp": -2
+        }
+      ],
+      "expected": {
+        "maxBoostDb": 30.000000000000007,
+        "recommendedPreampDb": -24,
+        "clippingRiskDb": 28.000000000000007,
+        "hasClippingRisk": true
+      },
+      "tolerance": 0.0001
+    },
+    {
+      "name": "风险阈值",
+      "operation": "computeHeadroomAnalysis",
+      "args": [
+        {
+          "id": "x",
+          "name": "边界",
+          "bands": [],
+          "preamp": 0.2
+        }
+      ],
+      "expected": {
+        "maxBoostDb": 0,
+        "recommendedPreampDb": 0,
+        "clippingRiskDb": 0.2,
+        "hasClippingRisk": false
+      },
+      "tolerance": 0.0001
+    },
+    {
+      "name": "设备优先",
+      "operation": "resolveEffectivePeq",
+      "args": [
+        {
+          "enabled": true,
+          "activePresetId": "vocal_clear",
+          "presets": [
+            {
+              "id": "boost",
+              "name": "提升",
+              "bands": [
+                {
+                  "type": "PK",
+                  "freq": 2000,
+                  "gain": 6,
+                  "q": 2
+                },
+                {
+                  "enabled": false,
+                  "type": "PK",
+                  "freq": 980,
+                  "gain": 2,
+                  "q": 1
+                }
+              ],
+              "preamp": -2
+            }
+          ],
+          "devicePresets": {
+            "  USB  DAC ": "boost",
+            "bad": "missing"
+          }
+        },
+        "usb DAC",
+        false,
+        false
+      ],
+      "expected": {
+        "active": true,
+        "bypassed": false,
+        "preset": {
+          "id": "boost",
+          "name": "提升",
+          "preamp": -2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            },
+            {
+              "enabled": false,
+              "type": "PK",
+              "freq": 980,
+              "gain": 2,
+              "q": 1
+            }
+          ]
+        },
+        "resolvedPresetId": "boost",
+        "fromDeviceMemory": true,
+        "preampLinear": 0.7943282347242815,
+        "activeBands": [
+          {
+            "enabled": true,
+            "type": "PK",
+            "freq": 2000,
+            "gain": 6,
+            "q": 2
+          }
+        ]
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "无效设备回退",
+      "operation": "resolveEffectivePeq",
+      "args": [
+        {
+          "enabled": true,
+          "activePresetId": "vocal_clear",
+          "presets": [
+            {
+              "id": "boost",
+              "name": "提升",
+              "bands": [
+                {
+                  "type": "PK",
+                  "freq": 2000,
+                  "gain": 6,
+                  "q": 2
+                },
+                {
+                  "enabled": false,
+                  "type": "PK",
+                  "freq": 980,
+                  "gain": 2,
+                  "q": 1
+                }
+              ],
+              "preamp": -2
+            }
+          ],
+          "devicePresets": {
+            "  USB  DAC ": "boost",
+            "bad": "missing"
+          }
+        },
+        "bad",
+        false,
+        false
+      ],
+      "expected": {
+        "active": true,
+        "bypassed": false,
+        "preset": {
+          "id": "vocal_clear",
+          "name": "人声明亮",
+          "preamp": -2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 250,
+              "gain": -1.2,
+              "q": 1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 2800,
+              "gain": 2,
+              "q": 1.4
+            }
+          ]
+        },
+        "resolvedPresetId": "vocal_clear",
+        "fromDeviceMemory": false,
+        "preampLinear": 0.7943282347242815,
+        "activeBands": [
+          {
+            "enabled": true,
+            "type": "PK",
+            "freq": 250,
+            "gain": -1.2,
+            "q": 1
+          },
+          {
+            "enabled": true,
+            "type": "PK",
+            "freq": 2800,
+            "gain": 2,
+            "q": 1.4
+          }
+        ]
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "独占旁路",
+      "operation": "resolveEffectivePeq",
+      "args": [
+        {
+          "enabled": true,
+          "activePresetId": "vocal_clear",
+          "presets": [
+            {
+              "id": "boost",
+              "name": "提升",
+              "bands": [
+                {
+                  "type": "PK",
+                  "freq": 2000,
+                  "gain": 6,
+                  "q": 2
+                },
+                {
+                  "enabled": false,
+                  "type": "PK",
+                  "freq": 980,
+                  "gain": 2,
+                  "q": 1
+                }
+              ],
+              "preamp": -2
+            }
+          ],
+          "devicePresets": {
+            "  USB  DAC ": "boost",
+            "bad": "missing"
+          }
+        },
+        "usb dac",
+        true,
+        false
+      ],
+      "expected": {
+        "active": false,
+        "bypassed": true,
+        "preset": {
+          "id": "boost",
+          "name": "提升",
+          "preamp": -2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 2000,
+              "gain": 6,
+              "q": 2
+            },
+            {
+              "enabled": false,
+              "type": "PK",
+              "freq": 980,
+              "gain": 2,
+              "q": 1
+            }
+          ]
+        },
+        "resolvedPresetId": "boost",
+        "fromDeviceMemory": true,
+        "preampLinear": 1,
+        "activeBands": []
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "原样旁路",
+      "operation": "resolveEffectivePeq",
+      "args": [
+        {
+          "enabled": true,
+          "activePresetId": "vocal_clear",
+          "presets": [
+            {
+              "id": "boost",
+              "name": "提升",
+              "bands": [
+                {
+                  "type": "PK",
+                  "freq": 2000,
+                  "gain": 6,
+                  "q": 2
+                },
+                {
+                  "enabled": false,
+                  "type": "PK",
+                  "freq": 980,
+                  "gain": 2,
+                  "q": 1
+                }
+              ],
+              "preamp": -2
+            }
+          ],
+          "devicePresets": {
+            "  USB  DAC ": "boost",
+            "bad": "missing"
+          }
+        },
+        "",
+        false,
+        true
+      ],
+      "expected": {
+        "active": false,
+        "bypassed": true,
+        "preset": {
+          "id": "vocal_clear",
+          "name": "人声明亮",
+          "preamp": -2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 250,
+              "gain": -1.2,
+              "q": 1
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 2800,
+              "gain": 2,
+              "q": 1.4
+            }
+          ]
+        },
+        "resolvedPresetId": "vocal_clear",
+        "fromDeviceMemory": false,
+        "preampLinear": 1,
+        "activeBands": []
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "允许独占均衡",
+      "operation": "resolveEffectivePeq",
+      "args": [
+        {
+          "enabled": true,
+          "bypassBitPerfect": false,
+          "activePresetId": "harman_bass"
+        },
+        "",
+        true,
+        true
+      ],
+      "expected": {
+        "active": true,
+        "bypassed": false,
+        "preset": {
+          "id": "harman_bass",
+          "name": "低频微暖（Harman +2 dB）",
+          "preamp": -2.2,
+          "bands": [
+            {
+              "enabled": true,
+              "type": "LSQ",
+              "freq": 105,
+              "gain": 2.2,
+              "q": 0.71
+            },
+            {
+              "enabled": true,
+              "type": "PK",
+              "freq": 3200,
+              "gain": 0.8,
+              "q": 1.2
+            }
+          ]
+        },
+        "resolvedPresetId": "harman_bass",
+        "fromDeviceMemory": false,
+        "preampLinear": 0.7762471166286917,
+        "activeBands": [
+          {
+            "enabled": true,
+            "type": "LSQ",
+            "freq": 105,
+            "gain": 2.2,
+            "q": 0.71
+          },
+          {
+            "enabled": true,
+            "type": "PK",
+            "freq": 3200,
+            "gain": 0.8,
+            "q": 1.2
+          }
+        ]
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "关闭回退",
+      "operation": "resolveEffectivePeq",
+      "args": [
+        {
+          "activePresetId": "missing"
+        },
+        "",
+        true,
+        true
+      ],
+      "expected": {
+        "active": false,
+        "bypassed": false,
+        "preset": {
+          "id": "flat",
+          "name": "平直（Flat）",
+          "preamp": 0,
+          "bands": []
+        },
+        "resolvedPresetId": "flat",
+        "fromDeviceMemory": false,
+        "preampLinear": 1,
+        "activeBands": []
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "默认配置",
+      "operation": "resolveEffectivePeq",
+      "args": [
+        {},
+        "",
+        false,
+        false
+      ],
+      "expected": {
+        "active": false,
+        "bypassed": false,
+        "preset": {
+          "id": "flat",
+          "name": "平直（Flat）",
+          "preamp": 0,
+          "bands": []
+        },
+        "resolvedPresetId": "flat",
+        "fromDeviceMemory": false,
+        "preampLinear": 1,
+        "activeBands": []
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "清洗配置与保留内置标识",
+      "operation": "normalizePeqConfig",
+      "args": [
+        {
+          "enabled": "true",
+          "bypassBitPerfect": 0,
+          "presets": [
+            null,
+            {
+              "id": "flat"
+            },
+            {
+              "name": " A\u0001 B ",
+              "id": "!!!",
+              "bands": [
+                {},
+                null,
+                {
+                  "type": "ls",
+                  "freq": 1,
+                  "gain": 99,
+                  "q": 0
+                }
+              ]
+            },
+            {
+              "id": "a_b"
+            }
+          ],
+          "activePresetId": " a_b ",
+          "devicePresets": {
+            "  我的  DAC  ": " a_b ",
+            "x": "none"
+          }
+        }
+      ],
+      "expected": {
+        "enabled": false,
+        "bypassBitPerfect": true,
+        "activePresetId": "a_b",
+        "presets": [
+          {
+            "id": "a_b",
+            "name": "A B",
+            "preamp": 0,
+            "bands": [
+              {
+                "enabled": true,
+                "type": "LSQ",
+                "freq": 20,
+                "gain": 24,
+                "q": 0.1
+              }
+            ]
+          }
+        ],
+        "devicePresets": {
+          "我的 dac": "a_b"
+        }
+      }
+    }
+  ]
+}

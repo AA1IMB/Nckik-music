@@ -67,6 +67,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val openAutoEq = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        readDocument(it, viewModel::importAutoEq)
+    }
+    private val saveAutoEq = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
+        writeDocument(it, viewModel::exportAutoEq)
+    }
+
     private val openTheme = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
         readDocument(it, viewModel::importThemeJson)
     }
@@ -116,6 +123,8 @@ class MainActivity : ComponentActivity() {
             },
             onAddFolder = { pickFolder.launch(null) },
             onRemoveFolder = { viewModel.removeSafFolder(it) },
+            onImportAutoEq = { openAutoEq.launch(arrayOf("text/plain", "*/*")) },
+            onExportAutoEq = { saveAutoEq.launch("Nckik-AutoEQ.txt") },
             onImportTheme = { openTheme.launch(jsonMimeTypes) },
             onExportTheme = { saveTheme.launch("nckik.nckik-theme.json") },
             onImportBackup = { openBackup.launch(jsonMimeTypes) },

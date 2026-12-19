@@ -2,6 +2,18 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [2.1.0] - 2026-12-20
+
+### Added（新增）
+
+- **跨平台共享 PEQ / AutoEQ 核心与第 8 组黄金向量**：新增零依赖 `player/core/peq.js` ↔ `android/core-algo/.../Peq.kt` 与 `player/core/fixtures/peq.json`（38 组跨端测试向量在 CommonJS / 浏览器 VM / Kotlin 全量通过），支持标准 EqualizerAPO / AutoEQ `.txt` 解析（含 `Preamp`、`PK / LSQ / LSC / HSQ / HSC`、`ON/OFF` 与容错警告）与无损导出、64 位双精度 RBJ Biquad 系数计算、61 点对数频响曲线采样、防削波前级分析以及按输出设备记忆预设；`peq` 正式纳入 `.nckik-backup.json` 跨端脱敏备份白名单。
+- **Windows 桌面端双通路 PEQ / AutoEQ 引擎与调音界面**：混音模式按需懒加载 Web Audio `GainNode` + `BiquadFilterNode` 级联滤波（默认关闭时不创建 `AudioContext`，与音乐律动 `AnalyserNode` 无冲突共存）；WASAPI 独占原生引擎 `nckik-audio.exe`（`v2.1.0`）内置零分配 64 位双精度 TDF-II Biquad 滤波链与 `set_peq` RPC（覆盖全部 5 种 PCM/浮点输出格式，开启 Bit-Perfect 直通旁路时严格保持零修改位完美直通）；在「设置 → 播放」新增实时频响曲线 `<canvas>`、AutoEQ `.txt` 导入/导出、A/B 临时旁路对比、一键自动防削波、频段编辑与按输出设备自动记忆预设，音质浮层「信号链路」实时展示 PEQ 启用或位完美旁路状态。
+- **Android 原生 64 位浮点 PEQ 引擎与调音面板**：新增 Media3 `PeqAudioProcessor`（64 位双精度 TDF-II 级联滤波，支持 PCM 16/24/32-bit 与 Float32、禁用/位完美旁路时逐字节零修改直通及防削波限幅），串联于 `RhythmAudioProcessor` 之前并与 USB 独占/信号链路卡片联动；新增 `PeqSheet` 调音面板（可由「设置 → 播放」或播放页「音频输出」直达），支持实时 Compose `Canvas` 频响曲线图、削波风险预警与一键自动防削波、SAF 导入/导出 AutoEQ `.txt`、A/B 对比试听、最多 20 段自定义编辑及按输出设备记忆预设。
+
+### Changed（变更）
+
+- **完善测试覆盖与 CI 门禁**：新增 `player/tools/test-peq-renderer.mjs`（并纳入 `.github/workflows/ci.yml`）、`PeqGoldenTest`、`PeqAudioProcessorTest` 与 `PeqEditingTest`；修复桌面端启动时在离线输出设备上误清已保存 `sinkId` 的问题；Windows 端 10 组纯 Node 测试与实窗探针、Android 端 213 项单测（`:core-algo` 22 项 + `:app` 191 项）与 Lint 全部通过。
+
 ## [2.0.0] - 2026-12-20
 
 ### Windows 与 Android 同步正式发布

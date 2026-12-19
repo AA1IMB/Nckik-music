@@ -10,6 +10,7 @@ function applyAccentTokens(tokens) {
   body.setProperty('--acRgb', tokens.acRgb);
   body.setProperty('--acInk', tokens.acInk);
   $('#acTxt').textContent = tokens.accent.toUpperCase();
+  if ($('#peqCurveCanvas').clientWidth) drawPeqCurve();
 }
 
 let themeBgPath, themeBgRevision = 0;
@@ -377,7 +378,7 @@ const rhythm = {
   targetLevel: 0, glowBaseline: null, glow: 0, samples: null,
   target: new Float32Array(16), bands: new Float32Array(16),
   context: null, contextPlaying: null, source: null, analyser: null, frequency: null, analysing: false,
-  pen: null
+  peqNodes: [], peqKey: '', pen: null
 };
 
 function activeRhythmBackend() {
@@ -388,8 +389,8 @@ function activeRhythmBackend() {
   return S.excl.active ? 'exclusive' : 'shared';
 }
 
-function setSharedAnalysis(enabled) {
-  if (enabled && !rhythm.source) {
+function ensureSharedSource() {
+  if (!rhythm.source) {
     if (!window.AudioContext) return;
     try {
       rhythm.context = new AudioContext({ sinkId: audio.sinkId || '' });
@@ -410,11 +411,81 @@ function setSharedAnalysis(enabled) {
       return;
     }
   }
+}
+
+function setSharedAnalysis(enabled) {
+  if (enabled) ensureSharedSource();
   if (rhythm.source && enabled !== rhythm.analysing) {
     if (enabled) rhythm.source.connect(rhythm.analyser);
     else rhythm.source.disconnect(rhythm.analyser);
     rhythm.analysing = enabled;
   }
+}
+
+function routeSharedPeq(effective) {
+  const active = !S.excl.active && effective.active;
+  if (active) ensureSharedSource();
+  const { context, source, peqNodes } = rhythm;
+  if (!source) return !active;
+  const key = active ? JSON.stringify(effective.activeBands) : '';
+  if (key !== rhythm.peqKey) {
+    const nodes = [];
+    if (active) {
+      const preamp = context.createGain();
+      preamp.gain.value = effective.preampLinear;
+      nodes.push(preamp);
+      for (const band of effective.activeBands) {
+        if (band.freq >= context.sampleRate * 0.495) continue;
+        const node = context.createBiquadFilter();
+        node.type = { PK: 'peaking', LSQ: 'lowshelf', HSQ: 'highshelf' }[band.type];
+        node.frequency.value = band.freq;
+        node.gain.value = band.gain;
+        node.Q.value = band.q;
+        nodes[nodes.length - 1].connect(node);
+        nodes.push(node);
+      }
+      nodes[nodes.length - 1].connect(context.destination);
+    }
+    // 只替换输出支路，保留正在采样的律动分析器。
+    source.connect(nodes[0] || context.destination);
+    source.disconnect(peqNodes[0] || context.destination);
+    peqNodes.forEach(node => node.disconnect());
+    rhythm.peqNodes = nodes;
+    rhythm.peqKey = key;
+  } else if (active) {
+    peqNodes[0].gain.setTargetAtTime(effective.preampLinear, context.currentTime, 0.006);
+  }
+  syncSharedAudioContext();
+  return true;
+}
+
+let peqRevision = 0;
+let nativePeqSent = false;
+function syncPeq() {
+  const revision = ++peqRevision;
+  const exclusive = peqUsesExclusive();
+  const effective = effectivePeq(exclusive);
+  const routed = routeSharedPeq(exclusive ? { active: false } : effective);
+  renderPeqSettings(effective);
+  if (!routed) $('#peqStatus').textContent = '无法初始化共享音频，PEQ 未生效';
+  const refresh = () => {
+    if ($('#popFmt').classList.contains('show')) renderFmtPopover();
+  };
+  refresh();
+  if ((!exclusive && !nativePeqSent) || !window.api.exclPeq) return;
+  nativePeqSent = exclusive;
+  const info = S.excl.info;
+  window.api.exclPeq(nativePeqConfig(exclusive ? effective : { active: false })).then(result => {
+    if (revision !== peqRevision) return;
+    if (!result?.ok) throw new Error();
+    if (info && S.excl.info === info && typeof result.bitPerfect === 'boolean') {
+      info.bitPerfect = result.bitPerfect;
+      info.peqActive = result.peqActive;
+      refresh();
+    }
+  }).catch(() => {
+    if (revision === peqRevision) $('#peqStatus').textContent = '独占引擎未能应用 PEQ';
+  });
 }
 
 function syncSharedAudioContext() {

@@ -1,5 +1,7 @@
 package com.nckik.music.ui
 
+import com.nckik.music.core.Peq
+import com.nckik.music.core.PeqConfig
 import android.Manifest
 import android.app.Application
 import android.graphics.Bitmap
@@ -220,6 +222,7 @@ class MainViewModel(
     val uiState = mutableState.asStateFlow()
     private val backdrop = MutableStateFlow<Bitmap?>(null)
     val customBackdropBitmap: StateFlow<Bitmap?> = backdrop.asStateFlow()
+    val effectivePeq = PlaybackService.effectivePeqFlow
     val audioPath: StateFlow<AudioPathSnapshot> = PlaybackService.audioPathFlow
     private val dac = MutableStateFlow<UsbDacInfo?>(null)
     val usbDacInfo: StateFlow<UsbDacInfo?> = dac.asStateFlow()
@@ -1114,6 +1117,24 @@ class MainViewModel(
             playMode = activeMode,
             desktopLyrics = PlaybackService.desktopLyricConfigFlow.value ?: next.desktopLyrics,
         ))
+    }
+
+    fun updatePeq(config: PeqConfig) = updateSettings { it.copy(peq = Peq.normalizePeqConfig(config)) }
+
+    fun importAutoEq(text: String) = operation("导入 AutoEQ 失败") {
+        val result = io { Peq.parseAutoEqText(text) }
+        val preset = result.preset ?: return@operation notify(result.error ?: "无法识别预设")
+        val settings = uiState.value.settings
+        val config = settings.peq
+        if (config.presets.size >= 24) return@operation notify("最多保存 24 个自定义预设")
+        val added = config.addPreset(preset, audioPath.value.outputDeviceLabel)
+        saveSettings(settings.copy(peq = added))
+        notify((listOf("已导入 ${preset.bands.size} 个频段") + result.warnings).joinToString("，"))
+    }
+
+    suspend fun exportAutoEq(): String = writes.withLock {
+        val preset = Peq.resolveEffectivePeq(uiState.value.settings.peq, audioPath.value.outputDeviceLabel).preset
+        Peq.exportAutoEqText(preset)
     }
 
     suspend fun exportThemeJson(): String = writes.withLock { io { store.exportThemeJson() } }

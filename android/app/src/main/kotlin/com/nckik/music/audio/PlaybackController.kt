@@ -188,6 +188,7 @@ class PlaybackController(
 
     init {
         initialSettings?.let {
+            PlaybackService.updatePeqConfig(it.peq)
             PlaybackService.updateReplayGain(it.replayGain, it.rgPreamp)
             PlaybackService.updateGapless(it.gapless)
             PlaybackService.updateUsbExclusiveMode(it.usbExclusive)
@@ -368,6 +369,7 @@ class PlaybackController(
         PlaybackService.updateUnplayableAction(settings.trackAction)
         PlaybackService.updateDesktopLyricConfig(settings.desktopLyrics)
         if (refreshAppearance) syncDesktopAppearance()
+        PlaybackService.updatePeqConfig(settings.peq)
         PlaybackService.updateReplayGain(settings.replayGain, settings.rgPreamp)
         PlaybackService.updateGapless(settings.gapless)
         PlaybackService.updateLowLatencyAudio(settings.lowLatencyAudio)

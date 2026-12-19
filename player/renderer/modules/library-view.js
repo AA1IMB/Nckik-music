@@ -43,7 +43,11 @@ function audioPathText(track) {
     const db = info?.rgGain > 0 ? 20 * Math.log10(info.rgGain) : rg.db;
     path.push('ReplayGain ' + db.toFixed(1) + ' dB（' + (rg.mode === 'album' ? '专辑' : '单曲') + '）');
   }
-  return path.join(' · ') + (rg.bypassed ? '（已旁路 ReplayGain）' : '');
+  const peq = effectivePeq();
+  if (peq.active) path.push('PEQ · ' + peq.preset.name + ' (' + peq.preset.preamp + ' dB)');
+  const bypass = [rg.bypassed && 'ReplayGain', peq.bypassed && 'PEQ'].filter(Boolean);
+  return path.join(' · ') + (bypass.length ? '（已旁路 ' + bypass.join('、') + '）' : '')
+    + (peqCompare ? '（A/B 暂停 PEQ）' : '');
 }
 
 function renderFmtPopover() {
@@ -83,7 +87,7 @@ function renderFmtPopover() {
       ? (xi.hwVolumeAvailable ? '是（100% 旁路 · 支持系统/DAC 硬件调音）' : '是（100% 旁路）')
       : (xi.volumeMode === 'software' || S.settings.muted || S.settings.volume < 0.999
           ? '否（软件增益生效）'
-          : (xi.srcLossy ? '否（有损音源）' : '否（设备格式适配）'));
+          : xi.peqActive ? '否（PEQ 生效）' : (xi.srcLossy ? '否（有损音源）' : '否（设备格式适配）'));
     rows.push(['位完美直通', bpText]);
     if (S.settings && S.settings.gapless) {
       rows.push(['无缝衔接', S.excl.queuedCompatible ? '已就绪（下一首已预载）' : '已开启（等待同采样率预载）']);

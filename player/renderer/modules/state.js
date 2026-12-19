@@ -58,7 +58,39 @@ function sharedPlaybackVolume(track = curTrack()) {
   return clamp(S.settings.volume * playbackRg(track, false).gain, 0, 1);
 }
 
+const peqCore = window.NckikCore.peq;
+let peqCompare = false;
+
+function peqUsesExclusive() {
+  return S.excl.active || (S.settings.usbExclusive && !audio.getAttribute('src'));
+}
+
+function peqDeviceName(exclusive) {
+  if (exclusive) return S.excl.devices.find(d => d.id === S.excl.info?.deviceId)?.name
+    || S.excl.deviceName || '默认设备';
+  const id = S.settings.sinkId || 'default';
+  return S.devices.find(d => d.deviceId === id)?.label || '默认设备';
+}
+
+function effectivePeq(exclusive = S.excl.active, info = S.excl.info, track = curTrack()) {
+  const cfg = S.settings.peq;
+  // 原生 bitPerfect 已包含 PEQ 的影响，不能用它反推旁路资格。加载前优先保护直通。
+  const eligible = exclusive && !S.settings.muted && S.settings.volume >= 0.999
+    && Math.abs(playbackRg(track, true).gain - 1) < 1e-4 && !info?.srcLossy
+    && (!info?.srcRate || info.srcRate === info.hwRate && info.hwBits >= info.srcBits);
+  const device = exclusive && !info ? S.excl.deviceName || '默认设备' : peqDeviceName(exclusive);
+  const config = peqCompare ? { ...cfg, enabled: false } : cfg;
+  return { ...peqCore.resolveEffectivePeq(config, device, false, eligible), device };
+}
+
+function nativePeqConfig(effective) {
+  return effective.active
+    ? { enabled: true, preamp: effective.preset.preamp, bands: effective.activeBands }
+    : { enabled: false, preamp: 0, bands: [] };
+}
+
 function applyPlaybackGain() {
+  if (S.settings.peq && peqUsesExclusive()) syncPeq();
   if (!fadeRaf) audio.volume = sharedPlaybackVolume();
   audio.muted = !!S.settings.muted;
   const refreshFormat = () => {
@@ -125,7 +157,10 @@ function deactivateExclusive(stopNative = true) {
   S.excl.queuedKey = '';
   S.excl.queuedIndex = -1;
   S.excl.queuedCompatible = false;
-  if (was) window.P2?.syncBgLoop();
+  if (was) {
+    window.P2?.syncBgLoop();
+    if (S.settings.peq) syncPeq();
+  }
   if (stopNative && (was || exclusiveLoads) && window.api?.exclStop) {
     window.api.exclStop().catch(() => {});
   }
