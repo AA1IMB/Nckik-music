@@ -529,6 +529,12 @@ function stopRhythm() {
 function sizeRhythmCanvas() {
   if (!document.body.classList.contains('rhy-bars')) return;
   const canvas = $('#rhyCanvas');
+  const column = $('.lyrcol').getBoundingClientRect();
+  const dual = !document.body.classList.contains('no-lyr') && column.width > 0 &&
+    column.left >= $('.covercol').getBoundingClientRect().right - 1;
+  canvas.style.setProperty('--wave-center', dual ? (column.left + column.width / 2) + 'px' : '50%');
+  canvas.style.setProperty('--wave-base', (dual ? Math.min(column.width * .84, 580) : Math.min(innerWidth * .46, 460)) + 'px');
+  canvas.style.setProperty('--wave-max', (dual ? Math.max(160, column.width - 16) : Math.max(160, innerWidth - 48)) + 'px');
   const { width, height } = canvas.getBoundingClientRect();
   const pixelsWide = Math.round(width * devicePixelRatio), pixelsHigh = Math.round(height * devicePixelRatio);
   if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
@@ -536,6 +542,15 @@ function sizeRhythmCanvas() {
   rhythm.pen ||= canvas.getContext('2d');
   paintRhythmBars(S.settings.customTheme.rhythm);
 }
+
+const waveObserver = new ResizeObserver(entries => {
+  sizeRhythmCanvas();
+  if (S.lastLy >= 0 && entries.some(entry => entry.target === $('.lyrcol') && entry.contentRect.width)) {
+    centerLine(S.lastLy);
+  }
+});
+waveObserver.observe($('.lyrcol'));
+waveObserver.observe($('#rhyCanvas'));
 
 function syncRhythm(resizeBars = false) {
   const backend = activeRhythmBackend();
@@ -595,46 +610,86 @@ function smoothRhythmBand(bands, index) {
   return bands[Math.max(0, index - 1)] * .1 + bands[index] * .8 + bands[Math.min(last, index + 1)] * .1;
 }
 
+let compactWaveCache = null;
+
 function paintRhythmBars(settings) {
   const pen = rhythm.pen;
   if (!pen) return;
   const { width, height } = pen.canvas;
   const backdrop = settings.barsMode === 'backdrop';
   const { bands } = rhythm;
-  const count = backdrop ? clamp(Math.round(width / devicePixelRatio / 28), 32, 48) : bands.length;
+  if (!backdrop) {
+    const dpr = devicePixelRatio;
+    const count = clamp(Math.round(width / dpr / 7.8), 52, 68);
+    const pitch = width / count;
+    const w = Math.min(pitch * .64, clamp(pitch * .48, 2.2 * dpr, 3.2 * dpr));
+    pen.clearRect(0, 0, width, height);
+    if (!w || !height) return;
+    const ink = S.accentInk || S.accent;
+    // 缓存固定几何包络与垂直渐变，避免 60/120fps 每帧重复三角函数与渐变对象分配。
+    if (!compactWaveCache || compactWaveCache.width !== width || compactWaveCache.height !== height
+        || compactWaveCache.count !== count || compactWaveCache.ink !== ink || compactWaveCache.pen !== pen) {
+      const gloss = pen.createLinearGradient(0, 0, 0, height);
+      gloss.addColorStop(0, ink + '92');
+      gloss.addColorStop(.5, ink);
+      gloss.addColorStop(1, ink + '92');
+      const envelopes = new Float64Array(count);
+      const leftIdx = new Uint8Array(count);
+      const rightIdx = new Uint8Array(count);
+      const weights = new Float64Array(count);
+      const xs = new Float64Array(count);
+      for (let i = 0; i < count; i++) {
+        const x = i / (count - 1), band = x * (bands.length - 1);
+        const j = Math.floor(band);
+        leftIdx[i] = j;
+        rightIdx[i] = Math.min(j + 1, bands.length - 1);
+        weights[i] = .5 - .5 * Math.cos(Math.PI * (band - j));
+        envelopes[i] = (.24 + .76 * Math.sin(Math.PI * x) ** .68)
+          * (.82 + .12 * Math.cos(i * .88) + .06 * Math.sin(i * 2.37));
+        xs[i] = (i + .5) * pitch - w / 2;
+      }
+      compactWaveCache = { width, height, count, ink, pen, gloss, envelopes, leftIdx, rightIdx, weights, xs };
+    }
+    const { gloss, envelopes, leftIdx, rightIdx, weights, xs } = compactWaveCache;
+    pen.fillStyle = gloss;
+    pen.globalAlpha = settings.barOpacity;
+    pen.beginPath();
+    const minH = w * 1.35, radius = w / 2;
+    for (let i = 0; i < count; i++) {
+      const mix = weights[i];
+      const energy = bands[leftIdx[i]] * (1 - mix) + bands[rightIdx[i]] * mix;
+      const barH = Math.min(height, minH + height * envelopes[i] * Math.sqrt(Math.max(0, energy)));
+      pen.roundRect(xs[i], (height - barH) / 2, w, barH, radius);
+    }
+    pen.fill();
+    return;
+  }
+  const count = clamp(Math.round(width / devicePixelRatio / 28), 32, 48);
   const pitch = width / count;
-  const barWidth = backdrop ? Math.min(pitch * .42, 8 * devicePixelRatio) : Math.min(pitch * .24, height * .16);
+  const barWidth = Math.min(pitch * .42, 8 * devicePixelRatio);
   if (!barWidth) return;
   const minHeight = Math.max(1, height * .04);
   const radius = barWidth * .5;
   const ink = S.accentInk || S.accent;
   pen.clearRect(0, 0, width, height);
-  pen.fillStyle = ink;
   pen.globalAlpha = settings.barOpacity;
-  pen.beginPath();
   for (let i = 0; i < count; i++) {
-    let energy = bands[i];
-    if (backdrop) {
-      const band = i * (bands.length - 1) / (count - 1);
-      const left = Math.floor(band), right = Math.min(left + 1, bands.length - 1);
-      const mix = band - left;
-      energy = smoothRhythmBand(bands, left) * (1 - mix) + smoothRhythmBand(bands, right) * mix;
-    }
+    const band = i * (bands.length - 1) / (count - 1);
+    const left = Math.floor(band), right = Math.min(left + 1, bands.length - 1);
+    const mix = band - left;
+    const energy = smoothRhythmBand(bands, left) * (1 - mix) + smoothRhythmBand(bands, right) * mix;
     const h = energy * height;
     if (h < height * .016) continue;
     const barHeight = Math.max(h, minHeight);
     const top = height - barHeight;
-    if (backdrop) {
-      const gradient = pen.createLinearGradient(0, height, 0, top);
-      gradient.addColorStop(0, ink + '20');
-      gradient.addColorStop(1, ink);
-      pen.fillStyle = gradient;
-      pen.beginPath();
-    }
+    const gradient = pen.createLinearGradient(0, height, 0, top);
+    gradient.addColorStop(0, ink + '20');
+    gradient.addColorStop(1, ink);
+    pen.fillStyle = gradient;
+    pen.beginPath();
     pen.roundRect((i + .5) * pitch - radius, top, barWidth, barHeight, Math.min(radius, barHeight / 2));
-    if (backdrop) pen.fill();
+    pen.fill();
   }
-  if (!backdrop) pen.fill();
 }
 
 function drawRhythm(now) {

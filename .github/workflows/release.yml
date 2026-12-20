@@ -161,6 +161,8 @@ jobs:
           node tools/test-lan-stream.mjs
           node tools/test-private-sources.mjs
           node tools/test-desktop-integration.mjs
+          node tools/test-tag-writer.mjs
+          node tools/test-local-views.mjs
 
       - name: 打包 Windows Setup 与 Portable
         env:

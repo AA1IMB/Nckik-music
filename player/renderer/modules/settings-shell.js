@@ -594,7 +594,7 @@ function applyLocalLibraryChanges(tracks, removedPaths = [], baseline = null) {
       local.set(key, track);
       changed.set(key, track);
       added++;
-    } else if (!sameLocalSnapshot(incoming, existing)) {
+    } else if (!sameLocalSnapshot(incoming, existing) || existing.bitsPerSample === undefined && incoming.bitsPerSample !== undefined) {
       const { path, ...fields } = stripHeavy(incoming);
       delete existing._searchKey;
       delete existing.error;
@@ -731,6 +731,9 @@ async function syncLocalLibrary({ prune = false, silent = false } = {}) {
       const { removed } = applyLocalLibraryChanges([], result.missing, baseline);
       watchState.status = `已检查 ${result.checked} 首 · 清理 ${removed} 首`;
     } else {
+      for (const track of S.tracks) {
+        if (known[track.path] && track.bitsPerSample === undefined) known[track.path] = { ...known[track.path], mtimeMs: -1 };
+      }
       const result = await window.api.syncWatchDirs(S.settings.watchDirs, known);
       if (!result?.ok) throw new Error('同步失败');
       const { added, updated, removed } = applyLocalLibraryChanges([...result.added, ...result.updated], result.removedPaths, baseline);
@@ -1372,6 +1375,7 @@ function bind() {
 
   // 键盘
   document.addEventListener('keydown', e => {
+    if (document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape' && playlistPicker.item) { e.preventDefault(); closePlaylistPicker(true); return; }
     if (e.key === 'Escape' && lyricMatch) { e.preventDefault(); finishLyricMatch(); return; }
     const tag = e.target && e.target.tagName;

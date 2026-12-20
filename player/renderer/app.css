@@ -266,10 +266,15 @@ body.rhy-ambient:not(.low-motion) .cover-art::before {
   position: fixed;
   z-index: 1;
   bottom: max(126px, 21.43vh);
-  left: 50%;
+  left: var(--wave-center, 50%);
   transform: translateX(-50%);
-  width: min(calc(42vw * var(--rhy-bar-scale, 1)), calc(360px * var(--rhy-bar-scale, 1)), calc(100vw - 2 * var(--padx)));
-  height: min(calc(4vh * var(--rhy-bar-scale, 1)), calc(28px * var(--rhy-bar-scale, 1)));
+  width: min(calc(var(--wave-base, 36vw) * var(--rhy-bar-scale, 1)), var(--wave-max, 92vw));
+  height: var(--wave-height);
+}
+body { --wave-height: calc(clamp(36px, 7vh, 72px) * var(--rhy-bar-scale, 1)); }
+body.rhy-bars:not(.rhy-bars-backdrop) .lyrcol {
+  height: calc(100% - var(--wave-height) - 8px);
+  align-self: start;
 }
 body.rhy-bars-backdrop .rhy-canvas {
   left: 0;
@@ -1159,6 +1164,14 @@ button.keychip.recording {
 .app.no-lyr .stage { grid-template-columns: 1fr; justify-items: center; }
 .app.no-lyr .lyrcol { display: none; }
 .app.no-lyr .covercol { align-items: center; }
+body.rhy-bars:not(.rhy-bars-backdrop) .app.no-lyr .stage {
+  padding-bottom: calc(var(--wave-height) + 12px);
+}
+body.rhy-bars:not(.rhy-bars-backdrop) .app.no-lyr .covercol {
+  --cov: clamp(140px, min(36.4vw, 54vh - var(--wave-height)), 980px);
+  max-width: 90vw;
+}
+body.rhy-bars:not(.rhy-bars-backdrop) .app.no-lyr .meta { max-width: 100%; }
 
 /* QQ 音乐与酷狗音乐卡片各自保持白底，并为通用控件提供同一套深色字色。 */
 .acc-cards { display: flex; flex-direction: column; gap: 14px; margin-top: 10px; }
@@ -1766,3 +1779,56 @@ body.mini .mini-shell { display: flex; }
 #lanStreamUrl { min-width: 0; overflow-wrap: anywhere; user-select: text; font-size: var(--fs-xs); }
 .private-playlists { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .private-playlists button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* 本地曲库与标签维护 */
+#localViews:not([hidden]), #matchLocal:not([hidden]) {
+  display: flex; gap: 3px; padding: 3px; margin: 10px 0;
+  border-radius: 12px; background: var(--track); backdrop-filter: blur(18px);
+}
+#localViews button, .group-tile, [data-tags], #tagMenu button {
+  border: 0; color: var(--fg2); background: transparent; cursor: pointer;
+  font: inherit; border-radius: 9px; min-width: 0;
+}
+#localViews button { flex: 1; padding: 6px 0; font-size: 12px; }
+#localViews [aria-pressed=true], #tagSave { color: var(--fg); background: var(--cardHover); box-shadow: 0 1px 4px #0001; }
+#localDetail:not([hidden]) { display: flex; flex-wrap: wrap; gap: 5px; }
+#localDetail .ghost, #tagEditor .ghost, #matchLocal .ghost { width: auto; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#localDetail .folder-row { width: 100%; text-align: left; justify-content: start; height: 38px; }
+.group-tile em { color: var(--acInk, var(--ac)); font-style: normal; font-weight: 650; }
+#libList.album-wall { display: grid; grid-template-columns: repeat(auto-fit,minmax(115px,1fr)); gap: 14px 9px; }
+.group-tile { width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px; text-align: left; }
+.group-tile:hover, [data-tags]:hover, #tagMenu button:hover { background: var(--cardHover); color: var(--fg); }
+.group-tile span { min-width: 0; max-width: 100%; }
+.group-tile b, .group-tile small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-tile b { font-size: 13px; color: var(--fg); font-weight: 550; }
+.group-tile small { margin-top: 3px; font-size: 11px; color: var(--fg3); }
+.group-tile .th { width: 40px; aspect-ratio: 1; background: var(--track); display: grid; place-items: center; border-radius: 50%; overflow: hidden; position: relative; }
+.group-tile img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.album-wall .group-tile { flex-direction: column; align-items: start; padding: 3px; }
+.album-wall .th { width: 100%; border-radius: 10px; font-size: 26px; }
+[data-tags] { padding: 5px; font-size: 10px; }
+#tagMenu, #tagEditor {
+  color: var(--fg); border: 1px solid var(--border-ctrl); border-radius: 18px;
+  background: var(--panel); backdrop-filter: var(--blur-panel); box-shadow: var(--shadow-pop);
+  font-size: 13px; padding: 10px; -webkit-app-region: no-drag;
+}
+#tagMenu { margin: 0; }
+#tagMenu button { display: block; width: 100%; padding: 10px 14px; text-align: left; }
+#tagEditor { margin: auto; width: min(458px, 94vw); max-height: 93vh; padding: 20px; }
+#tagEditor::backdrop { background: #0005; }
+#tagEditor header, #tagEditor footer { display: flex; align-items: center; justify-content: space-between; gap: 7px; flex-wrap: wrap; }
+#tagEditor header { margin-bottom: 14px; font-size: 16px; }
+#tagEditor footer { margin-top: 10px; }
+#tagMeta:not([hidden]) { display: grid; grid-template-columns: 105px 1fr; gap: 14px; }
+#tagMeta > div:first-child { display: flex; flex-direction: column; gap: 6px; }
+#tagArt { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 11px; }
+#tagFields label { display: grid; grid-template-columns: 48px 1fr; align-items: center; margin-bottom: 6px; }
+#tagFields input, #tagEditor textarea, #tagOffset {
+  width: 100%; min-width: 0; background: var(--track); border: 1px solid var(--border-subtle);
+  color: var(--fg); font: inherit; border-radius: 8px; padding: 6px;
+}
+#tagEditor textarea { resize: vertical; height: 90px; margin-top: 10px; }
+#tagOffset { width: 62px; }
+#tagStatus { flex: 1; overflow-wrap: anywhere; color: var(--fg2); }
+#tagEditor button:disabled { opacity: .45; cursor: default; }
+#tagEditor[open] { overscroll-behavior: contain; }

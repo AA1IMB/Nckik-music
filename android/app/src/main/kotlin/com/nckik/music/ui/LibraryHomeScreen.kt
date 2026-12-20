@@ -1,8 +1,20 @@
 package com.nckik.music.ui
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -112,7 +124,6 @@ import com.nckik.music.ui.theme.LocalGlassBlend
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.MiniPlayerMetrics
 import com.nckik.music.ui.theme.NckikIcons
-import com.nckik.music.ui.theme.NckikMotion
 import com.nckik.music.ui.theme.NckikSpacing
 import java.time.LocalTime
 import kotlinx.coroutines.delay
@@ -137,7 +148,6 @@ internal fun LibraryHomeScreen(
 ) {
     val tokens = LocalNckikTheme.current
     val focus = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
     val accountPage = librarySources.indexOf(state.accounts.selectedSource()).let { if (it < 0) librarySources.lastIndex else it }
     val pager = rememberPagerState(initialPage = accountPage) { librarySources.size }
     val activeSource = librarySources[pager.currentPage]
@@ -179,7 +189,10 @@ internal fun LibraryHomeScreen(
     val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else searchStates[pager.currentPage]
     val navigationBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val searching = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val bottomPadding = NckikSpacing.section + if (searching) 0.dp else navigationBottom + MiniPlayerMetrics.stackHeight
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val compact = configuration.screenHeightDp < 520 && configuration.screenWidthDp >= 520
+    val controlsHeight = if (compact) MiniPlayerMetrics.height + MiniPlayerMetrics.safeGap else MiniPlayerMetrics.stackHeight
+    val bottomPadding = NckikSpacing.section + if (searching) 0.dp else navigationBottom + controlsHeight
     val listBackdrop = rememberGlassBackdrop()
 
     Box(Modifier.fillMaxSize().background(tokens.base).drawWithCache {
@@ -194,26 +207,36 @@ internal fun LibraryHomeScreen(
         // 底部留给浮动栏，列表内容可以从栏下方滚过。
         Column(Modifier.fillMaxSize().imePadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(greeting, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = tokens.fg)
-                GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
+            val searchBar: @Composable (Modifier) -> Unit = { modifier ->
+                LibrarySearchBar(
+                    source = activeSource,
+                    query = draft,
+                    onChange = { draft = it.take(240) },
+                    onSubmit = submit,
+                    onClear = {
+                        draft = ""
+                        submitted = ""
+                        searchedSource = null
+                        focus.clearFocus()
+                    },
+                    modifier = modifier,
+                )
             }
-            LibrarySearchBar(
-                source = activeSource,
-                query = draft,
-                onChange = { draft = it.take(240) },
-                onSubmit = submit,
-                onClear = {
-                    draft = ""
-                    submitted = ""
-                    searchedSource = null
-                    focus.clearFocus()
-                },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page),
-            )
+            if (compact) {
+                Row(Modifier.padding(horizontal = NckikSpacing.page), verticalAlignment = Alignment.CenterVertically) {
+                    searchBar(Modifier.weight(1f))
+                    GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(greeting, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = tokens.fg)
+                    GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
+                }
+                searchBar(Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page))
+            }
             ScrollEdgeBlur(
                 activeList, Modifier.weight(1f).fillMaxWidth(),
                 backdrop = listBackdrop,
@@ -243,7 +266,13 @@ internal fun LibraryHomeScreen(
                                 }
                             }
                         }
-                        LibrarySourcePage(
+                        if (source == MusicSourceId.LOCAL) {
+                            LocalLibraryViews(state, viewModel, bottomPadding, onScan, onManageLocal, onLogin) {
+                                LibrarySourcePage(source, null, state, null, null, viewModel,
+                                    bottomPadding, scrollStates[page], onLogin, {}, onManageLocal,
+                                    onOpen = { if (it.kind == RecommendationKind.Scan) onScan() else viewModel.openRecommendation(it) })
+                            }
+                        } else LibrarySourcePage(
                             source, profile?.updatedAtMs, state, playlistResult, recommendationResult, viewModel,
                             bottomPadding, scrollStates[page], onLogin,
                             onRefresh = { refreshes[source] = refresh + 1 },
@@ -262,12 +291,10 @@ internal fun LibraryHomeScreen(
             }
         }
         if (!searching) {
-            Column(
-                Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .padding(horizontal = NckikSpacing.md).padding(bottom = MiniPlayerMetrics.safeGap),
-                verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
-            ) {
+            val controls = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = NckikSpacing.md).padding(bottom = MiniPlayerMetrics.safeGap)
+            val mini: @Composable () -> Unit = {
                 FloatingMiniPlayer(
                     playback = state.playback,
                     backdrop = listBackdrop,
@@ -275,13 +302,16 @@ internal fun LibraryHomeScreen(
                     onPlayPause = viewModel::togglePlayPause,
                     onNext = viewModel::skipNext,
                 )
-                FloatingSourceBar(pager.currentPage, backdrop = listBackdrop) { index ->
-                    focus.clearFocus()
-                    scope.launch {
-                        if (tokens.lowMotion) pager.scrollToPage(index)
-                        else pager.animateScrollToPage(index)
-                    }
+            }
+            if (compact) {
+                Row(controls, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { mini() }
+                    Box(Modifier.weight(1f)) { FloatingSourceBar(pager, listBackdrop) { focus.clearFocus() } }
                 }
+            } else Column(controls, verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
+                mini()
+                FloatingSourceBar(pager, listBackdrop) { focus.clearFocus() }
             }
         }
     }
@@ -303,37 +333,103 @@ private fun Modifier.libraryGlassInk(): Modifier {
     }
 }
 
+internal fun sourcePosition(page: Int, offset: Float) =
+    (page + offset).coerceIn(0f, sourceLabels.lastIndex.toFloat())
+
+internal fun sourceWeight(position: Float, index: Int) = 1f - abs(position - index).coerceIn(0f, 1f)
+
 @Composable
-private fun FloatingSourceBar(current: Int, backdrop: LiquidBackdrop?, onSelect: (Int) -> Unit) {
+private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clearFocus: () -> Unit) {
     val tokens = LocalNckikTheme.current
     val shape = tokens.capsuleShape
-    Row(
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var direct by remember { mutableStateOf<Float?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+    var motion by remember { mutableStateOf<Job?>(null) }
+    val release by rememberUpdatedState<(Int) -> Unit> { target ->
+        clearFocus()
+        val start = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
+        dragging = false
+        motion?.cancel()
+        motion = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val curve = if (tokens.lowMotion) snap<Float>() else spring(dampingRatio = .86f, stiffness = 480f)
+            coroutineScope {
+                launch {
+                    animate(start, target.toFloat(), animationSpec = curve) { value, _ ->
+                        direct = sourcePosition(0, value)
+                    }
+                }
+                launch {
+                    if (tokens.lowMotion) pager.scrollToPage(target)
+                    else pager.animateScrollToPage(target, animationSpec = curve)
+                }
+            }
+        }.also { job -> job.invokeOnCompletion { if (motion === job && !dragging) direct = null } }
+        motion?.start()
+    }
+    val lift by animateFloatAsState(if (dragging) 1f else 0f,
+        if (tokens.lowMotion) snap() else spring(.72f, 560f), label = "玻璃按压")
+    BoxWithConstraints(
         Modifier.fillMaxWidth().height(MiniPlayerMetrics.sourceHeight)
             .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
-            .libraryGlassInk()
-            .padding(NckikSpacing.xxs).selectableGroup(),
-        verticalAlignment = Alignment.CenterVertically,
+            .libraryGlassInk().padding(NckikSpacing.xxs).selectableGroup()
+            .pointerInput(pager, haptic) {
+                fun rawSlot(x: Float) = x * sourceLabels.size / size.width - .5f
+                var grabOffset = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragging = true
+                        motion?.cancel()
+                        val cur = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
+                        val pointerSlot = rawSlot(it.x)
+                        // 起手落在当前焦点框内部时保留相对抓握偏移，避免拖动开始瞬间发生跳变。
+                        grabOffset = if (abs(pointerSlot - cur) <= .55f) cur - pointerSlot else 0f
+                        direct = sourcePosition(0, pointerSlot + grabOffset)
+                    },
+                    onDragCancel = { dragging = false; direct = null },
+                    onDragEnd = { direct?.let { release(it.roundToInt()) } },
+                ) { change, _ ->
+                    change.consume()
+                    val next = sourcePosition(0, rawSlot(change.position.x) + grabOffset)
+                    if (next.roundToInt() != direct?.roundToInt()) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    direct = next
+                }
+            },
     ) {
-        sourceLabels.forEachIndexed { index, label ->
-            val selected = current == index
-            val source = remember { MutableInteractionSource() }
-            val fill by animateColorAsState(
-                if (selected) tokens.panel.copy(alpha = .85f) else Color.Transparent,
-                animationSpec = if (tokens.lowMotion) snap() else tween(NckikMotion.SelectionDurationMs),
-                label = "音源选中底色",
-            )
-            val ink = if (selected) tokens.acInk else tokens.fg.copy(alpha = .94f)
-            Column(
-                Modifier.weight(1f).height(MiniPlayerMetrics.sourceHeight - NckikSpacing.xxs * 2)
-                    .interactiveGlass(shape, source).clip(shape).background(fill)
-                    .selectable(selected, source, indication = null, role = Role.Tab) { onSelect(index) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(sourceIcons[index], null, Modifier.size(22.dp), tint = ink)
-                Text(label, color = ink, style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val slotWidth = maxWidth / sourceLabels.size
+        val position = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
+        val rimTint = if (tokens.isDark) Color.White else tokens.fg
+        val light = rimTint.copy(alpha = (if (tokens.isDark) .36f else .22f) + lift * .20f)
+        val rim = if (tokens.isLiquidGlass) Brush.linearGradient(listOf(light, Color.Transparent, light.copy(.23f)))
+            else Brush.verticalGradient(listOf(light, Color.Transparent))
+        Box(Modifier.width(slotWidth).fillMaxHeight().graphicsLayer {
+            translationX = slotWidth.toPx() * position
+            scaleX = 1f + .05f * lift
+            scaleY = 1f + .03f * lift
+        }.clip(shape).background(tokens.panel.copy(alpha = if (tokens.isLiquidGlass) .52f else .82f))
+            .background(if (tokens.isLiquidGlass) Brush.linearGradient(listOf(Color.White.copy(if (tokens.isDark) .19f else .34f),
+                Color.Transparent, tokens.ac.copy(.12f), Color.White.copy(.1f)))
+                else Brush.verticalGradient(listOf(Color.White.copy(if (tokens.isDark) .08f else .22f), Color.Transparent)))
+            .border(.8.dp, rim, shape))
+        Row(Modifier.fillMaxSize()) {
+            sourceLabels.forEachIndexed { index, label ->
+                val weight = sourceWeight(position, index)
+                val ink = lerp(tokens.fg.copy(alpha = .94f), tokens.acInk, weight)
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(shape)
+                        .selectable(position.roundToInt() == index, remember { MutableInteractionSource() },
+                            indication = null, role = Role.Tab) { release(index) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(sourceIcons[index], null, Modifier.size(22.dp), tint = ink)
+                    Text(label, color = ink, style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (weight > .5f) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -408,10 +504,14 @@ private fun LibrarySearchResults(
         }
     }
     val local = source == MusicSourceId.LOCAL
-    val tracks = if (local) remember(localTracks, query) {
-        localTracks.filter {
-            it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true)
+    val tracks = if (local) {
+        var matches by remember(localTracks, query) { mutableStateOf(emptyList<LocalTrack>()) }
+        LaunchedEffect(localTracks, query) {
+            matches = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                localSearch(localTracks, query)
+            }
         }
+        matches
     } else result?.data.orEmpty()
     val playable = remember(tracks) { viewModel.playablePlaylist(tracks) }
     val indices = remember(playable) { playable.mapIndexed { index, track -> track.id to index }.toMap() }
@@ -437,7 +537,7 @@ private fun LibrarySearchResults(
         }
         items(tracks) { track ->
             val index = indices[track.id]
-            LibraryTrackRow(track, enabled = index != null, onAddToPlaylist = { addingTrack = track }) {
+            LibraryTrackRow(track, enabled = index != null, onEdit = { viewModel.editTags(listOf(track)) }, onAddToPlaylist = { addingTrack = track }) {
                 if (index != null) viewModel.playTrackInQueue(playable, index, fromDiscovery = !local)
             }
         }
@@ -621,7 +721,7 @@ private fun RecommendationTile(
 }
 
 @Composable
-private fun LibraryArtworkCard(
+internal fun LibraryArtworkCard(
     title: String,
     subtitle: String,
     cover: String?,

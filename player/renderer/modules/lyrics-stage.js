@@ -754,6 +754,23 @@ function openLyricMatch(anchor) {
   const input = $('#lyrMatchQuery');
   input.value = query;
   $('#lyrMatchTrLabel').textContent = local ? '同时保存译文 .zh.lrc' : '显示译文';
+  $('#matchLocal').hidden = !local;
+  for (const embed of [false, true]) {
+    const btn = $(embed ? '#matchEmbed' : '#matchExport');
+    btn.onclick = async () => {
+      const match = lyricMatch;
+      if (!match || match.pending || match.saving || curTrack()?.path !== track.path) return;
+      const preview = match.preview;
+      const source = preview ? { lrc: preview.text || preview.yrc, tr: preview.tr } : currentLrc(track, {});
+      match.saving = true;
+      try {
+        const message = await saveLocalLyrics(track, { ...source, offsetSec: -curLyricOffset(),
+          includeTranslation: $('#lyrMatchSaveTr').checked }, embed);
+        toast(message);
+      } catch (e) { toast(e.message); }
+      finally { match.saving = false; }
+    };
+  }
   $('#lyrMatchSave').textContent = local ? '保存为 .lrc' : '绑定歌词';
   $('#lyrMatchSaveTr').checked = local || lyricBindingOf(track)?.saveTr !== false;
   void searchLyricMatch();

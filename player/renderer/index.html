@@ -264,6 +264,7 @@
   <div class="lyr-match-results" id="lyrMatchResults"></div>
   <div class="lyr-match-feedback" id="lyrMatchStatus" role="status"></div>
   <label class="lyr-match-tr" id="lyrMatchTr" hidden><input type="checkbox" id="lyrMatchSaveTr" checked> <span id="lyrMatchTrLabel">同时保存译文 .zh.lrc</span></label>
+  <div id="matchLocal" hidden><button class="ghost mini" id="matchExport">导出 .lrc</button><button class="ghost mini" id="matchEmbed">写回音频</button></div>
   <div class="lyr-match-actions">
     <button type="button" class="ghost mini" id="lyrMatchRestore" hidden>恢复默认</button>
     <button type="button" class="ghost mini" id="lyrMatchClear" hidden>清除歌词</button>
@@ -300,6 +301,9 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.5 15.5L20 20"/></svg>
       <input id="q" placeholder="搜索曲名 / 艺人 / 专辑">
     </div>
+    <nav id="localViews" aria-label="本地曲库视图" hidden>
+      <button data-view="songs">歌曲</button><button data-view="albums">专辑</button><button data-view="artists">歌手</button><button data-view="folders">文件夹</button><button data-view="hires">Hi-Res</button>
+    </nav>
     <div class="dr-actions" id="localActions">
       <button class="ghost" id="btnAddFiles">导入文件</button>
       <button class="ghost" id="btnAddFolder">导入文件夹</button>
@@ -313,9 +317,26 @@
     <div class="ne-note" id="bilNote"></div>
     <div class="ne-home" id="bilHome"></div>
     <div class="dr-sub" id="libCount">0 首</div>
+    <div id="localDetail" hidden></div>
     <div class="list" id="libList"></div>
   </div>
 </aside>
+
+<dialog id="tagMenu"><button>编辑标签</button><button data-lyrics>导出 / 写回歌词</button></dialog>
+<dialog id="tagEditor" aria-labelledby="tagTitle">
+  <header><strong id="tagTitle"></strong><button class="x" id="tagClose" aria-label="关闭">×</button></header>
+  <section id="tagMeta">
+    <div><img id="tagArt" alt="封面"><button class="ghost mini" id="tagPick">更换封面</button><button class="ghost mini" id="tagRemove">移除封面</button></div>
+    <div id="tagFields"></div>
+  </section>
+  <section id="tagLyrics">
+    <textarea id="tagText" placeholder="粘贴带时间轴的 LRC 歌词" aria-label="歌词"></textarea>
+    <footer><label><input type="checkbox" id="tagTr"> 含译文</label>
+      <label>时间偏移 <input type="number" step=".1" id="tagOffset"> 秒</label>
+      <button class="ghost mini" id="tagExport">导出 .lrc</button><button class="ghost mini" id="tagEmbed">写回歌词</button></footer>
+  </section>
+  <footer><span id="tagStatus" role="status"></span><button class="ghost mini" id="tagSave">保存标签</button></footer>
+</dialog>
 
 <!-- 设置抽屉 -->
 <aside class="drawer" id="dSet" role="dialog" aria-modal="true" aria-labelledby="setTitle">
@@ -895,6 +916,7 @@
 <script src="../core/lyrics.js"></script>
 <script src="../core/replaygain.js"></script>
 <script src="../core/peq.js"></script>
+<script src="../core/library-index.js"></script>
 <script src="../core/queue.js"></script>
 <script src="../core/solar.js"></script>
 <script src="../core/palette.js"></script>

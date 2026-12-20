@@ -294,6 +294,7 @@ internal fun GlassModalSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState,
     handleDragOnly: Boolean = false,
+    onHandleDismiss: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
@@ -303,7 +304,7 @@ internal fun GlassModalSheet(
     var height by remember { mutableIntStateOf(0) }
     var dragging by remember { mutableStateOf(false) }
     var dismissing by remember { mutableStateOf(false) }
-    val dismiss by rememberUpdatedState(onDismissRequest)
+    val handleDismiss by rememberUpdatedState(onHandleDismiss ?: onDismissRequest)
     val handle = if (!handleDragOnly) Modifier else Modifier.fillMaxWidth().height(48.dp)
         .pointerInput(tokens.lowMotion) {
             awaitEachGesture {
@@ -353,7 +354,12 @@ internal fun GlassModalSheet(
                                     val duration = ((height - position) * 1000 / maxOf(velocity, height * 4f))
                                     offset.animateTo(height.toFloat(), tween(duration.toInt().coerceIn(90, 220)))
                                 }
-                                dismiss()
+                                handleDismiss()
+                                // 若父级拦截关闭（如传输中保护或返回上一级），及时恢复面板位置，避免停留在屏外锁死。
+                                kotlinx.coroutines.delay(60)
+                                dismissing = false
+                                if (tokens.lowMotion) offset.snapTo(0f)
+                                else offset.animateTo(0f, spring(dampingRatio = .9f, stiffness = 520f))
                             } else if (tokens.lowMotion) offset.snapTo(0f)
                             else offset.animateTo(0f, spring(dampingRatio = .9f, stiffness = 520f))
                         }
@@ -397,7 +403,7 @@ internal fun GlassModalSheet(
                     Modifier.height(48.dp).clickable(enabled = !dragging && !dismissing, onClickLabel = "收起面板") {
                         scope.launch {
                             sheetState.hide()
-                            if (!sheetState.isVisible) dismiss()
+                            if (!sheetState.isVisible) handleDismiss()
                         }
                     }.padding(horizontal = if (handleDragOnly) NckikSpacing.xs else NckikSpacing.page),
                     contentAlignment = Alignment.Center,

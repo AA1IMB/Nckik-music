@@ -111,7 +111,7 @@ internal fun PlaylistDetailSheet(
                         items(detail.tracks) { track ->
                             val index = indices[track.id]
                             LibraryTrackRow(track, enabled = index != null && !closing, showCover = true,
-                                current = track.id == currentId, onAddToPlaylist = { addingTrack = track }) {
+                                current = track.id == currentId, onEdit = { viewModel.editTags(listOf(track)) }, onAddToPlaylist = { addingTrack = track }) {
                                 if (index != null) finish { viewModel.playTrackInQueue(playable, index) }
                             }
                         }
@@ -131,6 +131,8 @@ internal fun LibraryTrackRow(
     enabled: Boolean,
     showCover: Boolean = false,
     current: Boolean = false,
+    onEdit: (() -> Unit)? = null,
+    quality: String? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -147,6 +149,7 @@ internal fun LibraryTrackRow(
                 color = if (current) tokens.acInk else tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val subtitle = if (!enabled) "暂不可播放"
                 else listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · ")
+            if (quality != null) Text(quality, color = tokens.acInk, style = MaterialTheme.typography.labelSmall)
             if (subtitle.isNotBlank()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = tokens.ctl,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -160,6 +163,10 @@ internal fun LibraryTrackRow(
                     Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl)
                 }
                 GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    if (!track.isOnline && onEdit != null) GlassDropdownMenuItem("编辑标签与歌词") {
+                        expanded = false
+                        onEdit()
+                    }
                     GlassDropdownMenuItem("添加到歌单") {
                         expanded = false
                         onAddToPlaylist()

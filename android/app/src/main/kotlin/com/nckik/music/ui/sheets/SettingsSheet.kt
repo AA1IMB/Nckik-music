@@ -201,6 +201,8 @@ fun SettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     GlassModalSheet(
+        handleDragOnly = true,
+        onHandleDismiss = onDismiss,
         onDismissRequest = {
             if (category == null) {
                 onDismiss()

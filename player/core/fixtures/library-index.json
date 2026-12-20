@@ -1,0 +1,1237 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "补充歌手名",
+      "operation": "pinyinInitials",
+      "args": [
+        "陶喆 王力宏 孙燕姿 田馥甄"
+      ],
+      "expected": "tzwlhsyztfz"
+    },
+    {
+      "name": "盘符路径和歌手缩写",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "title": "陶喆",
+            "path": "C:\\Songs\\Live\\1.flac"
+          }
+        ],
+        "C:\\songs\\Live tz"
+      ],
+      "expected": [
+        {
+          "title": "陶喆",
+          "path": "C:\\Songs\\Live\\1.flac"
+        }
+      ]
+    },
+    {
+      "name": "覆盖高解析仍为无损",
+      "operation": "isLosslessTrack",
+      "args": [
+        {
+          "codec": "DSD64",
+          "isHiRes": false
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "同碟同序号使用标题自然排序",
+      "operation": "groupByAlbums",
+      "args": [
+        [
+          {
+            "title": "夜曲 10",
+            "album": "月"
+          },
+          {
+            "title": "夜曲 2",
+            "album": "月"
+          }
+        ]
+      ],
+      "expected": [
+        {
+          "album": "月",
+          "albumArtist": "未知艺人",
+          "tracks": [
+            {
+              "title": "夜曲 2",
+              "album": "月"
+            },
+            {
+              "title": "夜曲 10",
+              "album": "月"
+            }
+          ],
+          "letter": "Y",
+          "trackCount": 2,
+          "totalDuration": 0,
+          "isHiRes": false,
+          "coverTrackId": null,
+          "year": null
+        }
+      ]
+    },
+    {
+      "name": "首字母  \tapple",
+      "operation": "pinyinInitial",
+      "args": [
+        " \tapple"
+      ],
+      "expected": "A"
+    },
+    {
+      "name": "首字母 Z",
+      "operation": "pinyinInitial",
+      "args": [
+        "Z"
+      ],
+      "expected": "Z"
+    },
+    {
+      "name": "首字母 Été",
+      "operation": "pinyinInitial",
+      "args": [
+        "Été"
+      ],
+      "expected": "E"
+    },
+    {
+      "name": "首字母 ü",
+      "operation": "pinyinInitial",
+      "args": [
+        "ü"
+      ],
+      "expected": "U"
+    },
+    {
+      "name": "首字母 ñ",
+      "operation": "pinyinInitial",
+      "args": [
+        "ñ"
+      ],
+      "expected": "N"
+    },
+    {
+      "name": "首字母 　周",
+      "operation": "pinyinInitial",
+      "args": [
+        "　周"
+      ],
+      "expected": "Z"
+    },
+    {
+      "name": "首字母 陳",
+      "operation": "pinyinInitial",
+      "args": [
+        "陳"
+      ],
+      "expected": "C"
+    },
+    {
+      "name": "首字母 薛",
+      "operation": "pinyinInitial",
+      "args": [
+        "薛"
+      ],
+      "expected": "X"
+    },
+    {
+      "name": "首字母 鬱",
+      "operation": "pinyinInitial",
+      "args": [
+        "鬱"
+      ],
+      "expected": "Y"
+    },
+    {
+      "name": "首字母 昝",
+      "operation": "pinyinInitial",
+      "args": [
+        "昝"
+      ],
+      "expected": "Z"
+    },
+    {
+      "name": "首字母 曾",
+      "operation": "pinyinInitial",
+      "args": [
+        "曾"
+      ],
+      "expected": "Z"
+    },
+    {
+      "name": "首字母 单",
+      "operation": "pinyinInitial",
+      "args": [
+        "单"
+      ],
+      "expected": "S"
+    },
+    {
+      "name": "首字母 座",
+      "operation": "pinyinInitial",
+      "args": [
+        "座"
+      ],
+      "expected": "Z"
+    },
+    {
+      "name": "首字母 啊",
+      "operation": "pinyinInitial",
+      "args": [
+        "啊"
+      ],
+      "expected": "A"
+    },
+    {
+      "name": "首字母 !爱",
+      "operation": "pinyinInitial",
+      "args": [
+        "!爱"
+      ],
+      "expected": "#"
+    },
+    {
+      "name": "首字母 123",
+      "operation": "pinyinInitial",
+      "args": [
+        "123"
+      ],
+      "expected": "#"
+    },
+    {
+      "name": "首字母 かな",
+      "operation": "pinyinInitial",
+      "args": [
+        "かな"
+      ],
+      "expected": "#"
+    },
+    {
+      "name": "首字母 한",
+      "operation": "pinyinInitial",
+      "args": [
+        "한"
+      ],
+      "expected": "#"
+    },
+    {
+      "name": "首字母 🎵",
+      "operation": "pinyinInitial",
+      "args": [
+        "🎵"
+      ],
+      "expected": "#"
+    },
+    {
+      "name": "首字母  ",
+      "operation": "pinyinInitial",
+      "args": [
+        " "
+      ],
+      "expected": "#"
+    },
+    {
+      "name": "提取 周杰伦 - 晴天",
+      "operation": "pinyinInitials",
+      "args": [
+        "周杰伦 - 晴天"
+      ],
+      "expected": "zjlqt"
+    },
+    {
+      "name": "提取 Afterglow",
+      "operation": "pinyinInitials",
+      "args": [
+        "Afterglow"
+      ],
+      "expected": "afterglow"
+    },
+    {
+      "name": "提取 Été ñ ü",
+      "operation": "pinyinInitials",
+      "args": [
+        "Été ñ ü"
+      ],
+      "expected": "etenu"
+    },
+    {
+      "name": "提取 陳奕迅 張學友 林俊傑 鄧紫棋",
+      "operation": "pinyinInitials",
+      "args": [
+        "陳奕迅 張學友 林俊傑 鄧紫棋"
+      ],
+      "expected": "cyxzxyljjdzq"
+    },
+    {
+      "name": "提取 爱夜晴落日风花雪月海梦光影声音歌曲青春星空雨云烟火流年稻香七里告白气球晴天孤独勇者平凡之路演员起风了",
+      "operation": "pinyinInitials",
+      "args": [
+        "爱夜晴落日风花雪月海梦光影声音歌曲青春星空雨云烟火流年稻香七里告白气球晴天孤独勇者平凡之路演员起风了"
+      ],
+      "expected": "ayqlrfhxyhmgysygqqcxkyyyhlndxqlgbqqqtgdyzpfzlyyqfl"
+    },
+    {
+      "name": "排除 {\"sampleRate\":48000}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "sampleRate": 48000
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"bitsPerSample\":16,\"format\":\"flac\"}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "bitsPerSample": 16,
+          "format": "flac"
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"bitDepth\":24,\"ext\":\".mp3\"}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "bitDepth": 24,
+          "ext": ".mp3"
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"codec\":\"aac\",\"sampleRate\":96000}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "codec": "aac",
+          "sampleRate": 96000
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"ext\":\"ogg\",\"sampleRate\":96000}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "ext": "ogg",
+          "sampleRate": 96000
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"format\":\"opus\",\"bitDepth\":32}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "format": "opus",
+          "bitDepth": 32
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"codec\":\"WMA\",\"sampleRate\":192000}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "codec": "WMA",
+          "sampleRate": 192000
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"isHiRes\":false,\"format\":\"DSF\"}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "isHiRes": false,
+          "format": "DSF"
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "排除 {\"codec\":\"未知\",\"sampleRate\":96000}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "codec": "未知",
+          "sampleRate": 96000
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "高解析 {\"sampleRate\":48001}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "sampleRate": 48001
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"bitsPerSample\":24}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "bitsPerSample": 24
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"ext\":\".FLAC\",\"bitDepth\":24}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "ext": ".FLAC",
+          "bitDepth": 24
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"format\":\"wav\",\"sampleRate\":96000}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "format": "wav",
+          "sampleRate": 96000
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"codec\":\"DSD\"}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "codec": "DSD"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"format\":\"dsf\"}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "format": "dsf"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"ext\":\".DFF\"}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "ext": ".DFF"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"codec\":\"alac\",\"ext\":\"m4a\",\"bitDepth\":24}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "codec": "alac",
+          "ext": "m4a",
+          "bitDepth": 24
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "高解析 {\"isHiRes\":true,\"ext\":\"mp3\"}",
+      "operation": "isHiResTrack",
+      "args": [
+        {
+          "isHiRes": true,
+          "ext": "mp3"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "无损 {\"codec\":\"pcm\"}",
+      "operation": "isLosslessTrack",
+      "args": [
+        {
+          "codec": "pcm"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "无损 {\"format\":\"AIFF\"}",
+      "operation": "isLosslessTrack",
+      "args": [
+        {
+          "format": "AIFF"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "无损 {\"ext\":\".ape\"}",
+      "operation": "isLosslessTrack",
+      "args": [
+        {
+          "ext": ".ape"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "无损 {\"isHiRes\":false,\"format\":\"flac\"}",
+      "operation": "isLosslessTrack",
+      "args": [
+        {
+          "isHiRes": false,
+          "format": "flac"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "无损 {\"sampleRate\":96000}",
+      "operation": "isLosslessTrack",
+      "args": [
+        {
+          "sampleRate": 96000
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "无损 {\"ext\":\"mp3\"}",
+      "operation": "isLosslessTrack",
+      "args": [
+        {
+          "ext": "mp3"
+        }
+      ],
+      "expected": false
+    },
+    {
+      "name": "目录 d:\\Music\\Album.cue#track=1",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "d:\\Music\\Album.cue#track=1"
+      ],
+      "expected": "D:/Music"
+    },
+    {
+      "name": "目录 C:\\a.wav",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "C:\\a.wav"
+      ],
+      "expected": "C:/"
+    },
+    {
+      "name": "目录 D:/",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "D:/"
+      ],
+      "expected": "D:/"
+    },
+    {
+      "name": "目录 Music/Lossless/01.flac",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "Music/Lossless/01.flac"
+      ],
+      "expected": "Music/Lossless"
+    },
+    {
+      "name": "目录 /a.flac",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "/a.flac"
+      ],
+      "expected": "/"
+    },
+    {
+      "name": "目录 a.flac",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "a.flac"
+      ],
+      "expected": ""
+    },
+    {
+      "name": "目录 Music//CD///",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "Music//CD///"
+      ],
+      "expected": "Music/CD"
+    },
+    {
+      "name": "目录 \\\\NAS\\共享\\1.wav",
+      "operation": "normalizeFolderPath",
+      "args": [
+        "\\\\NAS\\共享\\1.wav"
+      ],
+      "expected": "//NAS/共享"
+    },
+    {
+      "name": "自然排序和分段",
+      "operation": "groupBySongs",
+      "args": [
+        [
+          {
+            "title": "#"
+          },
+          {
+            "title": "Song 10"
+          },
+          {
+            "title": "Song 2"
+          },
+          {
+            "title": "晴天"
+          },
+          {
+            "title": "Été"
+          }
+        ]
+      ],
+      "expected": {
+        "tracks": [
+          {
+            "title": "Été"
+          },
+          {
+            "title": "晴天"
+          },
+          {
+            "title": "Song 2"
+          },
+          {
+            "title": "Song 10"
+          },
+          {
+            "title": "#"
+          }
+        ],
+        "sections": [
+          {
+            "letter": "E",
+            "startIndex": 0,
+            "count": 1
+          },
+          {
+            "letter": "Q",
+            "startIndex": 1,
+            "count": 1
+          },
+          {
+            "letter": "S",
+            "startIndex": 2,
+            "count": 2
+          },
+          {
+            "letter": "#",
+            "startIndex": 4,
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "空曲库",
+      "operation": "groupBySongs",
+      "args": [
+        []
+      ],
+      "expected": {
+        "tracks": [],
+        "sections": []
+      }
+    },
+    {
+      "name": "合辑分碟、同名专辑和缺省值",
+      "operation": "groupByAlbums",
+      "args": [
+        [
+          {
+            "id": 1,
+            "album": "夜",
+            "artist": "林",
+            "albumArtist": "群星",
+            "discNumber": 2,
+            "trackNumber": 1,
+            "duration": 3,
+            "year": 2020,
+            "hasCover": true
+          },
+          {
+            "id": 2,
+            "album": "夜",
+            "artist": "陈",
+            "albumArtist": "群星",
+            "discNumber": 1,
+            "trackNumber": 2,
+            "duration": 4.5,
+            "bitDepth": 24
+          },
+          {
+            "id": 3,
+            "album": "夜",
+            "artist": "A",
+            "duration": 1
+          },
+          {
+            "id": 4,
+            "album": "夜",
+            "artist": "林",
+            "albumArtist": "群星",
+            "discNumber": 1,
+            "trackNumber": 1
+          },
+          {}
+        ]
+      ],
+      "expected": [
+        {
+          "album": "未知专辑",
+          "albumArtist": "未知艺人",
+          "letter": "W",
+          "tracks": [
+            {}
+          ],
+          "trackCount": 1,
+          "isHiRes": false,
+          "totalDuration": 0,
+          "coverTrackId": null,
+          "year": null
+        },
+        {
+          "album": "夜",
+          "albumArtist": "A",
+          "letter": "Y",
+          "tracks": [
+            {
+              "id": 3,
+              "album": "夜",
+              "artist": "A",
+              "duration": 1
+            }
+          ],
+          "trackCount": 1,
+          "isHiRes": false,
+          "totalDuration": 1,
+          "coverTrackId": 3,
+          "year": null
+        },
+        {
+          "album": "夜",
+          "albumArtist": "群星",
+          "letter": "Y",
+          "tracks": [
+            {
+              "id": 4,
+              "album": "夜",
+              "artist": "林",
+              "albumArtist": "群星",
+              "discNumber": 1,
+              "trackNumber": 1
+            },
+            {
+              "id": 2,
+              "album": "夜",
+              "artist": "陈",
+              "albumArtist": "群星",
+              "discNumber": 1,
+              "trackNumber": 2,
+              "duration": 4.5,
+              "bitDepth": 24
+            },
+            {
+              "id": 1,
+              "album": "夜",
+              "artist": "林",
+              "albumArtist": "群星",
+              "discNumber": 2,
+              "trackNumber": 1,
+              "duration": 3,
+              "year": 2020,
+              "hasCover": true
+            }
+          ],
+          "trackCount": 3,
+          "isHiRes": true,
+          "totalDuration": 7.5,
+          "coverTrackId": 1,
+          "year": 2020
+        }
+      ]
+    },
+    {
+      "name": "艺人跨专辑和封面",
+      "operation": "groupByArtists",
+      "args": [
+        [
+          {},
+          {
+            "id": 2,
+            "artist": "林",
+            "album": "夜",
+            "albumArtist": "群星",
+            "ext": "dsf"
+          },
+          {
+            "id": 3,
+            "artist": "林",
+            "album": "风"
+          },
+          {
+            "id": 1,
+            "album": "夜",
+            "artist": "林",
+            "albumArtist": "群星",
+            "discNumber": 2,
+            "trackNumber": 1,
+            "duration": 3,
+            "year": 2020,
+            "hasCover": true
+          }
+        ]
+      ],
+      "expected": [
+        {
+          "artist": "林",
+          "letter": "L",
+          "tracks": [
+            {
+              "id": 2,
+              "artist": "林",
+              "album": "夜",
+              "albumArtist": "群星",
+              "ext": "dsf"
+            },
+            {
+              "id": 3,
+              "artist": "林",
+              "album": "风"
+            },
+            {
+              "id": 1,
+              "album": "夜",
+              "artist": "林",
+              "albumArtist": "群星",
+              "discNumber": 2,
+              "trackNumber": 1,
+              "duration": 3,
+              "year": 2020,
+              "hasCover": true
+            }
+          ],
+          "trackCount": 3,
+          "albumCount": 2,
+          "isHiRes": true,
+          "coverTrackId": 1
+        },
+        {
+          "artist": "未知艺人",
+          "letter": "W",
+          "tracks": [
+            {}
+          ],
+          "trackCount": 1,
+          "albumCount": 1,
+          "isHiRes": false,
+          "coverTrackId": null
+        }
+      ]
+    },
+    {
+      "name": "跨根目录累计与直属曲目",
+      "operation": "buildFolderTree",
+      "args": [
+        [
+          {
+            "folderPath": "Music/CD/"
+          },
+          {
+            "filePath": "d:\\Music\\A.cue#track=2",
+            "sampleRate": 96000
+          },
+          {
+            "path": "D:/B.mp3"
+          }
+        ]
+      ],
+      "expected": {
+        "rootPaths": [
+          "D:/",
+          "Music"
+        ],
+        "folders": [
+          {
+            "path": "D:/",
+            "name": "D:/",
+            "parentPath": null,
+            "depth": 0,
+            "directTracks": [
+              {
+                "path": "D:/B.mp3"
+              }
+            ],
+            "totalTrackCount": 2,
+            "childPaths": [
+              "D:/Music"
+            ],
+            "isHiResCount": 1
+          },
+          {
+            "path": "D:/Music",
+            "name": "Music",
+            "parentPath": "D:/",
+            "depth": 1,
+            "directTracks": [
+              {
+                "filePath": "d:\\Music\\A.cue#track=2",
+                "sampleRate": 96000
+              }
+            ],
+            "totalTrackCount": 1,
+            "childPaths": [],
+            "isHiResCount": 1
+          },
+          {
+            "path": "Music",
+            "name": "Music",
+            "parentPath": null,
+            "depth": 0,
+            "directTracks": [],
+            "totalTrackCount": 1,
+            "childPaths": [
+              "Music/CD"
+            ],
+            "isHiResCount": 0
+          },
+          {
+            "path": "Music/CD",
+            "name": "CD",
+            "parentPath": "Music",
+            "depth": 1,
+            "directTracks": [
+              {
+                "folderPath": "Music/CD/"
+              }
+            ],
+            "totalTrackCount": 1,
+            "childPaths": [],
+            "isHiResCount": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "采样率位深与标题",
+      "operation": "filterHiRes",
+      "args": [
+        [
+          {
+            "sampleRate": 96000,
+            "bitsPerSample": 24,
+            "title": "B"
+          },
+          {
+            "sampleRate": 96000,
+            "bitDepth": 32
+          },
+          {
+            "sampleRate": 96000,
+            "bitsPerSample": 24,
+            "title": "A"
+          },
+          {
+            "ext": "aac",
+            "sampleRate": 192000
+          },
+          {
+            "sampleRate": 192000
+          }
+        ]
+      ],
+      "expected": [
+        {
+          "sampleRate": 192000
+        },
+        {
+          "sampleRate": 96000,
+          "bitDepth": 32
+        },
+        {
+          "sampleRate": 96000,
+          "bitsPerSample": 24,
+          "title": "A"
+        },
+        {
+          "sampleRate": 96000,
+          "bitsPerSample": 24,
+          "title": "B"
+        }
+      ]
+    },
+    {
+      "name": "跨字段 ZJL qt",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "artist": "周杰伦",
+            "title": "晴天",
+            "album": "叶惠美",
+            "filePath": "D:\\Music\\Live\\01.flac"
+          }
+        ],
+        "ZJL qt"
+      ],
+      "expected": [
+        {
+          "artist": "周杰伦",
+          "title": "晴天",
+          "album": "叶惠美",
+          "filePath": "D:\\Music\\Live\\01.flac"
+        }
+      ]
+    },
+    {
+      "name": "跨字段 晴天 yhm",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "artist": "周杰伦",
+            "title": "晴天",
+            "album": "叶惠美",
+            "filePath": "D:\\Music\\Live\\01.flac"
+          }
+        ],
+        "晴天 yhm"
+      ],
+      "expected": [
+        {
+          "artist": "周杰伦",
+          "title": "晴天",
+          "album": "叶惠美",
+          "filePath": "D:\\Music\\Live\\01.flac"
+        }
+      ]
+    },
+    {
+      "name": "跨字段 live 01.flac 周",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "artist": "周杰伦",
+            "title": "晴天",
+            "album": "叶惠美",
+            "filePath": "D:\\Music\\Live\\01.flac"
+          }
+        ],
+        "live 01.flac 周"
+      ],
+      "expected": [
+        {
+          "artist": "周杰伦",
+          "title": "晴天",
+          "album": "叶惠美",
+          "filePath": "D:\\Music\\Live\\01.flac"
+        }
+      ]
+    },
+    {
+      "name": "跨字段   ",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "artist": "周杰伦",
+            "title": "晴天",
+            "album": "叶惠美",
+            "filePath": "D:\\Music\\Live\\01.flac"
+          }
+        ],
+        "  "
+      ],
+      "expected": [
+        {
+          "artist": "周杰伦",
+          "title": "晴天",
+          "album": "叶惠美",
+          "filePath": "D:\\Music\\Live\\01.flac"
+        }
+      ]
+    },
+    {
+      "name": "跨字段 周 不存在",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "artist": "周杰伦",
+            "title": "晴天",
+            "album": "叶惠美",
+            "filePath": "D:\\Music\\Live\\01.flac"
+          }
+        ],
+        "周 不存在"
+      ],
+      "expected": []
+    },
+    {
+      "name": "相关度分层",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "folderPath": "Sun"
+          },
+          {
+            "artist": "Sunny"
+          },
+          {
+            "title": "The Sun"
+          },
+          {
+            "title": "Sunset"
+          },
+          {
+            "title": "Sun"
+          }
+        ],
+        "sun"
+      ],
+      "expected": [
+        {
+          "title": "Sun"
+        },
+        {
+          "title": "Sunset"
+        },
+        {
+          "title": "The Sun"
+        },
+        {
+          "artist": "Sunny"
+        },
+        {
+          "folderPath": "Sun"
+        }
+      ]
+    },
+    {
+      "name": "英文词首缩写与文件名",
+      "operation": "searchLocalTracks",
+      "args": [
+        [
+          {
+            "title": "The Afterglow",
+            "album": "Été",
+            "fileName": "夜.flac"
+          }
+        ],
+        "ta ete 夜"
+      ],
+      "expected": [
+        {
+          "title": "The Afterglow",
+          "album": "Été",
+          "fileName": "夜.flac"
+        }
+      ]
+    },
+    {
+      "name": "平移跨分钟",
+      "operation": "buildExportLrc",
+      "args": [
+        {
+          "lrc": "[00:59.995]风",
+          "offsetSec": 1
+        }
+      ],
+      "expected": "[01:01.00]风"
+    },
+    {
+      "name": "负偏移双语",
+      "operation": "buildExportLrc",
+      "args": [
+        {
+          "lrc": "[00:01.20]月\n[00:00.2]光",
+          "tr": "[00:00.200]Light\n[00:01.2]Moon\n[00:03]多余",
+          "offsetSec": -2
+        }
+      ],
+      "expected": "[00:00.00]光\n[00:00.00]Light\n[00:00.00]月\n[00:00.00]Moon"
+    },
+    {
+      "name": "逐字歌词",
+      "operation": "buildExportLrc",
+      "args": [
+        {
+          "lrc": "[1250,500](1250,250,0)晴(1500,250,-1)天",
+          "tr": "[00:01.25]Sunny"
+        }
+      ],
+      "expected": "[00:01.25]晴天\n[00:01.25]Sunny"
+    },
+    {
+      "name": "增强行与关闭翻译",
+      "operation": "buildExportLrc",
+      "args": [
+        {
+          "lrc": "[00:03]<00:03.1>一<00:03.3>二",
+          "tr": "[00:03]12",
+          "includeTranslation": false
+        }
+      ],
+      "expected": "[00:03.00]一二"
+    },
+    {
+      "name": "重复时间标签",
+      "operation": "buildExportLrc",
+      "args": [
+        {
+          "lrc": "[ar:周]\r\n[00:01][00:02.5]回声"
+        }
+      ],
+      "expected": "[00:01.00]回声\n[00:02.50]回声"
+    },
+    {
+      "name": "空歌词",
+      "operation": "buildExportLrc",
+      "args": [
+        {
+          "lrc": ""
+        }
+      ],
+      "expected": ""
+    }
+  ]
+}

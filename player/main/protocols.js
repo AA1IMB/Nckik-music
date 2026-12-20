@@ -12,7 +12,7 @@ const { isCueTrackPath } = require('../core/cue.js');
 const { AUDIO_EXT, resolveCueTrackInfo } = require('./local-library');
 
 const MIME = {
-  '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+  '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac',
   '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wma': 'audio/x-ms-wma',
   '.aiff': 'audio/aiff', '.aif': 'audio/aiff'
 };

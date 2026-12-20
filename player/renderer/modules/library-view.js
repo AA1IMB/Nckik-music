@@ -201,8 +201,9 @@ function itemHTML(t, i) {
   return `<div class="item"${idx}${privateKey} data-ne="${neKey}" data-bil="${esc(bilKey)}"${cid}>
       ${thumbHTML(t.title, trackArt(t))}
       <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${tag}</div>
-      <div class="d">${esc(subOf(t))}</div></div>
+      <div class="d">${i != null && localView.mode === 'hires' ? esc([t.bitsPerSample || t.bitDepth ? (t.bitsPerSample || t.bitDepth) + ' bit' : '', t.sampleRate ? t.sampleRate / 1000 + ' kHz' : '', t.artist].filter(Boolean).join(' · ')) : esc(subOf(t))}</div></div>
       <div class="r"${i == null ? '' : ` data-dur="${i}"`}>${esc(durationText(t))}</div>
+      ${i != null && isLocalFile(t) ? '<button data-tags aria-label="曲目操作">•••</button>' : ''}
       ${itemActions(t.path)}
     </div>`;
 }
@@ -653,7 +654,7 @@ function renderLibVirtRows(force = false) {
   if (!list) return;
   const items = libVirt.items;
   const scroller = $('#dLib .dr-body');
-  const listTop = list.offsetTop || 0;
+  const listTop = list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
   const viewTop = Math.max(0, (scroller ? scroller.scrollTop : 0) - listTop);
   const viewH = (scroller && scroller.clientHeight) || 600;
   const first = Math.max(0, Math.floor(viewTop / LIB_ROW_H) - LIB_VIRT_BUF);
@@ -713,7 +714,298 @@ async function renderPrivateLibrary() {
   };
 }
 
+const localView = { mode: 'songs', detail: '', query: '' };
+
+function localRows(query) {
+  const core = NckikCore.libraryIndex;
+  const nav = $('#localViews'), list = $('#libList'), head = $('#localDetail');
+  const mode = localView.mode;
+  if (query !== localView.query) {
+    localView.query = query;
+    localView.detail = '';
+    $('#dLib .dr-body').scrollTop = 0;
+  }
+  nav.onclick = e => {
+    if (!e.target.dataset.view) return;
+    localView.mode = e.target.dataset.view;
+    localView.detail = '';
+    $('#dLib .dr-body').scrollTop = 0;
+    renderLibrary();
+  };
+  for (const b of nav.children) b.setAttribute('aria-pressed', String(b.dataset.view === mode));
+  const indices = new Map(S.tracks.map((t, i) => [t, i]));
+  $('#q').placeholder = '歌名 / 歌手 / 专辑 / 文件名 / 拼音首字母';
+  const hits = core.searchLocalTracks(S.tracks, query);
+  let tracks = hits, groups, detail;
+  head.replaceChildren();
+  list.classList.remove('album-wall');
+  const button = (text, action) => {
+    const el = document.createElement('button');
+    el.className = 'ghost mini';
+    el.textContent = text;
+    el.onclick = action;
+    head.append(el);
+  };
+  const enter = key => {
+    localView.detail = key;
+    $('#dLib .dr-body').scrollTop = 0;
+    renderLibrary();
+  };
+  if (mode === 'songs') ({ tracks } = core.groupBySongs(hits));
+  if (mode === 'hires') tracks = core.filterHiRes(hits);
+  if (mode === 'albums' || mode === 'artists') {
+    const albums = mode === 'albums';
+    groups = albums ? core.groupByAlbums(hits) : core.groupByArtists(hits);
+    const key = g => albums ? JSON.stringify([g.album, g.albumArtist]) : g.artist;
+    detail = groups.find(g => key(g) === localView.detail);
+    if (detail) {
+      tracks = detail.tracks;
+      button('‹ ' + (detail.album || detail.artist), () => enter(''));
+      button(albums ? '播放整张专辑' : '播放全部', () => playGroup(tracks, detail.album || detail.artist));
+      if (albums) button('批量修改专辑标签/封面', () => openTagEditor(tracks, true));
+    } else if (groups.length) {
+      list.classList.toggle('album-wall', albums);
+      list.innerHTML = groups.map((g, i) =>
+        '<button class="group-tile" data-group="' + i + '">' + thumbHTML(g.album || g.artist, trackArt(g.tracks[0]))
+        + '<span><b>' + esc(g.album || g.artist) + '</b><small>' + (albums ? esc(g.albumArtist) + ' · ' : '')
+        + g.trackCount + ' 首' + (g.isHiRes ? ' <em>Hi-Res</em>' : '') + '</small></span></button>').join('');
+      list.onclick = e => {
+        const tile = e.target.closest('[data-group]');
+        if (tile) enter(key(groups[+tile.dataset.group]));
+      };
+    } else {
+      tracks = [];
+    }
+  }
+  if (mode === 'folders') {
+    const tree = core.buildFolderTree(hits);
+    const byPath = new Map(tree.folders.map(n => [n.path, n]));
+    const node = byPath.get(localView.detail);
+    tracks = node?.directTracks || [];
+    button('全部目录', () => enter(''));
+    const crumbs = [];
+    for (let n = node; n; n = byPath.get(n.parentPath)) crumbs.unshift(n);
+    for (const n of crumbs) button('› ' + n.name, () => enter(n.path));
+    if (node) button('播放文件夹 · ' + node.totalTrackCount, () => {
+      const all = n => n.directTracks.concat(n.childPaths.flatMap(k => all(byPath.get(k))));
+      playGroup(all(node), node.name);
+    });
+    for (const path of node?.childPaths || tree.rootPaths) {
+      const child = byPath.get(path);
+      button('▸  ' + child.name + '  ·  ' + child.totalTrackCount, () => enter(path));
+      head.lastChild.classList.add('folder-row');
+    }
+  }
+  function playGroup(items, name) {
+    plReplace(plNormalize(items.map(plToItem)), name, true);
+  }
+  $('#libCount').textContent = (query ? hits.length + ' / ' + S.tracks.length : tracks.length) + ' 首';
+  if (groups?.length && !detail) {
+    libVirt.active = false;
+    fillThumbs(list);
+    return null;
+  }
+  return tracks.map(t => ({ t, i: indices.get(t) }));
+}
+
+function localMenu(track, anchor) {
+  const menu = $('#tagMenu');
+  menu.showModal();
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = Math.min(r.bottom, innerHeight - menu.offsetHeight - 12) + 'px';
+  menu.style.left = Math.max(12, r.right - menu.offsetWidth) + 'px';
+  menu.onclick = e => {
+    menu.close();
+    if (e.target.matches('button')) void openTagEditor([track], false, e.target.hasAttribute('data-lyrics'));
+  };
+}
+
+async function updateLocalTags(track, patch) {
+  if (isCueTrackPath(track.path)) throw Error('CUE 整轨分轨暂不支持直接改写音频标签，请使用导出 .lrc');
+  const active = curTrack()?.path === track.path;
+  const preloaded = !active && S.excl.active && qTrack(S.excl.queuedIndex)?.path === track.path;
+  const resume = active && { seekTo: pbTime(), autoplay: !pbPaused() };
+  const seq = loadSeq;
+  try {
+    if (preloaded) {
+      ++gaplessRequest;
+      clearGaplessQueue();
+    }
+    if (active) {
+      cancelAudioFade();
+      if (S.excl.active) {
+        deactivateExclusive(false);
+        await window.api.exclStop();
+      }
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    const result = await window.api.writeTrackTags(track.path, patch);
+    if (!result.ok) throw Error(result.error);
+    for (const item of new Set([track, S.tracks.find(t => t.path === track.path), curTrack()])) {
+      if (item?.path !== track.path) continue;
+      delete item.embeddedLyrics;
+      delete item._searchKey;
+      Object.assign(item, result.track);
+    }
+    const queued = plItems().filter(item => item.id === track.path);
+    if (queued.length) {
+      const nextItem = { ...plToItem(track), album: track.album || '' };
+      for (const item of queued) Object.assign(item, nextItem);
+      plSave();
+      renderPl();
+    }
+    if (active && typeof paintMeta === 'function') paintMeta();
+    detailPrefetch.delete(track.path);
+    coverCache.delete(track.path);
+    thumbUrl.delete(track.path);
+    thumbMiss.delete(track.path);
+    lyricPrefetch.delete(track.path);
+  } finally {
+    if (preloaded) void maybeQueueGaplessNext(true);
+    if (resume && loadSeq === seq && curTrack()?.path === track.path) await playAt(S.i, resume);
+  }
+}
+
+function currentLrc(track, fallback) {
+  if (curTrack()?.path !== track.path || !S.lyrics?.length) return fallback;
+  const line = key => S.lyrics.filter(l => l[key]).map(l => '[' + Math.round(l.t * 1000) + ',0]' + l[key]).join('\n');
+  return { lrc: line('text'), tr: line('tr') };
+}
+
+async function saveLocalLyrics(track, payload, embed) {
+  const lyrics = NckikCore.libraryIndex.buildExportLrc(payload);
+  if (!lyrics) throw Error('请先加载带时间轴的歌词');
+  if (embed) await updateLocalTags(track, { lyrics });
+  else {
+    const result = await window.api.exportTrackLrc(track.path, payload);
+    if (!result.ok) throw Error(result.error);
+  }
+  lyricPrefetch.delete(track.path);
+  if (curTrack()?.path === track.path) {
+    if (lyricMatch?.path === track.path) finishLyricMatch(false);
+    if (payload.offsetSec && curLyricOffset()) setLyricOffset(0);
+    showPlaybackLyrics(track, { text: lyrics, source: embed ? '内嵌' : '本地 .lrc' }, loadSeq, true);
+  }
+  return embed ? '歌词已写回音频' : '已导出同目录 .lrc';
+}
+
+async function openTagEditor(items, batch = false, lyricsOnly = false) {
+  const track = batch ? items.find(t => !isCueTrackPath(t.path) && /\.(wav|mp3|m4a|mp4|flac|ogg|opus)$/i.test(t.path)) || items[0] : items[0];
+  const dialog = $('#tagEditor');
+  const tags = await window.api.readTrackTags(track.path);
+  if (!tags.ok) { toast(tags.error); return; }
+  const fields = batch ? ['artist','album','year'] : ['title','artist','album','year','trackNumber'];
+  const names = { title: '歌名', artist: '歌手', album: '专辑', year: '年份', trackNumber: '曲目号' };
+  const values = {};
+  const form = $('#tagFields');
+  form.replaceChildren();
+  for (const key of fields) {
+    const label = document.createElement('label'), input = document.createElement('input');
+    label.textContent = names[key];
+    input.name = key;
+    input.className = 'lin';
+    values[key] = input.value = batch && items.some(t => t[key] !== track[key]) ? '' : String(tags[key]);
+    if (batch) input.placeholder = '留空保持原值';
+    input.disabled = !tags.writable;
+    label.append(input);
+    form.append(label);
+  }
+  $('#tagTitle').textContent = batch ? '批量修改 · ' + items.length + ' 首' : lyricsOnly ? '导出 / 写回歌词' : '编辑标签';
+  $('#tagMeta').hidden = lyricsOnly;
+  $('#tagLyrics').hidden = batch;
+  $('#tagSave').hidden = lyricsOnly || (!batch && !tags.writable);
+  $('#tagEmbed').disabled = $('#tagPick').disabled = $('#tagRemove').disabled = !tags.writable;
+  const status = $('#tagStatus');
+  status.textContent = tags.reason || '';
+  let imagePatch = {};
+  function preview(url) {
+    $('#tagArt').hidden = !url;
+    if (url) $('#tagArt').src = url;
+  }
+  preview(tags.cover);
+  $('#tagPick').onclick = async () => {
+    const picked = await window.api.pickTagCover();
+    if (!picked.ok) {
+      if (!picked.canceled) status.textContent = picked.error;
+      return;
+    }
+    try {
+      let url = picked.dataUrl;
+      if (url.startsWith('data:image/webp;')) {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        const ratio = Math.min(1, 2048 / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * ratio));
+        canvas.height = Math.max(1, Math.round(img.height * ratio));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        url = canvas.toDataURL('image/jpeg', .9);
+        if (url.length > 5592429) throw Error('转换后的封面超过 4 MB');
+      }
+      imagePatch = { cover: url };
+      preview(url);
+    } catch (e) { status.textContent = e.message; }
+  };
+  $('#tagRemove').onclick = () => { imagePatch = { removeCover: true }; preview(''); };
+  const loaded = currentLrc(track, { lrc: tags.lyrics, tr: tags.tr });
+  const box = $('#tagText');
+  box.value = NckikCore.libraryIndex.buildExportLrc({ ...loaded, includeTranslation: false }) || loaded.lrc;
+  $('#tagTr').checked = true;
+  $('#tagTr').parentElement.hidden = !loaded.tr;
+  $('#tagOffset').value = -(Number(S.settings.lyricOffsets?.[favoriteId(track.path)]) || 0);
+  const firstInput = form.querySelector('input');
+  dialog.showModal();
+  if (!batch && !box.value) {
+    window.api.trackLyric(track.path, lyricReadMeta(track)).then(ly => {
+      if (!ly || !dialog.open || form.firstChild?.querySelector('input') !== firstInput || box.value) return;
+      box.value = ly.text || ly.yrc || '';
+      loaded.tr = ly.tr;
+      $('#tagTr').parentElement.hidden = !loaded.tr;
+    }).catch(() => {});
+  }
+  const run = async fn => {
+    if (dialog.inert) return;
+    dialog.inert = true;
+    try {
+      const message = await fn();
+      dialog.close();
+      toast(message);
+    } catch (e) { status.textContent = e.message; }
+    finally { dialog.inert = false; renderLibrary(); }
+  };
+  $('#tagClose').onclick = () => dialog.close();
+  $('#tagSave').onclick = () => run(async () => {
+    const patch = { ...imagePatch };
+    for (const input of form.querySelectorAll('input')) {
+      if (input.value !== values[input.name] && (!batch || input.value)) patch[input.name] = input.value;
+    }
+    if (!Object.keys(patch).length) throw Error('没有修改项');
+    let done = 0;
+    const errors = [];
+    for (const t of items) {
+      status.textContent = '正在写入 ' + (done + errors.length + 1) + ' / ' + items.length;
+      try { await updateLocalTags(t, patch); done++; }
+      catch (e) { errors.push(t.title + ' · ' + e.message); }
+    }
+    if (errors.length) throw Error('已写入 ' + done + ' 首，失败 ' + errors.length + ' 首。' + errors[0]);
+    return '已更新 ' + done + ' 首';
+  });
+  for (const embed of [true, false]) {
+    $(embed ? '#tagEmbed' : '#tagExport').onclick = () => run(() => saveLocalLyrics(track, {
+      lrc: box.value, tr: loaded.tr, offsetSec: Number($('#tagOffset').value), includeTranslation: $('#tagTr').checked
+    }, embed));
+  }
+}
+
 function renderLibrary() {
+  const local = S.srcMode === 'local';
+  $('#localViews').hidden = $('#localDetail').hidden = !local;
+  if (!local) {
+    $('#libList').classList.remove('album-wall');
+  }
   if (S.srcMode !== 'local') { libVirt.active = false; libVirt.items = []; libVirt.first = -1; libVirt.last = -1; }
   if (S.srcMode === 'private') { void renderPrivateLibrary(); return; }
   if (isUserListMode(S.srcMode)) { renderUserList(); return; }
@@ -721,25 +1013,22 @@ function renderLibrary() {
   if (S.srcMode === 'bil') { renderBil(); return; }
   if (S.srcMode === 'qqapp' || S.srcMode === 'kugou') { renderUp(S.srcMode); return; }
   const q = ($('#q').value || '').trim().toLowerCase();
-  const filtered = [];
-  for (let i = 0; i < S.tracks.length; i++) {
-    const t = S.tracks[i];
-    if (q && !trackSearchKey(t).includes(q)) continue;
-    filtered.push({ t, i });
-  }
+  const filtered = localRows(q);
+  if (!filtered) return;
   const list = $('#libList');
-  $('#libCount').textContent = q ? `${filtered.length} / ${S.tracks.length} 首` : `${S.tracks.length} 首`;
   list.onclick = e => {
     const el = e.target.closest('.item');
     if (!el) return;
     const i = Number(el.dataset.i);
+    const menu = e.target.closest('[data-tags]');
+    if (menu) return localMenu(S.tracks[i], menu);
     if (!clickItemAction(e, S.tracks[i])) playIndex(i);
   };
 
   if (!filtered.length) {
     libVirt.active = false;
     libVirt.items = [];
-    list.innerHTML = emptyRow(q ? '没有匹配的曲目' : '曲库还是空的 · 拖入文件或点上方「导入」');
+    list.innerHTML = $('#localDetail .folder-row') ? '' : emptyRow(S.tracks.length ? '没有匹配的曲目' : '曲库还是空的 · 拖入文件或点上方「导入」');
     markedEl = null;
     return;
   }

@@ -33,3 +33,11 @@ internal fun LanHandoffPayload.playableQueue(): List<LocalTrack> {
             startSec = it.startSec, endSec = it.endSec, sourceId = it.id.trackSourceId())
     }
 }
+
+internal fun LocalTrack.indexEntry(): com.nckik.music.core.LibraryTrack = mapOf(
+    "id" to id, "track" to this, "title" to title, "artist" to artist, "album" to album,
+    "sampleRate" to sampleRate, "bitDepth" to bitDepth, "codec" to codec,
+    "trackNumber" to trackNumber.substringBefore('/').toIntOrNull(), "year" to year,
+    "duration" to durationSec, "folderPath" to folderPath.ifBlank { "根目录" }, "filePath" to "$folderPath/$fileName",
+    "hasCover" to (albumArtUri != null || coverUrl != null),
+)

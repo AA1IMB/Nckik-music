@@ -4,12 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nckik.music.data.*
@@ -64,85 +61,6 @@ internal fun rememberLibraryTask(): LibraryTask {
 }
 
 @Composable
-internal fun PrivateAccounts(model: MainViewModel, settings: AppSettingsState, browse: (Boolean) -> Unit) {
-    key(settings.navidrome) { AccountForm(model, settings, false, browse) }
-    key(settings.webdav) { AccountForm(model, settings, true, browse) }
-}
-
-@Composable
-private fun AccountForm(model: MainViewModel, settings: AppSettingsState, dav: Boolean, browse: (Boolean) -> Unit) {
-    val nd = settings.navidrome
-    val wd = settings.webdav
-    val enabled = if (dav) wd.enabled else nd.enabled
-    var url by remember { mutableStateOf(if (dav) wd.serverUrl else nd.serverUrl) }
-    var root by remember { mutableStateOf(wd.rootPath) }
-    var auth by remember { mutableStateOf(if (dav) wd.authType else "basic") }
-    var user by remember { mutableStateOf(if (dav) wd.username else nd.username) }
-    var password by remember { mutableStateOf("") }
-    var count by remember { mutableIntStateOf(0) }
-    val task = rememberLibraryTask()
-    LaunchedEffect(enabled) {
-        if (dav && enabled) count = withContext(Dispatchers.IO) { model.privateLibrary.index().size }
-    }
-    val status = when {
-        !enabled -> "未配置"
-        dav -> "已索引 $count 首"
-        else -> "已连接 · v${nd.serverVersion}"
-    }
-    GlassSection(if (dav) "WebDAV 私有网盘" else "Navidrome（Subsonic）", status) {
-        GlassTextField(url, { if (url != it) password = ""; url = it }, { Text("服务器地址") }, Modifier.fillMaxWidth(), enabled = !task.busy)
-        if (url.trim().startsWith("http://", true)) Text("HTTP 未加密，请仅在可信网络中使用", style = MaterialTheme.typography.bodySmall)
-        if (dav) {
-            GlassTextField(root, { root = it }, { Text("根路径") }, Modifier.fillMaxWidth(), enabled = !task.busy)
-            GlassChoiceRow("认证方式", auth, listOf("basic" to "Basic", "bearer" to "Bearer", "anonymous" to "匿名")) {
-                if (!task.busy) { auth = it; password = "" }
-            }
-        }
-        if (auth == "basic") GlassTextField(user, { user = it }, { Text("用户名") }, Modifier.fillMaxWidth(), enabled = !task.busy)
-        if (auth != "anonymous") OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(),
-            label = { Text(if (auth == "bearer") "访问令牌" else "密码") }, singleLine = true, enabled = !task.busy,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = PasswordVisualTransformation())
-        task.Status()
-        Row {
-            GlassButton(onClick = {
-                task.run {
-                    val address = normalizePrivateServerUrl(url)
-                        ?: sourceFailure(SourceErrorCode.UNSUPPORTED, "请输入有效的 HTTP 或 HTTPS 地址")
-                    if (dav) {
-                        val config = WebDavServerConfig(true, address, root.trim().ifBlank { "/" }, auth,
-                            if (auth == "basic") user.trim() else "")
-                        withContext(Dispatchers.IO) { WebDavProvider.testConnection(config, password).requireData() }
-                        model.configureLibrary(WD_KEY, password) { it.copy(webdav = config) }
-                        count = 0
-                    } else {
-                        val config = NavidromeServerConfig(true, address, user.trim())
-                        val version = withContext(Dispatchers.IO) { NavidromeProvider.testConnection(config, password).requireData() }
-                        model.configureLibrary(ND_KEY, password) { it.copy(navidrome = config.copy(serverVersion = version)) }
-                    }
-                    password = ""
-                    task.message = "连接已保存"
-                }
-            }, enabled = !task.busy && url.isNotBlank() && (auth != "basic" || user.isNotBlank()) &&
-                (auth == "anonymous" || password.isNotEmpty())) { Text("连接并保存") }
-            GlassTextButton(onClick = { browse(dav) }, enabled = enabled && !task.busy) { Text("浏览曲库") }
-        }
-        if (enabled) Row {
-            if (dav) GlassTextButton(onClick = {
-                task.run { count = withContext(Dispatchers.IO) { model.privateLibrary.scan(settings).size } }
-            }, enabled = !task.busy) { Text("扫描曲库") }
-            GlassTextButton(onClick = {
-                task.run {
-                    model.configureLibrary(if (dav) WD_KEY else ND_KEY, "") {
-                        if (dav) it.copy(webdav = WebDavServerConfig()) else it.copy(navidrome = NavidromeServerConfig())
-                    }
-                }
-            }, enabled = !task.busy) { Text("断开清除") }
-        }
-    }
-}
-
-@Composable
 internal fun LibraryRow(title: String, detail: String, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp)) {
         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
@@ -166,7 +84,7 @@ internal fun TrackList(tracks: List<LocalTrack>, onPlay: (Int) -> Unit) {
 internal fun PrivateLibrarySheet(model: MainViewModel, settings: AppSettingsState, initialDav: Boolean,
     onDismiss: () -> Unit, onPlayed: () -> Unit) {
     var dav by remember { mutableStateOf(initialDav) }
-    GlassModalSheet(onDismiss, rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassModalSheet(onDismiss, rememberModalBottomSheetState(skipPartiallyExpanded = true), handleDragOnly = true) {
         GlassSheetHeader("私有曲库", onDismiss = onDismiss)
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {

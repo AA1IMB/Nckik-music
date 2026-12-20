@@ -109,6 +109,7 @@ fun LanTransferSheet(
         confirmValueChange = { it != SheetValue.Hidden || dismissAllowed },
     )
     GlassModalSheet(
+        handleDragOnly = true,
         onDismissRequest = { if (canDismiss) onDismiss() },
         sheetState = sheetState,
     ) {

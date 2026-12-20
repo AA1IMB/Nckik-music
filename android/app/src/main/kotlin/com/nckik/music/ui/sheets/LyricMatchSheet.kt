@@ -136,6 +136,9 @@ private fun LyricSearchControls(state: LyricMatchSheetState, viewModel: MainView
                 focus.clearFocus()
                 viewModel.autoMatchLyricInSheet()
             }, enabled = !state.applying) { Text("自动匹配") }
+            if (state.hasCurrentLyrics && !state.track.isOnline) {
+                GlassTextButton({ viewModel.editTags(listOf(state.track)) }, enabled = !state.applying) { Text("导出与写回") }
+            }
             if (state.hasCurrentLyrics) {
                 GlassTextButton(onClick = viewModel::clearTrackLyrics, enabled = !state.applying) { Text("清除歌词") }
             }

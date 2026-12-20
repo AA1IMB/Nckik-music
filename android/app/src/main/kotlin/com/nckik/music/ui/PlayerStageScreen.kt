@@ -513,6 +513,9 @@ fun PlayerStageScreen(
     addingTrack?.let { selected ->
         AddToPlaylistDialog(selected, viewModel, openLogin, onDismiss = { addingTrack = null })
     }
+    viewModel.editingTags.collectAsState().value?.let {
+        com.nckik.music.ui.sheets.TrackTagEditorSheet(it, viewModel)
+    }
     when (val source = loginSource) {
         MusicSourceId.NETEASE, MusicSourceId.QQ ->
             QrLoginDialog(source, viewModel, onDismiss = closeLogin)
@@ -1144,6 +1147,10 @@ private fun TrackMenu(
                 GlassDropdownMenuItem("添加到歌单") {
                     expanded = false
                     onAddToPlaylist(track)
+                }
+                if (!track.isOnline) GlassDropdownMenuItem("编辑标签与导出歌词") {
+                    expanded = false
+                    viewModel.editTags(listOf(track))
                 }
                 GlassDropdownMenuItem("在线配词") {
                     expanded = false

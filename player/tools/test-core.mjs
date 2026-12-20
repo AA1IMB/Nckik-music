@@ -9,6 +9,7 @@ const appVersion = require('../package.json').version;
 const lyrics = require('../core/lyrics.js');
 const replaygain = require('../core/replaygain.js');
 const peq = require('../core/peq.js');
+const libraryIndex = require('../core/library-index.js');
 const playlist = require('../core/playlist-codec.js');
 const queue = require('../core/queue.js');
 const solar = require('../core/solar.js');
@@ -581,6 +582,7 @@ group('PEQ 数字频响', () => {
 });
 
 const modules = [
+  ['library-index', 'libraryIndex', libraryIndex],
   ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain], ['peq', 'peq', peq],
   ['queue', 'queue', queue], ['solar', 'solar', solar], ['palette', 'palette', palette],
   ['theme', 'theme', theme], ['cue', 'cue', cue], ['playlist-codec', 'playlistCodec', playlist]
@@ -592,6 +594,13 @@ group('核心模块边界', () => {
     modules.map(([file]) => file + '.js').sort());
   for (const [file, key, api] of modules) {
     const script = readFileSync(new URL('../core/' + file + '.js', import.meta.url), 'utf8');
+    if (key === 'libraryIndex') {
+      check('曲库索引不引用外部模块或宿主 API', () => {
+        assert.doesNotMatch(script, /\brequire\s*\(|\b(?:process|Buffer|window|document|navigator)\b/);
+        assert.deepEqual(api.INDEX_LETTERS, [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ#']);
+        assert.deepEqual(api.VIEW_MODES, ['songs', 'albums', 'artists', 'folders', 'hires']);
+      });
+    }
     eq(key + ' 的 CommonJS 对象同步挂到全局', globalThis.NckikCore[key] === api, true);
     check(key + ' 可在无 Node 或 DOM 的脚本环境加载', () => {
       runInContext(script, browser, { filename: file + '.js' });

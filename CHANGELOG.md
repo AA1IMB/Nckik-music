@@ -2,6 +2,25 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [2.3.0] - 2026-12-20
+
+### Added（新增）
+
+- **跨端共享多维曲库索引核心与第 9 组黄金向量**：新增零外部依赖的 `player/core/library-index.js` ↔ `android/core-algo/.../LibraryIndex.kt` 与 `player/core/fixtures/library-index.json`（80 组跨端测试向量在 CommonJS / 浏览器 VM / Kotlin 全量通过），内置覆盖 5,167 个简繁常用汉字的确定性拼音首字母索引、`歌曲 / 专辑 / 歌手 / 文件夹树 / Hi-Res` 五维分组、跨字段与拼音缩写即时检索，以及带双语译文与时间偏移烘焙的 `.lrc` 导出构建。
+- **双端五维本地曲库视图与拼音简拼检索**：
+  - **Windows 端**：本地曲库抽屉升级为 `歌曲 / 专辑封面墙 / 歌手 / 文件夹树 / Hi-Res` 五维切换，支持拼音简拼即时搜索、专辑内批量修改标签、整组播放与全维度空态提示。
+  - **Android 端**：本地曲库页升级五维毛玻璃/液态玻璃切换条、手机 2 列 / 平板横屏多列专辑封面墙、文件夹面包屑浏览、Hi-Res 自动规格识别与拼音简拼即时检索。
+- **全 6 格式零重依赖本地标签/封面编辑与歌词回写**：
+  - 双端分别落地原生字节级安全写回器（Windows `player/main/tag-writer.js`、Android `AudioTagWriter.kt`），完整支持 **FLAC / MP3 / M4A / OGG / OPUS / WAV** 标题、歌手、专辑、年份、曲目号、内嵌封面与内嵌歌词写回，以及一键导出同目录 `.lrc`（含双语译文与单曲时间偏移烘焙）；强制采用临时文件写后结构校验与安全替换（Windows 增加短暂占用退避重试），完整保留原有无关标签（如 ReplayGain）与原始音频载荷（6 种格式经 FFmpeg 独立解码写回前后 PCM 逐字节一致），CUE 分轨仅开放导出外挂 `.lrc` 保护整轨原盘；Android 兼容 SAF 与 `MediaStore.createWriteRequest` 授权，专辑批量编辑自动留空合辑不一致字段防误覆盖。
+- **Windows 居中音乐律动升级为镜像对称细柱波形**：将桌面端「居中紧凑」频谱升级为 52–68 根纤细均匀、围绕水平中线上下镜像对称伸展的圆角柱阵波形（余弦平滑插值 + 预缓存几何包络与垂直光泽渐变，零帧内重复分配）；双栏有歌词时优雅对齐右侧歌词列下方，隐藏歌词或窄屏时自动居中，完整保留大小缩放、透明度与「背景通栏」模式。
+- **Android 底部音源悬浮栏可滑动玻璃焦点框 & 设置页全系防误触统一**：
+  - 将 `FloatingSourceBar` 重构为单一连续流动的毛玻璃/液态玻璃焦点胶囊框，支持点击弹簧滑移、与 `HorizontalPager` 翻页 1:1 实时联动，以及在底栏直接按住横向拖动（起手保留相对抓握偏移零跳变、带柔和缩放高光与触觉反馈、松手吸附切页）。
+  - 将设置界面（`SettingsSheet`）及 PEQ 调音、音频输出、标签编辑器、私有曲库、局域网串流等弹窗统一升级为与播放列表一致的「仅顶部小灰条 1:1 跟手下滑关闭」防误触机制，正文滚动与滑块拖动零误关，二级设置页支持返回键回首页且手柄下拉直接收起不卡死。
+
+### Changed（变更）
+
+- **全量回归门禁与双端实测验收**：新增 `test-tag-writer.mjs`、`test-local-views.mjs`、`probe-v23.js`（并纳入 `.github/workflows/{ci,release}.yml`）及 Android `LibraryIndexGoldenTest`、`AudioTagWriterTest`、`LocalLibraryViewsTest`、`FloatingSourceIndicatorTest`；同步更新 WASAPI 原生引擎 `nckik-audio.exe` 至 `2.3.0`，Windows 15 组纯 Node 测试（896 项 + 2 套）与 5 套实窗探针（228 项断言）、Android 244 项单测与 Release Lint 全部零失败通过（正式签名 `arm64-v8a` APK 体积约 **`2.79 MB`**）。
+
 ## [2.2.0] - 2026-12-20
 
 ### Added（新增）

@@ -35,7 +35,7 @@ internal fun RemoteCoverThumbnail(
     placeholder: @Composable () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
-    val tracksKey = remember(tracks) { tracks.firstOrNull()?.let { "${it.id}|${it.coverUrl}|${it.albumArtUri}" } }
+    val tracksKey = remember(tracks) { tracks.firstOrNull()?.let { "${it.id}|${it.coverUrl}|${it.albumArtUri}|${it.tagRevision}" } }
     var cover by remember(url, tracksKey) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(url, tracksKey) {
         // 封面与头像共用 HTTPS 下载、缩略图参数、重定向和位图 LRU 缓存。
@@ -56,7 +56,7 @@ private suspend fun firstTrackArtwork(context: Context, tracks: List<LocalTrack>
         for (track in tracks) {
             currentCoroutineContext().ensureActive()
             val local = if (track.uri.isNotBlank() || !track.albumArtUri.isNullOrBlank()) {
-                val key = LocalArtworkKey(track.uri, track.albumArtUri, track.fileSize)
+                val key = LocalArtworkKey(track.uri + "|" + track.tagRevision, track.albumArtUri, track.fileSize)
                 val result = localArtwork.get(key) ?: LocalArtwork(LocalLibraryScanner.loadCoverBitmap(context, track, 256))
                     .also { localArtwork.put(key, it) }
                 result.bitmap

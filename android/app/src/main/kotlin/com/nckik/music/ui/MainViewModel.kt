@@ -31,6 +31,9 @@ import com.nckik.music.audio.DesktopLyricConfig
 import com.nckik.music.audio.DesktopLyricOverlay
 import com.nckik.music.audio.PlaybackController
 import com.nckik.music.audio.PlaybackService
+import com.nckik.music.audio.AudioTags
+import com.nckik.music.audio.TagStorage
+import com.nckik.music.audio.clipLyrics
 import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.audio.RhythmFrame
 import com.nckik.music.core.PlaylistCodec
@@ -123,6 +126,8 @@ data class MainUiState(
     val accounts: AccountsDisplayState = AccountsDisplayState(),
     val sleepTimer: SleepTimerState = SleepTimerState(),
 )
+
+internal data class EditingTags(val tracks: List<LocalTrack>, val album: Boolean)
 
 internal data class LyricMatchSheetState(
     val track: LocalTrack,
@@ -319,7 +324,7 @@ class MainViewModel(
                     saveSettings(settings.copy(customFontName = "", customFontFile = "", customFontRevision = 0L))
                     notify("本机字体不可用，已恢复系统默认")
                 }
-                if (tracks.isEmpty() && (hasAudioPermission() || settings.safFolderUris.isNotEmpty())) {
+                if ((tracks.isEmpty() || tracks.any { it.codec.isBlank() }) && (hasAudioPermission() || settings.safFolderUris.isNotEmpty())) {
                     scans.trySend(false)
                 }
             }
@@ -373,12 +378,62 @@ class MainViewModel(
     fun hasAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(application, audioPermission) == PackageManager.PERMISSION_GRANTED
 
+    internal val editingTags = MutableStateFlow<EditingTags?>(null)
+
+    internal fun editTags(tracks: List<LocalTrack>, album: Boolean = false) {
+        if (tracks.isEmpty() || tracks.any { it.isOnline }) return
+        val library = uiState.value.tracks.associateBy { it.id }
+        editingTags.value = EditingTags(tracks.map { library[it.id] ?: it }, album)
+    }
+
+    internal suspend fun exportLines(track: LocalTrack): List<com.nckik.music.data.LyricLine> {
+        val current = playback.state.value
+        if (current.currentTrack?.id == track.id && current.lyrics.isNotEmpty()) return current.lyrics
+        return io {
+            val match = lyricMatches.load(track.id)
+            if (match?.cleared == true) emptyList()
+            else track.clipLyrics(match?.lyrics?.toLyricLines(track.startSec ?: 0.0)?.takeIf { it.isNotEmpty() }
+                ?: scanner.loadTrackLyrics(application, track))
+        }
+    }
+
+    internal suspend fun saveTags(track: LocalTrack, patch: AudioTags, bakedOffset: Double) = writes.withLock {
+        // 界面旋转时也必须完成已开始的单文件提交及缓存同步。
+        withContext(kotlinx.coroutines.NonCancellable) { commitTags(track, patch, bakedOffset) }
+    }
+
+    private suspend fun commitTags(track: LocalTrack, patch: AudioTags, bakedOffset: Double) {
+        check(!uiState.value.scanning) { "请在扫描结束后写入" }
+        val updated = io { TagStorage.write(application, track, patch) }
+        val library = uiState.value.tracks.map { if (it.id == updated.id) updated else it }
+        mutableState.update { it.copy(tracks = library) }
+        mutablePlaylistDetail.update { detail ->
+            detail?.copy(tracks = detail.tracks.map { if (it.id == updated.id) updated else it })
+        }
+        PlaybackService.refreshTags(updated)
+        patch.lyrics?.let { text ->
+            // 当前播放时钟已经叠加了单曲偏移，避免即时预览再次提前。
+            val preview = if (bakedOffset == 0.0) text else
+                com.nckik.music.core.LibraryIndex.buildExportLrc(text, offsetSec = bakedOffset)
+            playback.applyMatchedLyrics(updated, Lyrics.buildLyrics(Lyrics.Source(text = preview)))
+        }
+        try {
+            val lists = io {
+                store.saveLibraryCache(library)
+                store.rebindStoredLocalTracks(library)
+            }
+            mutableState.update { it.copy(userLists = lists) }
+        } catch (failure: Exception) {
+            throw IllegalStateException("音频已写入，但曲库缓存未保存，请重新扫描", failure)
+        }
+    }
+
     fun scanLibrary() {
         scans.trySend(true)
     }
 
     private suspend fun runScan(announce: Boolean) {
-        mutableState.update { it.copy(scanning = true) }
+        writes.withLock { mutableState.update { it.copy(scanning = true) } }
         try {
             val folders = uiState.value.settings.safFolderUris
             val hasPermission = hasAudioPermission()

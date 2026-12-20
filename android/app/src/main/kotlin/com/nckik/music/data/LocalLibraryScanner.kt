@@ -5,6 +5,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import com.nckik.music.audio.AudioTagWriter
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
@@ -12,6 +15,7 @@ import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
 import com.nckik.music.core.Cue
 import com.nckik.music.core.Lyrics
+import com.nckik.music.core.LibraryIndex
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -43,7 +47,7 @@ object LocalLibraryScanner {
             MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.ALBUM_ID,
         )
         val hasRelativePath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val projection = if (hasRelativePath) columns + MediaStore.Audio.Media.RELATIVE_PATH else columns
+        val projection = if (hasRelativePath) columns + MediaStore.Audio.Media.RELATIVE_PATH else columns + MediaStore.Audio.Media.DATA
         return buildList {
             readMedia {
                 context.contentResolver.query(audio, projection, null, null, "${MediaStore.Audio.Media._ID} ASC")?.use { cursor ->
@@ -64,10 +68,10 @@ object LocalLibraryScanner {
                                 title = cleanMetadata(cursor.getString(1)).ifBlank { name.substringBeforeLast('.') },
                                 artist = cleanMetadata(cursor.getString(2)), album = cleanMetadata(cursor.getString(3)),
                                 durationSec = duration, mimeType = mime, fileName = name,
-                                relativePath = if (hasRelativePath) cursor.getString(9).orEmpty() else "",
+                                relativePath = if (hasRelativePath) cursor.getString(9).orEmpty() else cursor.getString(9).orEmpty().substringBeforeLast('/', ""),
                                 fileSize = cursor.getLong(7).coerceAtLeast(0L), albumArtUri = albumArt,
                                 replayGain = readTags(context, uri)?.replayGain,
-                            ),
+                            ).enriched(context, uri),
                         )
                     }
                 }
@@ -117,13 +121,20 @@ object LocalLibraryScanner {
                 val name = sidecarName(track)
                 if (folder != null && name != null) findChildDocument(context, folder, name) else null
             }
-            val lyrics = Lyrics.buildLyrics(Lyrics.Source(text = originalSidecar(uri?.let { readText(context, it) })))
+            val content = originalSidecar(uri?.let { readText(context, it) })
+            // 独立分轨的外挂文件以 0 为起点，播放器则使用整轨时间。
+            val text = if (content != null && track.cueTrackIndex != null)
+                LibraryIndex.buildExportLrc(content, offsetSec = track.startSec ?: 0.0) else content
+            val lyrics = Lyrics.buildLyrics(Lyrics.Source(text = text))
             if (lyrics.isNotEmpty()) return lyrics
         }
         val sidecar = track.sidecarLrcUri?.let { readText(context, Uri.parse(it)) }
         val timedSidecar = Lyrics.buildLyrics(Lyrics.Source(text = originalSidecar(sidecar)))
         if (timedSidecar.isNotEmpty()) return timedSidecar
-        val embedded = readTags(context, Uri.parse(track.uri))?.lyrics
+        val embedded = readTags(context, Uri.parse(track.uri))?.lyrics ?: when (track.codec) {
+            "mp3", "flac" -> null
+            else -> embeddedTags(context, Uri.parse(track.uri))?.lyrics
+        }
         val timedEmbedded = Lyrics.buildLyrics(Lyrics.Source(text = embedded))
         if (timedEmbedded.isNotEmpty()) return timedEmbedded
         // USLT 和部分 Vorbis 标签保存的是没有时间轴的全文。
@@ -165,13 +176,13 @@ object LocalLibraryScanner {
         return File(context.filesDir, "matched_lyrics/$hash.lrc")
     }
 
-    private fun sidecarName(track: LocalTrack): String? {
+    internal fun sidecarName(track: LocalTrack): String? {
         val name = track.fileName.substringBeforeLast('.').takeIf { it.isNotBlank() } ?: return null
         val cue = track.cueTrackIndex
         return if (cue == null) "$name.lrc" else "$name.cue-track-$cue.lrc"
     }
 
-    private fun writeSafSidecar(context: Context, track: LocalTrack, lyrics: ByteArray): Boolean = readMedia {
+    internal fun writeSafSidecar(context: Context, track: LocalTrack, lyrics: ByteArray): Boolean = readMedia {
         val file = Uri.parse(track.uri)
         val name = sidecarName(track) ?: return@readMedia false
         if (!DocumentsContract.isTreeUri(file)) return@readMedia false
@@ -223,9 +234,16 @@ object LocalLibraryScanner {
         }
     }
 
+    internal fun embeddedTags(context: Context, uri: Uri) = readMedia {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use {
+            AudioTagWriter.read(File("/proc/self/fd/${it.fd}"))
+        }
+    }
+
     fun loadCoverBitmap(context: Context, track: LocalTrack, maxSizePx: Int = 512): Bitmap? {
         val limit = maxSizePx.coerceIn(1, 2048)
         val embedded = readMetadata(context, Uri.parse(track.uri)) { it.embeddedPicture }
+            ?: if (track.tagRevision != 0L || track.codec == "pcm") embeddedTags(context, Uri.parse(track.uri))?.coverBytes else null
         val cover = embedded?.let { bytes ->
             decodeCover(limit) { options -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) }
         }
@@ -321,7 +339,7 @@ object LocalLibraryScanner {
             id = id, title = entry.title.ifBlank { "第 $index 轨" },
             artist = entry.artist.ifBlank { base.artist }, album = entry.album.ifBlank { base.album },
             durationSec = end - entry.startSec, startSec = entry.startSec, endSec = end,
-            cueSourceUri = cue.uri.toString(), cueTrackIndex = index, replayGain = tags,
+            cueSourceUri = cue.uri.toString(), cueTrackIndex = index, trackNumber = index.toString(), replayGain = tags,
         )
     }
 
@@ -339,7 +357,62 @@ object LocalLibraryScanner {
                 fileName = file.name, relativePath = file.directory, fileSize = file.size,
                 sidecarLrcUri = sidecar, replayGain = readTags(context, file.uri)?.replayGain,
             )
+        }?.let { track ->
+            track.copy(folderPath = DocumentsContract.getTreeDocumentId(file.uri).substringAfterLast(':')
+                .trimEnd('/') + "/" + file.directory).enriched(context, file.uri)
         }
+
+    private fun LocalTrack.enriched(context: Context, uri: Uri): LocalTrack {
+        val header = readMedia {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val bytes = ByteArray(16384)
+                var n = 0
+                while (n < bytes.size) {
+                    val read = input.read(bytes, n, bytes.size - n)
+                    if (read <= 0) break
+                    n += read
+                }
+                audioHeader(if (n == bytes.size) bytes else bytes.copyOf(n))
+            }
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val fallback = copy(codec = header?.codec ?: ext, sampleRate = header?.rate ?: 0, bitDepth = header?.bits ?: 0)
+        val result = readMetadata(context, uri) { m ->
+            fun tag(key: Int) = cleanMetadata(m.extractMetadata(key))
+            fallback.copy(
+                year = tag(MediaMetadataRetriever.METADATA_KEY_YEAR),
+                trackNumber = tag(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER),
+                sampleRate = if (fallback.sampleRate == 0 && Build.VERSION.SDK_INT >= 31)
+                    tag(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE).toIntOrNull() ?: 0 else fallback.sampleRate,
+                bitDepth = if (Build.VERSION.SDK_INT >= 31 && fallback.bitDepth == 0)
+                    tag(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE).toIntOrNull() ?: 0 else fallback.bitDepth,
+            )
+        } ?: fallback
+        if (ext == "wav" || ext == "wave") {
+            val tags = embeddedTags(context, uri) ?: return result
+            return result.copy(title = tags.title ?: result.title, artist = tags.artist ?: result.artist,
+                album = tags.album ?: result.album, year = tags.year ?: result.year,
+                trackNumber = tags.trackNumber ?: result.trackNumber)
+        }
+        if (header != null || ext !in listOf("m4a", "mp4", "mp3", "m4b")) return result
+        return readMedia {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(context, uri, null)
+                val format = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+                    .first { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                val config = format.getByteBuffer("csd-0")
+                val alac = mime.contains("alac")
+                result.copy(codec = if (alac) "alac" else if (ext == "mp3") "mp3" else "aac",
+                    sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                    bitDepth = if (alac && config != null && config.limit() >= 24)
+                        config.get(config.limit() - 19).toInt() else result.bitDepth)
+            } finally {
+                extractor.release()
+            }
+        } ?: result
+    }
 
     private fun documentKey(uri: Uri): String = "${uri.authority}/${DocumentsContract.getDocumentId(uri)}"
 

@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('api', {
   lyricSearch: (arg) => ipcRenderer.invoke('lyric:search', arg),
   lyricFetchCandidate: (arg) => ipcRenderer.invoke('lyric:fetchCandidate', arg),
   lyricSaveSidecar: (arg) => ipcRenderer.invoke('lyric:saveSidecar', arg),
+  readTrackTags: file => ipcRenderer.invoke('tags:read', file),
+  writeTrackTags: (file, patch) => ipcRenderer.invoke('tags:write', file, patch),
+  exportTrackLrc: (file, payload) => ipcRenderer.invoke('tags:export', file, payload),
+  pickTagCover: () => ipcRenderer.invoke('tags:cover'),
   trackCover: (p) => ipcRenderer.invoke('track:cover', p),
   mediaUrl: (p, quality) => ipcRenderer.invoke('media:url', p, quality),
   /* 网易云：全部返回 { ok, ... } / { ok:false, error:{code,message} } */

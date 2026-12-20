@@ -736,6 +736,14 @@ async function loadQueueTrack(qi, opts, seq) {
       if (seq !== loadSeq) return;
       if (mergeTrackRg(playbackTrack, detail)) applyPlaybackGain();
       playbackTrack.error = detail.error;
+      if (!detail.error && !fallback) {
+        for (const key of ['bitsPerSample', 'bitDepth', 'sampleRate', 'codec', 'year', 'trackNumber', 'albumArtist']) {
+          if (detail[key] !== undefined && k[key] !== detail[key]) {
+            k[key] = detail[key];
+            S.libDirty = true;
+          }
+        }
+      }
       if (!cue && !fallback && detail.duration && detail.duration !== k.duration) {
         k.duration = detail.duration;
         S.libDirty = true;

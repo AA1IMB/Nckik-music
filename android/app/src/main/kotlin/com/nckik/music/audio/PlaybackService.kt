@@ -747,6 +747,21 @@ class PlaybackService : MediaSessionService() {
         internal val historyRevisionFlow = historyRevision.asStateFlow()
         private val queueState = MutableStateFlow<List<LocalTrack>>(emptyList())
         internal val queueFlow = queueState.asStateFlow()
+
+        internal fun refreshTags(track: LocalTrack) {
+            val service = activeService ?: return
+            val player = service.player
+            for (i in 0 until player.mediaItemCount) {
+                val item = player.getMediaItemAt(i)
+                if (item.mediaId != track.id) continue
+                val artwork = TrackArtworkLoader.artworkUri(track)
+                val metadata = item.mediaMetadata.buildUpon().setTitle(track.title)
+                    .setArtist(track.artist).setAlbumTitle(track.album).setArtworkUri(artwork).build()
+                service.queuedArtworkTracks = service.queuedArtworkTracks + (artwork to track)
+                player.replaceMediaItem(i, item.buildUpon().setTag(track).setMediaMetadata(metadata).build())
+            }
+            queueState.value = queueState.value.map { if (it.id == track.id) track else it }
+        }
         private val streamQualityLabelState = MutableStateFlow("")
         val streamQualityLabelFlow: StateFlow<String> = streamQualityLabelState.asStateFlow()
         private val errorDetailState = MutableStateFlow<String?>(null)
@@ -1075,7 +1090,8 @@ private class TrackArtworkLoader(
 
         fun artworkUri(track: LocalTrack): Uri {
             if (track.isOnline && !track.id.isPrivateTrack) (track.coverUrl ?: track.albumArtUri)?.coverUrl()?.let { return Uri.parse(it) }
-            return Uri.Builder().scheme(ART_SCHEME).authority(track.id).build()
+            return Uri.Builder().scheme(ART_SCHEME).authority(track.id)
+                .apply { if (track.tagRevision != 0L) appendQueryParameter("rev", track.tagRevision.toString()) }.build()
         }
     }
 }

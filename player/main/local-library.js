@@ -6,7 +6,7 @@ const fsp = require('node:fs/promises');
 const { parseReplayGain } = require('../core/replaygain.js');
 const { cueTrackPath, parseCueTrackPath, parseCueSheet } = require('../core/cue.js');
 
-const ASSOCIATED_AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.wav', '.ogg', '.opus']);
+const ASSOCIATED_AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.mp4', '.aac', '.wav', '.ogg', '.opus']);
 const AUDIO_EXT = new Set([...ASSOCIATED_AUDIO_EXT, '.wma', '.aiff', '.aif']);
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const IMG_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
@@ -112,7 +112,11 @@ function pickLyrics(common, withTranslation = false) {
   const list = (common && common.lyrics) || [];
   let text = '', tr = '';
   for (const entry of list) {
-    const value = typeof entry === 'string' ? entry : entry && entry.text;
+    const value = entry?.syncText?.length && entry.syncText.every(line => Number.isFinite(line.timestamp)) ? entry.syncText.map(({timestamp, text}) => {
+      const pad = n => String(n).padStart(2, '0');
+      return '[' + pad(Math.floor(timestamp / 60000)) + ':' + pad(Math.floor(timestamp / 1000) % 60)
+        + '.' + String(timestamp % 1000).padStart(3, '0') + ']' + text;
+    }).join('\n') : typeof entry === 'string' ? entry : entry && entry.text;
     if (!value) continue;
     if (text) {
       // 只检查第二份非空歌词，即使第三份有时间轴也不替代它。
@@ -146,6 +150,11 @@ async function readTrack(file, withCover = false, stat = null, { preciseDuration
     out.codec = (meta.format?.codec || path.extname(file).slice(1)).toUpperCase();
     out.sampleRate = meta.format?.sampleRate || 0;
     out.bitDepth = meta.format?.bitsPerSample || 0;
+    if (out.codec === 'NON-PCM (65534)' && path.extname(file).toLowerCase() === '.wav') out.ext = 'wav';
+    out.bitsPerSample = out.bitDepth;
+    out.year = c.year || null;
+    out.trackNumber = c.track?.no || null;
+    out.albumArtist = c.albumartist || '';
     out.bitrate = meta.format?.bitrate || 0;
     out.lossless = !!meta.format?.lossless;
     const rg = parseReplayGain(meta);
@@ -155,7 +164,7 @@ async function readTrack(file, withCover = false, stat = null, { preciseDuration
     if (text) out.embeddedLyrics = text;
 
     if (withCover) {
-      const pic = (c.picture || [])[0];
+      const pic = c.picture?.find(p => p.type === 'Cover (front)') || c.picture?.[0];
       out.cover = pic
         ? `data:${pic.format || 'image/jpeg'};base64,${Buffer.from(pic.data).toString('base64')}`
         : await sidecarCover(file);
@@ -267,6 +276,7 @@ async function readCueTracksFromDisk(cueFile, withCover) {
       path: cueTrackPath(cueFile, t.trackNo), cueFile, audioFile, trackNo: t.trackNo,
       startSec: t.startSec, endSec, duration: Math.round(endSec - t.startSec),
       title: t.title || `第 ${t.trackNo} 轨`, artist: t.artist || meta.artist, album: t.album || meta.album,
+      year: Number(t.date?.slice?.(0, 4)) || meta.year, trackNumber: t.trackNo, bitsPerSample: bitDepth,
       date: t.date, genre: t.genre, codec, sampleRate, bitDepth, bitrate, lossless, cover,
       rg: cueRg(t.rg, meta.rg), mtimeMs, size, cueMtimeMs: cueStat.mtimeMs, cueSize: cueStat.size
     });

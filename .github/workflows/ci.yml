@@ -69,6 +69,8 @@ jobs:
           node tools/test-lan-stream.mjs
           node tools/test-private-sources.mjs
           node tools/test-desktop-integration.mjs
+          node tools/test-tag-writer.mjs
+          node tools/test-local-views.mjs
 
   android-build:
     runs-on: ubuntu-latest

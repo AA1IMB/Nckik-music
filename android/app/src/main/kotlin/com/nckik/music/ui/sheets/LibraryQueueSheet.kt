@@ -103,7 +103,9 @@ private data class TrackRow(
     val coverUrl get() = track?.coverUrl?.takeIf(String::isNotBlank) ?: reference?.text("coverUrl")
 
     fun matches(query: String): Boolean =
-        title.contains(query, ignoreCase = true) || artist.contains(query, ignoreCase = true) ||
+        if (query.isNotBlank() && track != null && !track.isOnline)
+            com.nckik.music.ui.localSearch(listOf(track), query).isNotEmpty()
+        else title.contains(query, ignoreCase = true) || artist.contains(query, ignoreCase = true) ||
             album.contains(query, ignoreCase = true)
 
     fun fallbackTrack(): LocalTrack? = track ?: reference?.takeIf { title.isNotBlank() }?.let {
@@ -116,6 +118,7 @@ private fun JsonObject.toTrackRow(tracksById: Map<String, LocalTrack>) =
     TrackRow(tracksById[text("id")] ?: toOnlinePlayableTrack(), this)
 
 private data class TrackActions(
+    val edit: (LocalTrack) -> Unit,
     val play: (List<LocalTrack>, Int) -> Unit,
     val favorite: (LocalTrack) -> Unit,
     val add: (LocalTrack) -> Unit,
@@ -181,6 +184,7 @@ fun LibraryQueueSheet(
     val playlistOverviewState = rememberLazyListState()
     val search = query.trim()
     val actions = TrackActions(
+        edit = { viewModel.editTags(listOf(it)) },
         play = { tracks, index -> onPlay(tracks, index, discovery) },
         favorite = { viewModel.toggleFavorite(it) },
         add = { addingTrack = it },
@@ -842,6 +846,7 @@ private fun TrackListRow(
                         }
                     }
                     if (track != null) {
+                        if (!track.isOnline) GlassDropdownMenuItem("编辑标签与歌词") { menu = false; actions.edit(track) }
                         GlassDropdownMenuItem("添加到歌单") { menu = false; actions.add(track) }
                     }
                     if (fallback != null) {

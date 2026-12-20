@@ -432,6 +432,62 @@ function createSystemIpc(ctx) {
       return { ok: true, missing, checked: local.length };
     });
 
+    const tags = require('./tag-writer');
+    const { nativeImage } = require('electron');
+    const { parseCueTrackPath } = require('../core/cue');
+    const handleTags = (channel, action) => ipcMain.handle('tags:' + channel, async (_event, ...args) => {
+      try { return await action(...args); }
+      catch (e) { return { ok: false, error: e.message }; }
+    });
+    handleTags('cover', async () => {
+      const result = await dialog.showOpenDialog(ctx.win, { title: '选择专辑封面', properties: ['openFile'],
+        filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });
+      if (result.canceled) return { ok: false, canceled: true };
+      const file = result.filePaths[0];
+      if (!/\.(jpe?g|png|webp)$/i.test(file) || (await fsp.stat(file)).size > 4194304) throw Error('请选择 4 MB 以内的 JPEG、PNG 或 WebP');
+      const data = await fsp.readFile(file);
+      if (data.length > 4194304) throw Error('图片超过 4 MB');
+      // WebP 交给 Chromium 解码，避免依赖系统图片编解码器。
+      if (data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP') {
+        return { ok: true, dataUrl: 'data:image/webp;base64,' + data.toString('base64') };
+      }
+      if (nativeImage.createFromBuffer(data).isEmpty()) throw Error('无法解码图片');
+      return { ok: true, dataUrl: 'data:image/' + (data[0] === 137 ? 'png' : 'jpeg') + ';base64,' + data.toString('base64') };
+    });
+    handleTags('read', async file => {
+      const cue = parseCueTrackPath(file);
+      await tags.validate(cue?.cuePath || file, !!cue);
+      const track = cue ? await resolveCueTrackInfo(file) : null;
+      if (cue && !track) throw Error('CUE 分轨或关联音频不可用');
+      const { common } = await (await getMM()).parseFile(track?.audioFile || file);
+      const pic = common.picture?.find(p => p.type === 'Cover (front)') || common.picture?.[0];
+      const image = pic && nativeImage.createFromBuffer(Buffer.from(pic.data));
+      const { text, tr } = pickLyrics(common, true);
+      let writable = !cue && tags.canWrite(file);
+      if (writable) await fsp.access(file, fs.constants.W_OK).catch(() => { writable = false; });
+      return { ok: true, writable, reason: cue ? tags.unsupportedCue : writable ? '' : '此文件暂不支持写回',
+        title: track?.title ?? common.title ?? '', artist: track?.artist ?? common.artist ?? '',
+        album: track?.album ?? common.album ?? '', year: track?.year ?? common.year ?? '',
+        trackNumber: track?.trackNumber ?? common.track?.no ?? '', lyrics: cue ? '' : text, tr: cue ? '' : tr,
+        cover: image && !image.isEmpty() ? image.resize({ width: 144 }).toDataURL() : '' };
+    });
+    handleTags('export', tags.exportLrcFile);
+    handleTags('write', async (file, patch) => {
+      await tags.writeTrackTags(file, patch);
+      clearDirCoverCache();
+      const track = await readTrack(file);
+      const list = readJSON(libraryPath, []);
+      const old = Array.isArray(list) && list.find(t => t?.path && localPathKey(t.path) === localPathKey(file));
+      if (old && !track.error) {
+        delete old.embeddedLyrics;
+        Object.assign(old, track);
+        delete old.error;
+        delete old.cover;
+        await writeJSONAsync(libraryPath, list, false);
+      }
+      return { ok: true, track };
+    });
+
     ipcMain.handle('track:detail', async (_e, file) => {
       // 远程音源的封面/时长在搜索与详情阶段已经拿到，没有本地文件可解析
       if (isNeKey(file)) return { source: 'netease' };

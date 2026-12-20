@@ -63,6 +63,13 @@ data class LocalTrack(
     val albumId: String? = null,
     val fee: Int? = null,
     val vip: Boolean = false,
+    val sampleRate: Int = 0,
+    val bitDepth: Int = 0,
+    val codec: String = "",
+    val year: String = "",
+    val trackNumber: String = "",
+    val folderPath: String = relativePath,
+    val tagRevision: Long = 0,
 ) {
     val isOnline: Boolean
         get() = sourceId != "local" || id.trackSourceId() != "local"

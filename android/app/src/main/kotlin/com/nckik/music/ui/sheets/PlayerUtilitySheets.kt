@@ -354,6 +354,7 @@ private fun TimerOption(label: String, selected: Boolean, onClick: () -> Unit, e
 @Composable
 internal fun UtilitySheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     GlassModalSheet(
+        handleDragOnly = true,
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
