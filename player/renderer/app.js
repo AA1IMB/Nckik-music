@@ -94,6 +94,7 @@
   setTimeout(() => {
     if (S.settings.autoSyncDirs && S.settings.watchDirs.length) void syncLocalLibrary({ silent: true });
   }, 2000);
+  if (typeof loadListeningStats === 'function') void loadListeningStats();
   syncTaskbarState(true);
   healNetCovers();                       // 补齐老数据里缺失的网易云封面（后台跑，不挡启动）
 

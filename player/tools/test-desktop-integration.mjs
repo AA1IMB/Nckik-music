@@ -123,7 +123,7 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
   const html = fs.readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   assert.deepEqual([...html.matchAll(/src="modules\/(.+?)\.js"/g)].map(m => m[1]), [
     'state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'online-sources',
-    'playback-engine', 'settings-shell', 'settings-tools'
+    'playback-engine', 'stats-view', 'settings-shell', 'settings-tools'
   ]);
   assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
     ['secTheme', 'secAcc', 'secPlay', 'secCache', 'secAbout']);

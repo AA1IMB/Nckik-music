@@ -18,6 +18,7 @@ const { createSystemIpc } = require('./main/system-ipc');
 const { createWindowShell } = require('./main/window-shell');
 const { registerBackupThemeIpc } = require('./main/backup-theme');
 const { registerLanTransferIpc } = require('./main/lan-transfer');
+const { createStatsIpc } = require('./main/stats-ipc');
 
 const openFiles = {
   pending: extractAudioArgs(process.argv.slice(1), undefined, __filename),
@@ -45,6 +46,7 @@ const userDir = app.getPath('userData');
 const settingsPath = path.join(userDir, 'settings.json');
 const libraryPath = path.join(userDir, 'library.json');
 const userListsPath = path.join(userDir, 'user-lists.json');
+const statsPath = path.join(userDir, 'listening-stats.json');
 const playPosPath = path.join(userDir, 'playpos.json');
 const cacheConfigPath = path.join(userDir, 'cache-config.json');
 const defaultCacheDir = path.join(userDir, 'Cache');
@@ -191,7 +193,7 @@ const ctx = {
   appVersion: APP_VERSION,
   baseDir: __dirname,
   paths: {
-    userDir, settingsPath, libraryPath, userListsPath, playPosPath, cacheConfigPath,
+    userDir, settingsPath, libraryPath, userListsPath, statsPath, playPosPath, cacheConfigPath,
     neAuthPath: path.join(userDir, 'ne-auth.bin'),
     bilAuthPath: path.join(userDir, 'bil-auth.bin'),
     bilFavLogPath: path.join(userDir, 'bil-fav.log'),
@@ -223,6 +225,7 @@ ctx.privateSources = require('./main/private-sources').createPrivateSources(ctx)
 ctx.protocols = createProtocols(ctx);
 ctx.sources = createSourcesIpc(ctx);
 ctx.system = createSystemIpc(ctx);
+ctx.stats = createStatsIpc(ctx);
 ctx.windowShell = createWindowShell(ctx);
 
 const { protocols, sources, system, windowShell } = ctx;
@@ -234,6 +237,7 @@ protocols.registerQualityIpc();
 system.registerSettingsIpc();
 sources.registerFallbackIpc();
 system.registerListsIpc();
+ctx.stats.registerStatsIpc();
 const backupTheme = registerBackupThemeIpc(ctx);
 const lanStream = require('./main/lan-stream-ipc').registerLanStreamIpc(ctx);
 const lanTransfer = registerLanTransferIpc(ctx, ipcMain, backupTheme);

@@ -32,6 +32,7 @@ let historyPlayback = null;
 
 function prepareHistoryPlayback(track) {
   const previous = track && historyPlayback?.track.path === track.path ? historyPlayback : null;
+  if (!previous && typeof startStatsSession === 'function') startStatsSession(track);
   historyPlayback = track ? {
     track, exclusive: null, position: null, seek: null,
     elapsed: previous?.elapsed || 0, recorded: !!previous?.recorded
@@ -49,13 +50,15 @@ function setHistoryPosition(exclusive, position) {
 
 function samplePlaybackHistory(exclusive, position, duration) {
   const playback = historyPlayback;
-  if (playback?.exclusive !== exclusive || playback.seek || playback.recorded || S.seekDrag) return;
+  if (playback?.exclusive !== exclusive || playback.seek || S.seekDrag) return;
   if (!Number.isFinite(position)) return;
   if (playback.position === null) { playback.position = position; return; }
   const delta = position - playback.position;
   if (delta <= 0) return;
   playback.position = position;
   playback.elapsed += delta;
+  if (typeof accumulateStatsDelta === 'function') accumulateStatsDelta(playback.track, delta, duration);
+  if (playback.recorded) return;
 
   // 短曲须听到结尾附近，直接跳到末尾不会补足实际播放时间。
   const nearEnd = duration - Math.min(0.35, duration * 0.1);
@@ -80,6 +83,7 @@ function sampleCurrentPlaybackHistory() {
 function finishHistoryPlayback(exclusive, position, duration) {
   if (historyPlayback?.exclusive !== exclusive) return;
   if (exclusive || !audio.seeking) samplePlaybackHistory(exclusive, position, duration);
+  if (typeof finishStatsSession === 'function') finishStatsSession(false);
   historyPlayback.position = null;
   historyPlayback.elapsed = 0;
   historyPlayback.recorded = false;

@@ -71,6 +71,7 @@ jobs:
           node tools/test-desktop-integration.mjs
           node tools/test-tag-writer.mjs
           node tools/test-local-views.mjs
+          node tools/test-stats.mjs
 
   android-build:
     runs-on: ubuntu-latest

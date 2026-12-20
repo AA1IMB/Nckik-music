@@ -142,6 +142,7 @@ class PlaybackController(
     internal val sleepBoundaryFlow = PlaybackService.sleepBoundaryFlow
     internal val fallbackNoticeFlow = PlaybackService.fallbackNoticeFlow
     internal val historyRevisionFlow = PlaybackService.historyRevisionFlow
+    internal val statsRevisionFlow = PlaybackService.statsRevisionFlow
 
     private var controller: MediaController? = null
     private var settings = initialSettings ?: AppSettingsState()

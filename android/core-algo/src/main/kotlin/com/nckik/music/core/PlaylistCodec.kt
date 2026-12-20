@@ -672,7 +672,7 @@ object PlaylistCodec {
         }
     }
 
-    private fun localBackupId(track: JsonObject, hashFn: (String) -> String): String {
+    fun localBackupId(track: JsonObject, hashFn: (String) -> String = ::sha256): String {
         val fields = listOf("title", "artist", "album").map { key ->
             val text = cleanText(track.text(key), if (key == "artist") 80 else 120)
                 .let { if (key == "title") it.ifEmpty { "未知曲目" } else it }
@@ -793,6 +793,7 @@ object PlaylistCodec {
         userLists: JsonElement? = null,
         library: Iterable<JsonObject> = emptyList(),
         options: BackupOptions = BackupOptions(),
+        listeningStats: ListeningStats.StatsStore? = null,
     ): JsonObject {
         val playMode = settings.text("playMode")
         val withMode = if (playMode in setOf("seq", "one", "shuffle")) JsonObject(settings + mapOf(
@@ -802,6 +803,7 @@ object PlaylistCodec {
         val current = if (withMode["lyricBindings"] is JsonObject) {
             JsonObject(withMode + ("lyricBindings" to portableLyricBindings(withMode["lyricBindings"], library, options.hashFn)))
         } else withMode
+        val safeStats = listeningStats?.let { ListeningStats.prepareBackupStats(it) }
         return buildJsonObject {
             put("schema", BACKUP_SCHEMA)
             put("version", BACKUP_VERSION)
@@ -809,6 +811,7 @@ object PlaylistCodec {
             put("exportedAt", exportedAt)
             put("settings", backupSettings(current, options))
             put("userLists", portableUserLists(userLists, library, options.hashFn))
+            if (safeStats != null) put("listeningStats", ListeningStats.storeToJson(safeStats))
         }
     }
 
@@ -842,21 +845,31 @@ object PlaylistCodec {
         val lists = data["userLists"]
         val appVersion = data.text("appVersion")
         val exportedAt = data["exportedAt"]
+        val rawStats = data["listeningStats"]
+        val hasStats = rawStats != null && rawStats != JsonNull
+        val validStats = !hasStats || (rawStats is JsonObject &&
+            rawStats["version"].wireNumber() == ListeningStats.STATS_VERSION.toDouble() &&
+            rawStats["events"] is JsonArray)
         require(appVersion.trimWire().isNotEmpty() && exportedAt?.wireNumber()?.let { it in 0.0..8.64e15 } == true &&
-            settings is JsonObject && lists is JsonObject && validBackupLists(lists)
+            settings is JsonObject && lists is JsonObject && validBackupLists(lists) && validStats
         ) { "备份数据结构不完整或无效" }
         val safeSettings = backupSettings(settings, options)
         require(BACKUP_SETTINGS_ALLOWLIST.none { it in settings && it !in safeSettings }) { "备份中的设置值无效" }
+        val safeStats = if (hasStats) {
+            ListeningStats.prepareBackupStats(ListeningStats.normalizeStatsStore(rawStats, ListeningStats.BACKUP_MAX_EVENTS))
+        } else null
         return buildJsonObject {
             put("appVersion", appVersion)
             put("exportedAt", exportedAt)
             put("settings", safeSettings)
             put("userLists", portableUserLists(lists, emptyList(), options.hashFn))
+            if (safeStats != null) put("listeningStats", ListeningStats.storeToJson(safeStats))
         }
     }
 
     fun backupSummary(data: JsonObject): JsonObject {
         val lists = data["userLists"].record()
+        val statsEvents = (data["listeningStats"] as? JsonObject)?.get("events")?.array()?.size ?: 0
         return buildJsonObject {
             data["appVersion"]?.let { put("appVersion", it) }
             data["exportedAt"]?.let { put("exportedAt", it) }
@@ -866,6 +879,7 @@ object PlaylistCodec {
             put("playlistTracks", lists.rows("playlists").sumOf { it["tracks"].array().size })
             put("fallbacks", lists["sourceFallbacks"].record().size)
             put("settingsKeys", data["settings"].record().size)
+            if (statsEvents > 0) put("statsEvents", statsEvents)
         }
     }
 

@@ -36,6 +36,7 @@ import com.nckik.music.audio.TagStorage
 import com.nckik.music.audio.clipLyrics
 import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.audio.RhythmFrame
+import com.nckik.music.core.ListeningStats
 import com.nckik.music.core.PlaylistCodec
 import com.nckik.music.core.Lyrics
 import com.nckik.music.core.Theme
@@ -117,6 +118,7 @@ data class MainUiState(
     val tracks: List<LocalTrack> = emptyList(),
     val settings: AppSettingsState = AppSettingsState(),
     val userLists: UserLists = JsonObject(emptyMap()),
+    val listeningStats: ListeningStats.StatsStore = ListeningStats.StatsStore(),
     val playback: PlaybackUiState = PlaybackUiState(),
     val rhythmFrame: RhythmFrame = RhythmFrame.SILENT,
     val loading: Boolean = true,
@@ -241,6 +243,8 @@ class MainViewModel(
     val streamCacheBytes: StateFlow<Long> = cacheBytes.asStateFlow()
     private val mutableCustomFontFamily = MutableStateFlow<FontFamily?>(null)
     val customFontFamily = mutableCustomFontFamily.asStateFlow()
+    private val mutableCustomTypeface = MutableStateFlow<Typeface?>(null)
+    val customTypeface = mutableCustomTypeface.asStateFlow()
     private val mutableAppUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState = mutableAppUpdateState.asStateFlow()
     private var appUpdateDownload: Job? = null
@@ -292,6 +296,7 @@ class MainViewModel(
                 val (saved, lists, tracks) = io {
                     Triple(store.loadSettings(), store.loadUserLists(), store.loadLibraryCache())
                 }
+                val stats = io { store.loadListeningStats() }
                 val font = saved.customFontFile.takeIf(String::isNotBlank)?.let { file ->
                     io { CustomFontStore.loadTypeface(application, file) }
                 }
@@ -316,7 +321,7 @@ class MainViewModel(
                 )
                 if (settings.customBackdrop != saved.customBackdrop) io { store.saveSettings(settings) }
                 mutableState.update {
-                    it.copy(settings = settings, userLists = lists, tracks = tracks, accounts = accounts, loading = false)
+                    it.copy(settings = settings, userLists = lists, listeningStats = stats, tracks = tracks, accounts = accounts, loading = false)
                 }
                 playback.applySettings(settings)
                 applyFont(font)
@@ -370,6 +375,14 @@ class MainViewModel(
                 writes.withLock {
                     val lists = io { store.loadUserLists() }
                     mutableState.update { state -> state.copy(userLists = lists) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            playback.statsRevisionFlow.collect {
+                writes.withLock {
+                    val stats = io { store.loadListeningStats() }
+                    mutableState.update { state -> state.copy(listeningStats = stats) }
                 }
             }
         }
@@ -1039,8 +1052,15 @@ class MainViewModel(
 
     private fun applyFont(typeface: Typeface?) {
         // 界面与悬浮窗使用同一次解析的字体，避免重复读取大文件。
+        mutableCustomTypeface.value = typeface
         mutableCustomFontFamily.value = typeface?.let { FontFamily(it) }
         playback.updateDesktopTypeface(typeface)
+    }
+
+    fun clearListeningStats() = operation("清空听歌统计失败") {
+        val empty = io { store.clearListeningStats() }
+        mutableState.update { it.copy(listeningStats = empty) }
+        notify("已清空全部本地听歌统计")
     }
 
     fun importCustomBackdrop(uri: Uri) = operation("背景导入失败，请选择 20 MB 内的 JPEG、PNG 或 WebP 图片") {
@@ -1228,8 +1248,10 @@ class MainViewModel(
                 }
                 FileType.Backup -> {
                     val summary = PlaylistCodec.backupSummary(PlaylistCodec.decodeBackup(text))
-                    "将合并 ${summary.text("favorites")} 首红心曲目、${summary.text("playlists")} 个歌单和 " +
-                        "${summary.text("history")} 条播放历史，并应用备份中的兼容设置。"
+                    val statsNote = summary.text("statsEvents").takeIf { it.isNotBlank() && it != "0" }
+                        ?.let { "和 $it 条听歌统计" }.orEmpty()
+                    "将合并 ${summary.text("favorites")} 首红心曲目、${summary.text("playlists")} 个歌单、" +
+                        "${summary.text("history")} 条播放历史$statsNote，并应用备份中的兼容设置。"
                 }
             }
         }
@@ -1261,7 +1283,8 @@ class MainViewModel(
             }
         } finally {
             val (settings, lists) = io { store.loadSettings() to store.loadUserLists() }
-            mutableState.update { it.copy(settings = settings, userLists = lists) }
+            val stats = io { store.loadListeningStats() }
+            mutableState.update { it.copy(settings = settings, userLists = lists, listeningStats = stats) }
             applyPlaybackSettings(current.settings, settings)
             if (updatedLyricIds.isNotEmpty()) playback.invalidateLyrics(updatedLyricIds)
         }
@@ -1427,8 +1450,10 @@ class MainViewModel(
             val rebound = store.bindLocalTracks(lists, tracks)
             (portableTrackIds(lists) - portableTrackIds(rebound)).size
         }
+        val statsLine = summary.text("statsEvents").takeIf { it.isNotBlank() && it != "0" }
+            ?.let { "\n听歌统计 $it 条（幂等去重合并）" }.orEmpty()
         return "红心 ${summary.text("favorites")} 首\n播放历史 ${summary.text("history")} 条\n" +
-            "自建歌单 ${summary.text("playlists")} 个\n设置 ${summary.text("settingsKeys")} 项\n" +
+            "自建歌单 ${summary.text("playlists")} 个\n设置 ${summary.text("settingsKeys")} 项$statsLine\n" +
             "本地曲目重绑命中 $bound 首"
     }
 

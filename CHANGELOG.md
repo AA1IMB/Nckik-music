@@ -2,6 +2,24 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [2.4.0] - 2026-12-20
+
+### Added（新增）
+
+- **跨端共享本地隐私听歌统计核心与第 10 组黄金向量**：新增零外部依赖的 `player/core/stats.js` ↔ `android/core-algo/.../ListeningStats.kt` 与 `player/core/fixtures/stats.json`（33 组跨端测试向量在 CommonJS / 浏览器 VM / Kotlin 全量通过），实现防刷榜有效播放判定（`≥ 30s` 或 `≥ 50%` 且 `≥ 5s`）、本地磁盘路径与私有地址自动脱敏为可移植指纹（`local:<sha256>` 等，零路径/凭据落盘）、纯整数公历偏移计算（零时区漂移）、近 7 天 / 本月 / 今年（多年度） / 全部四维聚合、Top 曲目/歌手/专辑、24h 时段节律、12 周活跃热力图、Hi-Res/无损占比、当前与最长连续听歌天数、确定性听歌画像与趣味徽章，以及支持 5 秒防抖窗口的双端幂等合并。
+- **Windows 端本地隐私统计看板与毛玻璃/液态玻璃视觉年报**：
+  - 新增 `player/main/stats-ipc.js` 与 `player/renderer/modules/stats-view.js`，在混音与 WASAPI 独占双通路实时精确累计有效播放时长（复用同事件 ID 幂等续报，防崩溃丢失且不重复计次）；不改动主舞台常驻按钮，在曲库抽屉快捷栏与「设置 → 存储」提供入口与一键清空（二次确认）。
+  - 零第三方图表库，采用原生 `<canvas>` 绘制高清 24 小时听歌曲线与 12 周可悬停热力图、跨音源彩色占比条与 Top 曲目/歌手/专辑榜（支持临时隐私隐藏单曲或来源，不删除原记录）。
+  - 内置所见即所得高清离屏视觉年报生成器，支持「毛玻璃 / 液态玻璃 / 暗夜典藏」三套风格、「竖版 `1080×1920` / 方形 `1080×1080`」两种画幅及隐藏音源/隐藏曲名隐私选项，支持保存高清 PNG 与复制到剪贴板。
+- **Android 端本地隐私统计看板与毛玻璃/液态玻璃视觉年报**：
+  - 在 `PlaybackService` 实时采集有效收听时长并写入私有 `listening_stats.json`；在曲库首页顶栏与「设置 → 存储」提供入口与一键清空，弹出面板统一采用与播放列表一致的顶部小灰条防误触下拉关闭（`handleDragOnly = true`）。
+  - 新增零外部图表依赖的 `StatsReportSheet`（Compose 原生 `Canvas` 24h 节律曲线、12 周热力图、音源占比、Top 榜单与隐私筛选）与 `StatsCardExporter`（原生 Android `Canvas` / `Bitmap` 离屏渲染 `1080×1920` / `1080×1080` 毛玻璃 / 液态玻璃 / 暗夜典藏年报），支持 Android 10+ 免权限保存高清 PNG 到系统相册（`Pictures/NckikMusic`）及一键调起系统分享。
+- **跨端脱敏备份与局域网扫码可选幂等合并统计**：`.nckik-backup.json` 与局域网一次性二维码互传新增可选 `listeningStats` 同步开关（设置 → 存储可自由开关，保持旧版向后兼容），导入合并严格幂等去重且本地曲目通过 `local:<sha256>` 自动归并同一曲目。
+
+### Changed（变更）
+
+- **全量回归门禁与双端实测验收**：新增 `player/tools/test-stats.mjs`（并纳入 `.github/workflows/{ci,release}.yml`）、实窗探针 `player/demo/probe-v24.js` 以及 Android `ListeningStatsGoldenTest`、`ListeningStatsStoreTest`；同步更新 WASAPI 引擎 `nckik-audio.exe` 至 `2.4.0` 与 `:core-algo` 至 `2.4.0`（10 组黄金向量）。Windows 16 套纯 Node 测试（含 `test-core` 800 项）与 5 套实窗探针（208 项断言）、Android 247 项单测与 Release Lint 全绿（正式签名 `arm64-v8a` Release APK 体积仅 **`2.84 MB`**）。
+
 ## [2.3.0] - 2026-12-20
 
 ### Added（新增）

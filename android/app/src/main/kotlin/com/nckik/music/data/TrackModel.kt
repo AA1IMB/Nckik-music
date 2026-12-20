@@ -163,6 +163,7 @@ data class AppSettingsState(
     val navidrome: NavidromeServerConfig = NavidromeServerConfig(),
     val webdav: WebDavServerConfig = WebDavServerConfig(),
     val lyricOffsets: Map<String, Double> = emptyMap(),
+    val backupIncludeStats: Boolean = true,
 ) {
     val usbExclusive: UsbExclusiveMode get() = UsbExclusiveMode.fromId(usbExclusiveMode)
     val streamCacheLimit: StreamCacheLimit get() = StreamCacheLimit.fromMb(streamCacheLimitMb)

@@ -54,6 +54,8 @@ object NckikIcons {
     val Refresh = icon("Refresh", "M20 11a8 8 0 1 0-1.6 6M20 5v6h-6")
     val ChevronRight = icon("ChevronRight", "m9 6 6 6-6 6")
     val MusicNote = icon("MusicNote", "M10 17V5l10-2v12m-10 2c0 1.4-1.6 2.6-3.5 2.6S3 18.4 3 17s1.6-2.6 3.5-2.6S10 15.6 10 17Zm10-2c0 1.4-1.6 2.6-3.5 2.6S13 16.4 13 15s1.6-2.6 3.5-2.6S20 13.6 20 15Z")
+    val BarChart = icon("BarChart", "M5 19V11M12 19V5M19 19V8.5")
+    val Share = icon("Share", "M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M16 6l-4-4-4 4M12 2v13")
 
     private fun icon(name: String, path: String, filled: Boolean = false): ImageVector {
         val ink = SolidColor(Color.Black)

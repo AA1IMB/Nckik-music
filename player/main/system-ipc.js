@@ -50,7 +50,8 @@ const DEFAULT_SETTINGS = {
   gapless: false,              // Phase 3：原生双解码缓冲无缝播放开关（同采样率零间隙衔接）
   replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true,
   watchDirs: [], autoSyncDirs: true,
-  autoSourceFallback: false
+  autoSourceFallback: false,
+  backupIncludeStats: true
 };
 
 const BIL_LYRIC_SOURCES = ['netease', 'qqapp'];
@@ -114,6 +115,7 @@ function normalizeSettings(s) {
   st.dlyrStyle = normalizeDlyrStyle(st.dlyrStyle);
   st.customTheme = themeCore.normalizeCustomTheme(st.customTheme);
   st.autoSourceFallback = Boolean(st.autoSourceFallback);
+  st.backupIncludeStats = st.backupIncludeStats !== false;
   st.bilAutoLyric = st.bilAutoLyric !== false;
   st.bilLyricBindings = normalizeBilLyricBindings(st.bilLyricBindings);
   st.lyricBindings = normalizeLyricBindings(st.lyricBindings, { allowLocalPath: true });

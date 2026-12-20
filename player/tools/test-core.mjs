@@ -9,6 +9,7 @@ const appVersion = require('../package.json').version;
 const lyrics = require('../core/lyrics.js');
 const replaygain = require('../core/replaygain.js');
 const peq = require('../core/peq.js');
+const stats = require('../core/stats.js');
 const libraryIndex = require('../core/library-index.js');
 const playlist = require('../core/playlist-codec.js');
 const queue = require('../core/queue.js');
@@ -583,6 +584,7 @@ group('PEQ 数字频响', () => {
 
 const modules = [
   ['library-index', 'libraryIndex', libraryIndex],
+  ['stats', 'stats', stats],
   ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain], ['peq', 'peq', peq],
   ['queue', 'queue', queue], ['solar', 'solar', solar], ['palette', 'palette', palette],
   ['theme', 'theme', theme], ['cue', 'cue', cue], ['playlist-codec', 'playlistCodec', playlist]
@@ -601,6 +603,13 @@ group('核心模块边界', () => {
         assert.deepEqual(api.VIEW_MODES, ['songs', 'albums', 'artists', 'folders', 'hires']);
       });
     }
+    if (key === 'stats') {
+      check('听歌统计核心不引用外部模块或宿主 API', () => {
+        assert.doesNotMatch(script, /\brequire\s*\(|\b(?:process|Buffer|window|document|navigator)\b/);
+        assert.deepEqual(api.RANGES, ['7d', 'month', 'year', 'all']);
+        assert.equal(api.STATS_VERSION, 1);
+      });
+    }
     eq(key + ' 的 CommonJS 对象同步挂到全局', globalThis.NckikCore[key] === api, true);
     check(key + ' 可在无 Node 或 DOM 的脚本环境加载', () => {
       runInContext(script, browser, { filename: file + '.js' });
@@ -608,7 +617,7 @@ group('核心模块边界', () => {
     });
     check(key + ' 的 CommonJS 边界只允许声明的同目录核心模块', () => {
       const declared = { theme: [['./palette.js', 'palette']],
-        playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue'], ['./peq.js', 'peq']] }[key] || [];
+        playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue'], ['./peq.js', 'peq'], ['./stats.js', 'stats']] }[key] || [];
       const dependencies = [];
       const commonJS = createContext({ URL, module: { exports: {} }, require(specifier) {
         dependencies.push(specifier);
@@ -746,6 +755,31 @@ group('主题与对比度', () => {
       }
     });
   }
+});
+
+group('听歌统计与备份往返', () => {
+  const hashFn = value => createHash('sha256').update(value).digest('hex');
+  const options = { defaultSettings: { theme: 'auto' }, normalizeDlyrStyle, normalizeKeyMap, hashFn };
+  const sample = stats.normalizeStatsStore({
+    version: 1, updatedAt: 1_734_700_000_000,
+    events: [{
+      id: 'w1', trackKey: 'ne:186016', title: '晴天', artist: '周杰伦', album: '叶惠美',
+      source: 'netease', playedAt: 1_734_700_000_000, listenedSec: 269, durationSec: 269,
+      hiRes: false, lossless: true, codec: 'FLAC', device: 'windows'
+    }]
+  });
+  const backup = playlist.createBackup({
+    appVersion: '2.4.0', exportedAt: 2000, settings: {}, userLists: null, library: [], listeningStats: sample
+  }, options);
+  const decoded = playlist.decodeBackup(JSON.stringify(backup), options);
+  eq('含统计的备份保留事件并记录摘要', playlist.backupSummary(decoded).statsEvents, 1);
+  eq('重复合并幂等', stats.mergeStats(sample, decoded.listeningStats), sample);
+  const legacy = playlist.createBackup({
+    appVersion: '2.3.0', exportedAt: 2000, settings: {}, userLists: null, library: []
+  }, options);
+  eq('无统计备份不写 listeningStats', Object.hasOwn(legacy, 'listeningStats'), false);
+  eq('无统计备份摘要不含 statsEvents', Object.hasOwn(playlist.backupSummary(playlist.decodeBackup(JSON.stringify(legacy), options)), 'statsEvents'), false);
+  throws('拒绝非法的 listeningStats 结构', () => playlist.decodeBackup(JSON.stringify({ ...legacy, listeningStats: { version: 99, events: [] } }), options), /结构不完整/);
 });
 
 console.log('\n结果 · ' + passed + ' 通过 / ' + failed + ' 失败');

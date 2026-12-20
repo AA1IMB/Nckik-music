@@ -202,6 +202,7 @@ const S = {
   favorites: [],
   favSet: new Set(),
   history: [],
+  stats: { version: 1, updatedAt: 0, events: [] },
   playlists: [],
   sourceFallbacks: {},
   activeFallback: null,

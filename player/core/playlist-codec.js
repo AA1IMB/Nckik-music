@@ -2,13 +2,14 @@
   const commonJS = typeof module === 'object' && module.exports;
   const api = factory(commonJS ? require('./theme.js') : root.NckikCore.theme,
     commonJS ? require('./cue.js') : root.NckikCore.cue,
-    commonJS ? require('./peq.js') : root.NckikCore.peq);
+    commonJS ? require('./peq.js') : root.NckikCore.peq,
+    commonJS ? require('./stats.js') : root.NckikCore?.stats);
   if (commonJS) module.exports = api;
   if (root) {
     root.NckikCore = root.NckikCore || {};
     root.NckikCore.playlistCodec = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme, cue, peq) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme, cue, peq, stats) {
   'use strict';
 
   const PLAYLIST_JSON_EXT = '.nckik-pl.json';
@@ -475,12 +476,16 @@
   }
 
   function backupSummary(data) {
-    const { appVersion, exportedAt, settings, userLists: lists } = data;
-    return {
+    const { appVersion, exportedAt, settings, userLists: lists, listeningStats } = data;
+    const summary = {
       appVersion, exportedAt, favorites: lists.favorites.length, history: lists.history.length,
       playlists: lists.playlists.length, playlistTracks: lists.playlists.reduce((n, row) => n + row.tracks.length, 0),
       fallbacks: Object.keys(lists.sourceFallbacks).length, settingsKeys: Object.keys(settings).length
     };
+    if (isRecord(listeningStats) && Array.isArray(listeningStats.events) && listeningStats.events.length > 0) {
+      summary.statsEvents = listeningStats.events.length;
+    }
+    return summary;
   }
 
   function decodeBackup(text, options) {
@@ -488,10 +493,11 @@
     if (!isRecord(data) || data.schema !== 'nckik-backup' || data.version !== 1) {
       throw new Error('备份格式或版本不受支持');
     }
-    const { appVersion, exportedAt, settings, userLists: lists } = data;
+    const { appVersion, exportedAt, settings, userLists: lists, listeningStats } = data;
     const validTime = (row, key) => !Object.hasOwn(row, key) || (Number.isFinite(row[key]) && row[key] >= 0);
     const trackList = (list, timestamp) => Array.isArray(list)
       && list.every(row => isRecord(row) && validListId(row.id) && validTime(row, timestamp));
+    const hasStats = Object.hasOwn(data, 'listeningStats') && listeningStats !== undefined && listeningStats !== null;
     if (typeof appVersion !== 'string' || !appVersion.trim() || !Number.isFinite(exportedAt)
       || exportedAt < 0 || exportedAt > 8.64e15
       || !isRecord(settings) || !isRecord(lists) || lists.version !== USER_LISTS_VERSION
@@ -500,14 +506,20 @@
       || !lists.playlists.every(row => isRecord(row) && validListId(row.id) && typeof row.name === 'string'
         && row.name.trim() && validTime(row, 'createdAt') && validTime(row, 'updatedAt') && trackList(row.tracks, 'addedAt'))
       || !isRecord(lists.sourceFallbacks) || !Object.entries(lists.sourceFallbacks)
-        .every(([id, row]) => validListId(id) && isRecord(row) && validListId(row.targetId) && validTime(row, 'updatedAt'))) {
+        .every(([id, row]) => validListId(id) && isRecord(row) && validListId(row.targetId) && validTime(row, 'updatedAt'))
+      || (hasStats && (!isRecord(listeningStats) || listeningStats.version !== 1 || !Array.isArray(listeningStats.events)))) {
       throw new Error('备份数据结构不完整或无效');
     }
     const safeSettings = backupSettings(settings, options);
     if (BACKUP_SETTINGS_ALLOWLIST.some(key => Object.hasOwn(settings, key) && !Object.hasOwn(safeSettings, key))) {
       throw new Error('备份中的设置值无效');
     }
-    return { appVersion, exportedAt, settings: safeSettings, userLists: portableUserLists(lists, [], options.hashFn) };
+    const decoded = { appVersion, exportedAt, settings: safeSettings, userLists: portableUserLists(lists, [], options.hashFn) };
+    if (hasStats && stats) {
+      const cleanedStats = stats.prepareBackupStats(listeningStats);
+      if (cleanedStats) decoded.listeningStats = cleanedStats;
+    }
+    return decoded;
   }
 
   function mergeUserLists(current, incoming, now = Date.now) {
@@ -550,7 +562,7 @@
     });
   }
 
-  function createBackup({ appVersion, exportedAt, settings, userLists, library }, options) {
+  function createBackup({ appVersion, exportedAt, settings, userLists, library, listeningStats }, options) {
     const current = { ...settings };
     if (['seq', 'one', 'shuffle'].includes(current.playMode)) {
       current.shuffle = current.playMode === 'shuffle';
@@ -559,11 +571,16 @@
     if (isRecord(current.lyricBindings)) {
       current.lyricBindings = portableLyricBindings(current.lyricBindings, library, options?.hashFn);
     }
-    return {
+    const backup = {
       schema: 'nckik-backup', version: 1, appVersion, exportedAt,
       settings: backupSettings(current, options),
       userLists: portableUserLists(userLists, library, options.hashFn)
     };
+    if (listeningStats && stats) {
+      const safeStats = stats.prepareBackupStats(listeningStats);
+      if (safeStats) backup.listeningStats = safeStats;
+    }
+    return backup;
   }
 
   function mergeBackupSettings(current, incoming, mode, defaultSettings) {
@@ -624,6 +641,6 @@
     normalizeUserLists, normalizeFallbackCandidates, excludedFallbackSources,
     normalizeBilLyricBinding, normalizeBilLyricBindings, bilLyricBindingFor,
     normalizeLyricBinding, normalizeLyricBindings, lyricBindingFor, portableLyricBindings, bindBackupLyricBindings,
-    backupSettings, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, mergeUserLists, mergeBackupSettings
+    localBackupId, backupSettings, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, mergeUserLists, mergeBackupSettings
   };
 });

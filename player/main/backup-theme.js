@@ -82,16 +82,19 @@ function registerBackupThemeIpc(ctx) {
   }
 
   const backupError = error => ({ ok: false, error: error instanceof SyntaxError ? 'JSON 格式无效' : error.message });
-  const backupProfilePaths = [settingsPath, userListsPath];
+  const backupProfilePaths = [settingsPath, userListsPath, ...(ctx.paths.statsPath ? [ctx.paths.statsPath] : [])];
   const explicitBackupPath = opts => typeof opts?.filePath === 'string' && path.isAbsolute(opts.filePath) ? opts.filePath : '';
 
-  async function exportBackup() {
+  async function exportBackup(opts) {
     await waitForJSONWrites(backupProfilePaths);
     const settings = normalizeSettings(readBackupProfile(settingsPath, {}));
     settings.unplayableAction = settings.autoSourceFallback ? 'fallback' : 'skip';
+    const includeStats = opts?.includeStats !== undefined ? !!opts.includeStats : settings.backupIncludeStats !== false;
+    const listeningStats = includeStats && ctx.stats ? ctx.stats.readStatsStore() : null;
     return createBackup({
       appVersion: APP_VERSION, exportedAt: Date.now(), settings,
-      userLists: readBackupProfile(userListsPath, null), library: readBackupLibrary()
+      userLists: readBackupProfile(userListsPath, null), library: readBackupLibrary(),
+      listeningStats
     }, backupOptions);
   }
 
@@ -119,13 +122,17 @@ function registerBackupThemeIpc(ctx) {
       { path: settingsPath, value: nextSettings, pretty: true },
       { path: userListsPath, value: nextLists }
     ]);
+    let nextStats = null;
+    if (ctx.stats && payload.listeningStats) {
+      nextStats = await ctx.stats.mergeIncomingStats(payload.listeningStats, mode);
+    }
     applySavedSettings(nextSettings);
     if (current.dlyrLocked !== nextSettings.dlyrLocked) desktopLyric.applyLock(nextSettings.dlyrLocked);
     const keysChanged = current.globalKeys !== nextSettings.globalKeys
       || Object.keys(DEFAULT_KEY_MAP).some(id => current.keyMap[id] !== nextSettings.keyMap[id]);
     const keyRegistration = keysChanged ? registerKeys(nextSettings.globalKeys
       ? Object.entries(nextSettings.keyMap).filter(([, accel]) => accel).map(([id, accel]) => ({ id, accel })) : [], true) : null;
-    const result = { ok: true, mode, settings: nextSettings, userLists: nextLists, summary: backupSummary(payload) };
+    const result = { ok: true, mode, settings: nextSettings, userLists: nextLists, stats: nextStats, summary: backupSummary(payload) };
     send('backup:imported', { ...result, keyRegistration });
     return result;
   }
@@ -332,7 +339,7 @@ function registerBackupThemeIpc(ctx) {
         .some(file => localPathKey(file) === localPathKey(path.resolve(filePath)))) {
         throw new Error('请选择其他备份文件位置');
       }
-      const data = await exportBackup();
+      const data = await exportBackup(opts);
       writeJSONBatch([{ path: filePath, value: data, pretty: true }]);
       return { ok: true, filePath, summary: backupSummary(data) };
     } catch (error) { return backupError(error); }

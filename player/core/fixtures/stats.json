@@ -1,0 +1,7735 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "有效播放：不足 5 秒拒绝",
+      "operation": "isValidPlay",
+      "args": [
+        4.9,
+        8
+      ],
+      "expected": false
+    },
+    {
+      "name": "有效播放：短曲 20 秒听满 50% 通过",
+      "operation": "isValidPlay",
+      "args": [
+        10,
+        20
+      ],
+      "expected": true
+    },
+    {
+      "name": "有效播放：短曲 20 秒听 9 秒拒绝",
+      "operation": "isValidPlay",
+      "args": [
+        9,
+        20
+      ],
+      "expected": false
+    },
+    {
+      "name": "有效播放：长曲听满 30 秒通过",
+      "operation": "isValidPlay",
+      "args": [
+        30,
+        240
+      ],
+      "expected": true
+    },
+    {
+      "name": "有效播放：长曲听 29 秒拒绝",
+      "operation": "isValidPlay",
+      "args": [
+        29,
+        240
+      ],
+      "expected": false
+    },
+    {
+      "name": "有效播放：未知时长听满 30 秒通过",
+      "operation": "isValidPlay",
+      "args": [
+        30,
+        0
+      ],
+      "expected": true
+    },
+    {
+      "name": "有效播放：未知时长听 29 秒拒绝",
+      "operation": "isValidPlay",
+      "args": [
+        29,
+        0
+      ],
+      "expected": false
+    },
+    {
+      "name": "有效播放：负数拒绝",
+      "operation": "isValidPlay",
+      "args": [
+        -5,
+        100
+      ],
+      "expected": false
+    },
+    {
+      "name": "来源识别：前缀优先于 source",
+      "operation": "normalizeSource",
+      "args": [
+        "local",
+        "ne:12345"
+      ],
+      "expected": "netease"
+    },
+    {
+      "name": "来源识别：qq 归一化为 qqapp",
+      "operation": "normalizeSource",
+      "args": [
+        "qq",
+        ""
+      ],
+      "expected": "qqapp"
+    },
+    {
+      "name": "来源识别：navidrome 与 webdav 前缀",
+      "operation": "normalizeSource",
+      "args": [
+        "",
+        "nd:99"
+      ],
+      "expected": "navidrome"
+    },
+    {
+      "name": "来源识别：lan 前缀",
+      "operation": "normalizeSource",
+      "args": [
+        "",
+        "lan:abc"
+      ],
+      "expected": "lan"
+    },
+    {
+      "name": "哈希确定性：中英与表情 UTF-8",
+      "operation": "fnv1a32",
+      "args": [
+        "晴天-周杰伦🎵"
+      ],
+      "expected": "cfdd9950"
+    },
+    {
+      "name": "事件清洗：本地绝对路径自动脱敏",
+      "operation": "normalizeEvent",
+      "args": [
+        {
+          "trackKey": "C:\\\\Users\\\\Alice\\\\Music\\\\晴天.flac",
+          "title": "晴天",
+          "artist": "周杰伦",
+          "album": "叶惠美",
+          "source": "local",
+          "playedAt": 1734700000000,
+          "listenedSec": 180.6,
+          "durationSec": 269.4,
+          "hiRes": true,
+          "lossless": false,
+          "codec": "flac",
+          "device": "windows"
+        }
+      ],
+      "expected": {
+        "id": "windows:1734700000000:26adad89",
+        "trackKey": "local:anon_d93f9302",
+        "title": "晴天",
+        "artist": "周杰伦",
+        "album": "叶惠美",
+        "source": "local",
+        "playedAt": 1734700000000,
+        "listenedSec": 181,
+        "durationSec": 269,
+        "hiRes": true,
+        "lossless": true,
+        "codec": "FLAC",
+        "device": "windows"
+      }
+    },
+    {
+      "name": "事件清洗：私有 HTTP 地址自动脱敏且拒绝 data URI",
+      "operation": "normalizeEvent",
+      "args": [
+        {
+          "trackKey": "https://user:secret@nas.local/music/a.flac",
+          "title": "data:image/png;base64,AAA",
+          "artist": "测试",
+          "album": "",
+          "source": "webdav",
+          "playedAt": 1734700100000,
+          "listenedSec": 45,
+          "durationSec": 200,
+          "hiRes": false,
+          "lossless": true,
+          "codec": "flac",
+          "device": "android"
+        }
+      ],
+      "expected": {
+        "id": "android:1734700100000:7ec3673a",
+        "trackKey": "wd:anon_b7a03105",
+        "title": "未知曲目",
+        "artist": "测试",
+        "album": "",
+        "source": "webdav",
+        "playedAt": 1734700100000,
+        "listenedSec": 45,
+        "durationSec": 200,
+        "hiRes": false,
+        "lossless": true,
+        "codec": "FLAC",
+        "device": "android"
+      }
+    },
+    {
+      "name": "事件清洗：无效短播放返回 null",
+      "operation": "normalizeEvent",
+      "args": [
+        {
+          "trackKey": "ne:123",
+          "title": "短试听",
+          "playedAt": 1734700200000,
+          "listenedSec": 12,
+          "durationSec": 240
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "本地日历：UTC+8 跨日零点",
+      "operation": "localDateParts",
+      "args": [
+        1797784200000,
+        480
+      ],
+      "expected": {
+        "year": 2026,
+        "month": 12,
+        "day": 21,
+        "dayIndex": 20808,
+        "hour": 0,
+        "weekday": 0,
+        "dateKey": "2026-12-21"
+      }
+    },
+    {
+      "name": "本地日历：闰年 2 月 29 日",
+      "operation": "localDateParts",
+      "args": [
+        1709208000000,
+        0
+      ],
+      "expected": {
+        "year": 2024,
+        "month": 2,
+        "day": 29,
+        "dayIndex": 19782,
+        "hour": 12,
+        "weekday": 3,
+        "dateKey": "2024-02-29"
+      }
+    },
+    {
+      "name": "本地日历：跨年 2026-12-31 23:59 UTC+8",
+      "operation": "localDateParts",
+      "args": [
+        1798732740000,
+        480
+      ],
+      "expected": {
+        "year": 2026,
+        "month": 12,
+        "day": 31,
+        "dayIndex": 20818,
+        "hour": 23,
+        "weekday": 3,
+        "dateKey": "2026-12-31"
+      }
+    },
+    {
+      "name": "幂等合并：双端与 5 秒防抖窗口合并",
+      "operation": "mergeStats",
+      "args": [
+        {
+          "version": 1,
+          "updatedAt": 1000,
+          "events": [
+            {
+              "id": "w1",
+              "trackKey": "ne:1",
+              "title": "晴天",
+              "artist": "周杰伦",
+              "album": "",
+              "source": "netease",
+              "playedAt": 1734700000000,
+              "listenedSec": 120,
+              "durationSec": 269,
+              "device": "windows"
+            },
+            {
+              "id": "w2",
+              "trackKey": "ne:2",
+              "title": "七里香",
+              "artist": "周杰伦",
+              "album": "七里香",
+              "source": "netease",
+              "playedAt": 1734700300000,
+              "listenedSec": 200,
+              "durationSec": 299,
+              "device": "windows"
+            }
+          ]
+        },
+        {
+          "version": 1,
+          "updatedAt": 2000,
+          "events": [
+            {
+              "id": "w1_dup",
+              "trackKey": "ne:1",
+              "title": "晴天",
+              "artist": "周杰伦",
+              "album": "叶惠美",
+              "source": "netease",
+              "playedAt": 1734700003000,
+              "listenedSec": 269,
+              "durationSec": 269,
+              "hiRes": true,
+              "device": "windows"
+            },
+            {
+              "id": "a1",
+              "trackKey": "ne:1",
+              "title": "晴天",
+              "artist": "周杰伦",
+              "album": "叶惠美",
+              "source": "netease",
+              "playedAt": 1734700002000,
+              "listenedSec": 180,
+              "durationSec": 269,
+              "device": "android"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "version": 1,
+        "updatedAt": 1734700300000,
+        "events": [
+          {
+            "id": "w2",
+            "trackKey": "ne:2",
+            "title": "七里香",
+            "artist": "周杰伦",
+            "album": "七里香",
+            "source": "netease",
+            "playedAt": 1734700300000,
+            "listenedSec": 200,
+            "durationSec": 299,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "",
+            "device": "windows"
+          },
+          {
+            "id": "a1",
+            "trackKey": "ne:1",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1734700002000,
+            "listenedSec": 180,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "",
+            "device": "android"
+          },
+          {
+            "id": "w1",
+            "trackKey": "ne:1",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1734700000000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "",
+            "device": "windows"
+          }
+        ]
+      }
+    },
+    {
+      "name": "统计聚合：空列表",
+      "operation": "aggregateStats",
+      "args": [
+        [],
+        {
+          "range": "all",
+          "nowMs": 1797778800000,
+          "tzOffsetMin": 480
+        }
+      ],
+      "expected": {
+        "range": "all",
+        "year": 2026,
+        "totalPlays": 0,
+        "totalSec": 0,
+        "uniqueTracks": 0,
+        "uniqueArtists": 0,
+        "uniqueAlbums": 0,
+        "activeDays": 0,
+        "currentStreak": 0,
+        "longestStreak": 0,
+        "hiResPlays": 0,
+        "hiResSec": 0,
+        "hiResRatio": 0,
+        "losslessPlays": 0,
+        "losslessSec": 0,
+        "losslessRatio": 0,
+        "peakHour": -1,
+        "firstPlayedAt": 0,
+        "lastPlayedAt": 0,
+        "hourly": [
+          {
+            "hour": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 12,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 13,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 14,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 15,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 16,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 17,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 18,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 19,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 20,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 21,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 22,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 23,
+            "plays": 0,
+            "sec": 0
+          }
+        ],
+        "weekdays": [
+          {
+            "weekday": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 6,
+            "plays": 0,
+            "sec": 0
+          }
+        ],
+        "monthly": [
+          {
+            "month": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 12,
+            "plays": 0,
+            "sec": 0
+          }
+        ],
+        "heatmap": [
+          {
+            "date": "2026-09-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          }
+        ],
+        "sources": [],
+        "topTracks": [],
+        "topArtists": [],
+        "topAlbums": [],
+        "badges": [],
+        "persona": "暂无听歌记录"
+      }
+    },
+    {
+      "name": "统计聚合：全部范围全指标与徽章画像",
+      "operation": "aggregateStats",
+      "args": [
+        [
+          {
+            "id": "w1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777000000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w2",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797693300000,
+            "listenedSec": 200,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w3",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1797609000000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a2",
+            "trackKey": "bil:BV1xx411c7mD:1",
+            "title": "夜航星",
+            "artist": "不才",
+            "album": "",
+            "source": "bilibili",
+            "playedAt": 1797441000000,
+            "listenedSec": 180,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "AAC",
+            "device": "android"
+          },
+          {
+            "id": "w4",
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qq",
+            "playedAt": 1797380400000,
+            "listenedSec": 259,
+            "durationSec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a3",
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "playedAt": 1797343500000,
+            "listenedSec": 326,
+            "durationSec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w5",
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "playedAt": 1797253200000,
+            "listenedSec": 250,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w6",
+            "trackKey": "wd:track_99",
+            "title": "稻香",
+            "artist": "周杰伦",
+            "album": "魔杰座",
+            "source": "webdav",
+            "playedAt": 1796167800000,
+            "listenedSec": 223,
+            "durationSec": 223,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a4",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1781535600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w7",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1762862400000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          }
+        ],
+        {
+          "range": "all",
+          "nowMs": 1797778800000,
+          "tzOffsetMin": 480,
+          "topLimit": 5
+        }
+      ],
+      "expected": {
+        "range": "all",
+        "year": 2026,
+        "totalPlays": 11,
+        "totalSec": 2630,
+        "uniqueTracks": 7,
+        "uniqueArtists": 6,
+        "uniqueAlbums": 6,
+        "activeDays": 10,
+        "currentStreak": 7,
+        "longestStreak": 7,
+        "hiResPlays": 5,
+        "hiResSec": 1180,
+        "hiResRatio": 0.4545,
+        "losslessPlays": 10,
+        "losslessSec": 2450,
+        "losslessRatio": 0.9091,
+        "peakHour": 22,
+        "firstPlayedAt": 1762862400000,
+        "lastPlayedAt": 1797777600000,
+        "hourly": [
+          {
+            "hour": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 1,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "hour": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 7,
+            "plays": 1,
+            "sec": 223
+          },
+          {
+            "hour": 8,
+            "plays": 1,
+            "sec": 259
+          },
+          {
+            "hour": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 12,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 13,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 14,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 15,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 16,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 17,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 18,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 19,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 20,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "hour": 21,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "hour": 22,
+            "plays": 3,
+            "sec": 762
+          },
+          {
+            "hour": 23,
+            "plays": 3,
+            "sec": 687
+          }
+        ],
+        "weekdays": [
+          {
+            "weekday": 0,
+            "plays": 2,
+            "sec": 468
+          },
+          {
+            "weekday": 1,
+            "plays": 2,
+            "sec": 595
+          },
+          {
+            "weekday": 2,
+            "plays": 2,
+            "sec": 482
+          },
+          {
+            "weekday": 3,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "weekday": 4,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "weekday": 5,
+            "plays": 1,
+            "sec": 200
+          },
+          {
+            "weekday": 6,
+            "plays": 2,
+            "sec": 436
+          }
+        ],
+        "monthly": [
+          {
+            "month": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 6,
+            "plays": 1,
+            "sec": 218
+          },
+          {
+            "month": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 11,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "month": 12,
+            "plays": 9,
+            "sec": 2143
+          }
+        ],
+        "heatmap": [
+          {
+            "date": "2026-09-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-02",
+            "plays": 1,
+            "sec": 223,
+            "level": 3
+          },
+          {
+            "date": "2026-12-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-14",
+            "plays": 1,
+            "sec": 250,
+            "level": 3
+          },
+          {
+            "date": "2026-12-15",
+            "plays": 1,
+            "sec": 326,
+            "level": 3
+          },
+          {
+            "date": "2026-12-16",
+            "plays": 1,
+            "sec": 259,
+            "level": 3
+          },
+          {
+            "date": "2026-12-17",
+            "plays": 1,
+            "sec": 180,
+            "level": 2
+          },
+          {
+            "date": "2026-12-18",
+            "plays": 1,
+            "sec": 269,
+            "level": 3
+          },
+          {
+            "date": "2026-12-19",
+            "plays": 1,
+            "sec": 200,
+            "level": 2
+          },
+          {
+            "date": "2026-12-20",
+            "plays": 2,
+            "sec": 436,
+            "level": 4
+          }
+        ],
+        "sources": [
+          {
+            "source": "local",
+            "plays": 4,
+            "sec": 854,
+            "ratio": 0.3247
+          },
+          {
+            "source": "netease",
+            "plays": 2,
+            "sec": 538,
+            "ratio": 0.2046
+          },
+          {
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "ratio": 0.124
+          },
+          {
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "ratio": 0.0985
+          },
+          {
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "ratio": 0.0951
+          },
+          {
+            "source": "webdav",
+            "plays": 1,
+            "sec": 223,
+            "ratio": 0.0848
+          },
+          {
+            "source": "bilibili",
+            "plays": 1,
+            "sec": 180,
+            "ratio": 0.0684
+          }
+        ],
+        "topTracks": [
+          {
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "plays": 4,
+            "sec": 854,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797777600000
+          },
+          {
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "plays": 2,
+            "sec": 538,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797609000000
+          },
+          {
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797343500000
+          },
+          {
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797380400000
+          },
+          {
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797253200000
+          }
+        ],
+        "topArtists": [
+          {
+            "artist": "Nckik",
+            "plays": 4,
+            "sec": 854,
+            "trackCount": 1
+          },
+          {
+            "artist": "周杰伦",
+            "plays": 3,
+            "sec": 761,
+            "trackCount": 2
+          },
+          {
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "topAlbums": [
+          {
+            "album": "Afterglow",
+            "artist": "Nckik",
+            "plays": 4,
+            "sec": 854,
+            "trackCount": 1
+          },
+          {
+            "album": "叶惠美",
+            "artist": "周杰伦",
+            "plays": 2,
+            "sec": 538,
+            "trackCount": 1
+          },
+          {
+            "album": "乐与怒",
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "album": "What Going On",
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "album": "安和桥北",
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "badges": [
+          {
+            "id": "hi-res",
+            "title": "Hi-Res 发烧友",
+            "subtitle": "母带级占比 45%"
+          },
+          {
+            "id": "night-owl",
+            "title": "深夜漫游者",
+            "subtitle": "深夜听歌占比 62%"
+          },
+          {
+            "id": "repeater",
+            "title": "单曲循环爱好者",
+            "subtitle": "「落日回声」播了 4 次"
+          },
+          {
+            "id": "multi-source",
+            "title": "跨源探索者",
+            "subtitle": "横跨 7 个音源"
+          }
+        ],
+        "persona": "深夜 Hi-Res 鉴赏家"
+      }
+    },
+    {
+      "name": "统计聚合：近 7 天范围",
+      "operation": "aggregateStats",
+      "args": [
+        [
+          {
+            "id": "w1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777000000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w2",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797693300000,
+            "listenedSec": 200,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w3",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1797609000000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a2",
+            "trackKey": "bil:BV1xx411c7mD:1",
+            "title": "夜航星",
+            "artist": "不才",
+            "album": "",
+            "source": "bilibili",
+            "playedAt": 1797441000000,
+            "listenedSec": 180,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "AAC",
+            "device": "android"
+          },
+          {
+            "id": "w4",
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qq",
+            "playedAt": 1797380400000,
+            "listenedSec": 259,
+            "durationSec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a3",
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "playedAt": 1797343500000,
+            "listenedSec": 326,
+            "durationSec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w5",
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "playedAt": 1797253200000,
+            "listenedSec": 250,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w6",
+            "trackKey": "wd:track_99",
+            "title": "稻香",
+            "artist": "周杰伦",
+            "album": "魔杰座",
+            "source": "webdav",
+            "playedAt": 1796167800000,
+            "listenedSec": 223,
+            "durationSec": 223,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a4",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1781535600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w7",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1762862400000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          }
+        ],
+        {
+          "range": "7d",
+          "nowMs": 1797778800000,
+          "tzOffsetMin": 480,
+          "topLimit": 5
+        }
+      ],
+      "expected": {
+        "range": "7d",
+        "year": 2026,
+        "totalPlays": 8,
+        "totalSec": 1920,
+        "uniqueTracks": 6,
+        "uniqueArtists": 6,
+        "uniqueAlbums": 5,
+        "activeDays": 7,
+        "currentStreak": 7,
+        "longestStreak": 7,
+        "hiResPlays": 4,
+        "hiResSec": 962,
+        "hiResRatio": 0.5,
+        "losslessPlays": 7,
+        "losslessSec": 1740,
+        "losslessRatio": 0.875,
+        "peakHour": 22,
+        "firstPlayedAt": 1797253200000,
+        "lastPlayedAt": 1797777600000,
+        "hourly": [
+          {
+            "hour": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 1,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "hour": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 8,
+            "plays": 1,
+            "sec": 259
+          },
+          {
+            "hour": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 12,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 13,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 14,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 15,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 16,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 17,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 18,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 19,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 20,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 21,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "hour": 22,
+            "plays": 3,
+            "sec": 762
+          },
+          {
+            "hour": 23,
+            "plays": 2,
+            "sec": 469
+          }
+        ],
+        "weekdays": [
+          {
+            "weekday": 0,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "weekday": 1,
+            "plays": 1,
+            "sec": 326
+          },
+          {
+            "weekday": 2,
+            "plays": 1,
+            "sec": 259
+          },
+          {
+            "weekday": 3,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "weekday": 4,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "weekday": 5,
+            "plays": 1,
+            "sec": 200
+          },
+          {
+            "weekday": 6,
+            "plays": 2,
+            "sec": 436
+          }
+        ],
+        "monthly": [
+          {
+            "month": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 12,
+            "plays": 8,
+            "sec": 1920
+          }
+        ],
+        "heatmap": [
+          {
+            "date": "2026-09-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-14",
+            "plays": 1,
+            "sec": 250,
+            "level": 3
+          },
+          {
+            "date": "2026-12-15",
+            "plays": 1,
+            "sec": 326,
+            "level": 3
+          },
+          {
+            "date": "2026-12-16",
+            "plays": 1,
+            "sec": 259,
+            "level": 3
+          },
+          {
+            "date": "2026-12-17",
+            "plays": 1,
+            "sec": 180,
+            "level": 2
+          },
+          {
+            "date": "2026-12-18",
+            "plays": 1,
+            "sec": 269,
+            "level": 3
+          },
+          {
+            "date": "2026-12-19",
+            "plays": 1,
+            "sec": 200,
+            "level": 2
+          },
+          {
+            "date": "2026-12-20",
+            "plays": 2,
+            "sec": 436,
+            "level": 4
+          }
+        ],
+        "sources": [
+          {
+            "source": "local",
+            "plays": 3,
+            "sec": 636,
+            "ratio": 0.3313
+          },
+          {
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "ratio": 0.1698
+          },
+          {
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "ratio": 0.1401
+          },
+          {
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "ratio": 0.1349
+          },
+          {
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "ratio": 0.1302
+          },
+          {
+            "source": "bilibili",
+            "plays": 1,
+            "sec": 180,
+            "ratio": 0.0938
+          }
+        ],
+        "topTracks": [
+          {
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "plays": 3,
+            "sec": 636,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797777600000
+          },
+          {
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797343500000
+          },
+          {
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797609000000
+          },
+          {
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797380400000
+          },
+          {
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797253200000
+          }
+        ],
+        "topArtists": [
+          {
+            "artist": "Nckik",
+            "plays": 3,
+            "sec": 636,
+            "trackCount": 1
+          },
+          {
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "artist": "周杰伦",
+            "plays": 1,
+            "sec": 269,
+            "trackCount": 1
+          },
+          {
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "topAlbums": [
+          {
+            "album": "Afterglow",
+            "artist": "Nckik",
+            "plays": 3,
+            "sec": 636,
+            "trackCount": 1
+          },
+          {
+            "album": "乐与怒",
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "album": "叶惠美",
+            "artist": "周杰伦",
+            "plays": 1,
+            "sec": 269,
+            "trackCount": 1
+          },
+          {
+            "album": "What Going On",
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "album": "安和桥北",
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "badges": [
+          {
+            "id": "hi-res",
+            "title": "Hi-Res 发烧友",
+            "subtitle": "母带级占比 50%"
+          },
+          {
+            "id": "night-owl",
+            "title": "深夜漫游者",
+            "subtitle": "深夜听歌占比 73%"
+          },
+          {
+            "id": "repeater",
+            "title": "单曲循环爱好者",
+            "subtitle": "「落日回声」播了 3 次"
+          },
+          {
+            "id": "multi-source",
+            "title": "跨源探索者",
+            "subtitle": "横跨 6 个音源"
+          }
+        ],
+        "persona": "深夜 Hi-Res 鉴赏家"
+      }
+    },
+    {
+      "name": "统计聚合：本月范围",
+      "operation": "aggregateStats",
+      "args": [
+        [
+          {
+            "id": "w1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777000000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w2",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797693300000,
+            "listenedSec": 200,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w3",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1797609000000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a2",
+            "trackKey": "bil:BV1xx411c7mD:1",
+            "title": "夜航星",
+            "artist": "不才",
+            "album": "",
+            "source": "bilibili",
+            "playedAt": 1797441000000,
+            "listenedSec": 180,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "AAC",
+            "device": "android"
+          },
+          {
+            "id": "w4",
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qq",
+            "playedAt": 1797380400000,
+            "listenedSec": 259,
+            "durationSec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a3",
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "playedAt": 1797343500000,
+            "listenedSec": 326,
+            "durationSec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w5",
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "playedAt": 1797253200000,
+            "listenedSec": 250,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w6",
+            "trackKey": "wd:track_99",
+            "title": "稻香",
+            "artist": "周杰伦",
+            "album": "魔杰座",
+            "source": "webdav",
+            "playedAt": 1796167800000,
+            "listenedSec": 223,
+            "durationSec": 223,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a4",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1781535600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w7",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1762862400000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          }
+        ],
+        {
+          "range": "month",
+          "nowMs": 1797778800000,
+          "tzOffsetMin": 480,
+          "topLimit": 5
+        }
+      ],
+      "expected": {
+        "range": "month",
+        "year": 2026,
+        "totalPlays": 9,
+        "totalSec": 2143,
+        "uniqueTracks": 7,
+        "uniqueArtists": 6,
+        "uniqueAlbums": 6,
+        "activeDays": 8,
+        "currentStreak": 7,
+        "longestStreak": 7,
+        "hiResPlays": 4,
+        "hiResSec": 962,
+        "hiResRatio": 0.4444,
+        "losslessPlays": 8,
+        "losslessSec": 1963,
+        "losslessRatio": 0.8889,
+        "peakHour": 22,
+        "firstPlayedAt": 1796167800000,
+        "lastPlayedAt": 1797777600000,
+        "hourly": [
+          {
+            "hour": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 1,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "hour": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 7,
+            "plays": 1,
+            "sec": 223
+          },
+          {
+            "hour": 8,
+            "plays": 1,
+            "sec": 259
+          },
+          {
+            "hour": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 12,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 13,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 14,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 15,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 16,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 17,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 18,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 19,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 20,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 21,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "hour": 22,
+            "plays": 3,
+            "sec": 762
+          },
+          {
+            "hour": 23,
+            "plays": 2,
+            "sec": 469
+          }
+        ],
+        "weekdays": [
+          {
+            "weekday": 0,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "weekday": 1,
+            "plays": 1,
+            "sec": 326
+          },
+          {
+            "weekday": 2,
+            "plays": 2,
+            "sec": 482
+          },
+          {
+            "weekday": 3,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "weekday": 4,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "weekday": 5,
+            "plays": 1,
+            "sec": 200
+          },
+          {
+            "weekday": 6,
+            "plays": 2,
+            "sec": 436
+          }
+        ],
+        "monthly": [
+          {
+            "month": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 12,
+            "plays": 9,
+            "sec": 2143
+          }
+        ],
+        "heatmap": [
+          {
+            "date": "2026-09-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-02",
+            "plays": 1,
+            "sec": 223,
+            "level": 3
+          },
+          {
+            "date": "2026-12-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-14",
+            "plays": 1,
+            "sec": 250,
+            "level": 3
+          },
+          {
+            "date": "2026-12-15",
+            "plays": 1,
+            "sec": 326,
+            "level": 3
+          },
+          {
+            "date": "2026-12-16",
+            "plays": 1,
+            "sec": 259,
+            "level": 3
+          },
+          {
+            "date": "2026-12-17",
+            "plays": 1,
+            "sec": 180,
+            "level": 2
+          },
+          {
+            "date": "2026-12-18",
+            "plays": 1,
+            "sec": 269,
+            "level": 3
+          },
+          {
+            "date": "2026-12-19",
+            "plays": 1,
+            "sec": 200,
+            "level": 2
+          },
+          {
+            "date": "2026-12-20",
+            "plays": 2,
+            "sec": 436,
+            "level": 4
+          }
+        ],
+        "sources": [
+          {
+            "source": "local",
+            "plays": 3,
+            "sec": 636,
+            "ratio": 0.2968
+          },
+          {
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "ratio": 0.1521
+          },
+          {
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "ratio": 0.1255
+          },
+          {
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "ratio": 0.1209
+          },
+          {
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "ratio": 0.1167
+          },
+          {
+            "source": "webdav",
+            "plays": 1,
+            "sec": 223,
+            "ratio": 0.1041
+          },
+          {
+            "source": "bilibili",
+            "plays": 1,
+            "sec": 180,
+            "ratio": 0.084
+          }
+        ],
+        "topTracks": [
+          {
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "plays": 3,
+            "sec": 636,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797777600000
+          },
+          {
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797343500000
+          },
+          {
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797609000000
+          },
+          {
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797380400000
+          },
+          {
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797253200000
+          }
+        ],
+        "topArtists": [
+          {
+            "artist": "Nckik",
+            "plays": 3,
+            "sec": 636,
+            "trackCount": 1
+          },
+          {
+            "artist": "周杰伦",
+            "plays": 2,
+            "sec": 492,
+            "trackCount": 2
+          },
+          {
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "topAlbums": [
+          {
+            "album": "Afterglow",
+            "artist": "Nckik",
+            "plays": 3,
+            "sec": 636,
+            "trackCount": 1
+          },
+          {
+            "album": "乐与怒",
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "album": "叶惠美",
+            "artist": "周杰伦",
+            "plays": 1,
+            "sec": 269,
+            "trackCount": 1
+          },
+          {
+            "album": "What Going On",
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "album": "安和桥北",
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "badges": [
+          {
+            "id": "hi-res",
+            "title": "Hi-Res 发烧友",
+            "subtitle": "母带级占比 44%"
+          },
+          {
+            "id": "night-owl",
+            "title": "深夜漫游者",
+            "subtitle": "深夜听歌占比 66%"
+          },
+          {
+            "id": "repeater",
+            "title": "单曲循环爱好者",
+            "subtitle": "「落日回声」播了 3 次"
+          },
+          {
+            "id": "multi-source",
+            "title": "跨源探索者",
+            "subtitle": "横跨 7 个音源"
+          }
+        ],
+        "persona": "深夜 Hi-Res 鉴赏家"
+      }
+    },
+    {
+      "name": "统计聚合：2026 年度报告",
+      "operation": "aggregateStats",
+      "args": [
+        [
+          {
+            "id": "w1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777000000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w2",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797693300000,
+            "listenedSec": 200,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w3",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1797609000000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a2",
+            "trackKey": "bil:BV1xx411c7mD:1",
+            "title": "夜航星",
+            "artist": "不才",
+            "album": "",
+            "source": "bilibili",
+            "playedAt": 1797441000000,
+            "listenedSec": 180,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "AAC",
+            "device": "android"
+          },
+          {
+            "id": "w4",
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qq",
+            "playedAt": 1797380400000,
+            "listenedSec": 259,
+            "durationSec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a3",
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "playedAt": 1797343500000,
+            "listenedSec": 326,
+            "durationSec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w5",
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "playedAt": 1797253200000,
+            "listenedSec": 250,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w6",
+            "trackKey": "wd:track_99",
+            "title": "稻香",
+            "artist": "周杰伦",
+            "album": "魔杰座",
+            "source": "webdav",
+            "playedAt": 1796167800000,
+            "listenedSec": 223,
+            "durationSec": 223,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a4",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1781535600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w7",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1762862400000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          }
+        ],
+        {
+          "range": "year",
+          "year": 2026,
+          "nowMs": 1797778800000,
+          "tzOffsetMin": 480,
+          "topLimit": 5
+        }
+      ],
+      "expected": {
+        "range": "year",
+        "year": 2026,
+        "totalPlays": 10,
+        "totalSec": 2361,
+        "uniqueTracks": 7,
+        "uniqueArtists": 6,
+        "uniqueAlbums": 6,
+        "activeDays": 9,
+        "currentStreak": 7,
+        "longestStreak": 7,
+        "hiResPlays": 5,
+        "hiResSec": 1180,
+        "hiResRatio": 0.5,
+        "losslessPlays": 9,
+        "losslessSec": 2181,
+        "losslessRatio": 0.9,
+        "peakHour": 22,
+        "firstPlayedAt": 1781535600000,
+        "lastPlayedAt": 1797777600000,
+        "hourly": [
+          {
+            "hour": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 1,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "hour": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 7,
+            "plays": 1,
+            "sec": 223
+          },
+          {
+            "hour": 8,
+            "plays": 1,
+            "sec": 259
+          },
+          {
+            "hour": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 12,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 13,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 14,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 15,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 16,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 17,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 18,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 19,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 20,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 21,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "hour": 22,
+            "plays": 3,
+            "sec": 762
+          },
+          {
+            "hour": 23,
+            "plays": 3,
+            "sec": 687
+          }
+        ],
+        "weekdays": [
+          {
+            "weekday": 0,
+            "plays": 2,
+            "sec": 468
+          },
+          {
+            "weekday": 1,
+            "plays": 1,
+            "sec": 326
+          },
+          {
+            "weekday": 2,
+            "plays": 2,
+            "sec": 482
+          },
+          {
+            "weekday": 3,
+            "plays": 1,
+            "sec": 180
+          },
+          {
+            "weekday": 4,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "weekday": 5,
+            "plays": 1,
+            "sec": 200
+          },
+          {
+            "weekday": 6,
+            "plays": 2,
+            "sec": 436
+          }
+        ],
+        "monthly": [
+          {
+            "month": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 6,
+            "plays": 1,
+            "sec": 218
+          },
+          {
+            "month": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 12,
+            "plays": 9,
+            "sec": 2143
+          }
+        ],
+        "heatmap": [
+          {
+            "date": "2026-09-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-02",
+            "plays": 1,
+            "sec": 223,
+            "level": 3
+          },
+          {
+            "date": "2026-12-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-14",
+            "plays": 1,
+            "sec": 250,
+            "level": 3
+          },
+          {
+            "date": "2026-12-15",
+            "plays": 1,
+            "sec": 326,
+            "level": 3
+          },
+          {
+            "date": "2026-12-16",
+            "plays": 1,
+            "sec": 259,
+            "level": 3
+          },
+          {
+            "date": "2026-12-17",
+            "plays": 1,
+            "sec": 180,
+            "level": 2
+          },
+          {
+            "date": "2026-12-18",
+            "plays": 1,
+            "sec": 269,
+            "level": 3
+          },
+          {
+            "date": "2026-12-19",
+            "plays": 1,
+            "sec": 200,
+            "level": 2
+          },
+          {
+            "date": "2026-12-20",
+            "plays": 2,
+            "sec": 436,
+            "level": 4
+          }
+        ],
+        "sources": [
+          {
+            "source": "local",
+            "plays": 4,
+            "sec": 854,
+            "ratio": 0.3617
+          },
+          {
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "ratio": 0.1381
+          },
+          {
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "ratio": 0.1139
+          },
+          {
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "ratio": 0.1097
+          },
+          {
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "ratio": 0.1059
+          },
+          {
+            "source": "webdav",
+            "plays": 1,
+            "sec": 223,
+            "ratio": 0.0945
+          },
+          {
+            "source": "bilibili",
+            "plays": 1,
+            "sec": 180,
+            "ratio": 0.0762
+          }
+        ],
+        "topTracks": [
+          {
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "plays": 4,
+            "sec": 854,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797777600000
+          },
+          {
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797343500000
+          },
+          {
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797609000000
+          },
+          {
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qqapp",
+            "plays": 1,
+            "sec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797380400000
+          },
+          {
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797253200000
+          }
+        ],
+        "topArtists": [
+          {
+            "artist": "Nckik",
+            "plays": 4,
+            "sec": 854,
+            "trackCount": 1
+          },
+          {
+            "artist": "周杰伦",
+            "plays": 2,
+            "sec": 492,
+            "trackCount": 2
+          },
+          {
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "topAlbums": [
+          {
+            "album": "Afterglow",
+            "artist": "Nckik",
+            "plays": 4,
+            "sec": 854,
+            "trackCount": 1
+          },
+          {
+            "album": "乐与怒",
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "album": "叶惠美",
+            "artist": "周杰伦",
+            "plays": 1,
+            "sec": 269,
+            "trackCount": 1
+          },
+          {
+            "album": "What Going On",
+            "artist": "陈奕迅",
+            "plays": 1,
+            "sec": 259,
+            "trackCount": 1
+          },
+          {
+            "album": "安和桥北",
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "badges": [
+          {
+            "id": "hi-res",
+            "title": "Hi-Res 发烧友",
+            "subtitle": "母带级占比 50%"
+          },
+          {
+            "id": "night-owl",
+            "title": "深夜漫游者",
+            "subtitle": "深夜听歌占比 69%"
+          },
+          {
+            "id": "repeater",
+            "title": "单曲循环爱好者",
+            "subtitle": "「落日回声」播了 4 次"
+          },
+          {
+            "id": "multi-source",
+            "title": "跨源探索者",
+            "subtitle": "横跨 7 个音源"
+          }
+        ],
+        "persona": "深夜 Hi-Res 鉴赏家"
+      }
+    },
+    {
+      "name": "统计聚合：2025 历史年份",
+      "operation": "aggregateStats",
+      "args": [
+        [
+          {
+            "id": "w1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777000000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w2",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797693300000,
+            "listenedSec": 200,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w3",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1797609000000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a2",
+            "trackKey": "bil:BV1xx411c7mD:1",
+            "title": "夜航星",
+            "artist": "不才",
+            "album": "",
+            "source": "bilibili",
+            "playedAt": 1797441000000,
+            "listenedSec": 180,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "AAC",
+            "device": "android"
+          },
+          {
+            "id": "w4",
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qq",
+            "playedAt": 1797380400000,
+            "listenedSec": 259,
+            "durationSec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a3",
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "playedAt": 1797343500000,
+            "listenedSec": 326,
+            "durationSec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w5",
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "playedAt": 1797253200000,
+            "listenedSec": 250,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w6",
+            "trackKey": "wd:track_99",
+            "title": "稻香",
+            "artist": "周杰伦",
+            "album": "魔杰座",
+            "source": "webdav",
+            "playedAt": 1796167800000,
+            "listenedSec": 223,
+            "durationSec": 223,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a4",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1781535600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w7",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1762862400000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          }
+        ],
+        {
+          "range": "year",
+          "year": 2025,
+          "nowMs": 1797778800000,
+          "tzOffsetMin": 480,
+          "topLimit": 5
+        }
+      ],
+      "expected": {
+        "range": "year",
+        "year": 2025,
+        "totalPlays": 1,
+        "totalSec": 269,
+        "uniqueTracks": 1,
+        "uniqueArtists": 1,
+        "uniqueAlbums": 1,
+        "activeDays": 1,
+        "currentStreak": 0,
+        "longestStreak": 1,
+        "hiResPlays": 0,
+        "hiResSec": 0,
+        "hiResRatio": 0,
+        "losslessPlays": 1,
+        "losslessSec": 269,
+        "losslessRatio": 1,
+        "peakHour": 20,
+        "firstPlayedAt": 1762862400000,
+        "lastPlayedAt": 1762862400000,
+        "hourly": [
+          {
+            "hour": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 12,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 13,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 14,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 15,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 16,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 17,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 18,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 19,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 20,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "hour": 21,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 22,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 23,
+            "plays": 0,
+            "sec": 0
+          }
+        ],
+        "weekdays": [
+          {
+            "weekday": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 1,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "weekday": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 6,
+            "plays": 0,
+            "sec": 0
+          }
+        ],
+        "monthly": [
+          {
+            "month": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 11,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "month": 12,
+            "plays": 0,
+            "sec": 0
+          }
+        ],
+        "heatmap": [
+          {
+            "date": "2025-10-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-10-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-11",
+            "plays": 1,
+            "sec": 269,
+            "level": 4
+          },
+          {
+            "date": "2025-11-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-11-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2025-12-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          }
+        ],
+        "sources": [
+          {
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "ratio": 1
+          }
+        ],
+        "topTracks": [
+          {
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "plays": 1,
+            "sec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1762862400000
+          }
+        ],
+        "topArtists": [
+          {
+            "artist": "周杰伦",
+            "plays": 1,
+            "sec": 269,
+            "trackCount": 1
+          }
+        ],
+        "topAlbums": [
+          {
+            "album": "叶惠美",
+            "artist": "周杰伦",
+            "plays": 1,
+            "sec": 269,
+            "trackCount": 1
+          }
+        ],
+        "badges": [],
+        "persona": "无损声场守望者"
+      }
+    },
+    {
+      "name": "统计聚合：隐私过滤隐藏曲目与音源",
+      "operation": "aggregateStats",
+      "args": [
+        [
+          {
+            "id": "w1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777000000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w2",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797777600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a1",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1797693300000,
+            "listenedSec": 200,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w3",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1797609000000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a2",
+            "trackKey": "bil:BV1xx411c7mD:1",
+            "title": "夜航星",
+            "artist": "不才",
+            "album": "",
+            "source": "bilibili",
+            "playedAt": 1797441000000,
+            "listenedSec": 180,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": false,
+            "codec": "AAC",
+            "device": "android"
+          },
+          {
+            "id": "w4",
+            "trackKey": "qq:001abc",
+            "title": "富士山下",
+            "artist": "陈奕迅",
+            "album": "What Going On",
+            "source": "qq",
+            "playedAt": 1797380400000,
+            "listenedSec": 259,
+            "durationSec": 259,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a3",
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "playedAt": 1797343500000,
+            "listenedSec": 326,
+            "durationSec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w5",
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "playedAt": 1797253200000,
+            "listenedSec": 250,
+            "durationSec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "w6",
+            "trackKey": "wd:track_99",
+            "title": "稻香",
+            "artist": "周杰伦",
+            "album": "魔杰座",
+            "source": "webdav",
+            "playedAt": 1796167800000,
+            "listenedSec": 223,
+            "durationSec": 223,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          },
+          {
+            "id": "a4",
+            "trackKey": "local:aaa111",
+            "title": "落日回声",
+            "artist": "Nckik",
+            "album": "Afterglow",
+            "source": "local",
+            "playedAt": 1781535600000,
+            "listenedSec": 218,
+            "durationSec": 218,
+            "hiRes": true,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "android"
+          },
+          {
+            "id": "w7",
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "playedAt": 1762862400000,
+            "listenedSec": 269,
+            "durationSec": 269,
+            "hiRes": false,
+            "lossless": true,
+            "codec": "FLAC",
+            "device": "windows"
+          }
+        ],
+        {
+          "range": "all",
+          "nowMs": 1797778800000,
+          "tzOffsetMin": 480,
+          "topLimit": 5,
+          "hiddenTracks": [
+            "local:aaa111"
+          ],
+          "hiddenSources": [
+            "bilibili",
+            "qqapp"
+          ]
+        }
+      ],
+      "expected": {
+        "range": "all",
+        "year": 2026,
+        "totalPlays": 5,
+        "totalSec": 1337,
+        "uniqueTracks": 4,
+        "uniqueArtists": 3,
+        "uniqueAlbums": 4,
+        "activeDays": 5,
+        "currentStreak": 0,
+        "longestStreak": 2,
+        "hiResPlays": 1,
+        "hiResSec": 326,
+        "hiResRatio": 0.2,
+        "losslessPlays": 5,
+        "losslessSec": 1337,
+        "losslessRatio": 1,
+        "peakHour": 22,
+        "firstPlayedAt": 1762862400000,
+        "lastPlayedAt": 1797609000000,
+        "hourly": [
+          {
+            "hour": 0,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 7,
+            "plays": 1,
+            "sec": 223
+          },
+          {
+            "hour": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 11,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 12,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 13,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 14,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 15,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 16,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 17,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 18,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 19,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "hour": 20,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "hour": 21,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "hour": 22,
+            "plays": 1,
+            "sec": 326
+          },
+          {
+            "hour": 23,
+            "plays": 1,
+            "sec": 269
+          }
+        ],
+        "weekdays": [
+          {
+            "weekday": 0,
+            "plays": 1,
+            "sec": 250
+          },
+          {
+            "weekday": 1,
+            "plays": 2,
+            "sec": 595
+          },
+          {
+            "weekday": 2,
+            "plays": 1,
+            "sec": 223
+          },
+          {
+            "weekday": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 4,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "weekday": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "weekday": 6,
+            "plays": 0,
+            "sec": 0
+          }
+        ],
+        "monthly": [
+          {
+            "month": 1,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 2,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 3,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 4,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 5,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 6,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 7,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 8,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 9,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 10,
+            "plays": 0,
+            "sec": 0
+          },
+          {
+            "month": 11,
+            "plays": 1,
+            "sec": 269
+          },
+          {
+            "month": 12,
+            "plays": 4,
+            "sec": 1068
+          }
+        ],
+        "heatmap": [
+          {
+            "date": "2026-09-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-09-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-10-31",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-02",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-14",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-15",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-18",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-21",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-22",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-23",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-24",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-25",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-26",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-27",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-28",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-29",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-11-30",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-01",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-02",
+            "plays": 1,
+            "sec": 223,
+            "level": 3
+          },
+          {
+            "date": "2026-12-03",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-04",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-05",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-06",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-07",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-08",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-09",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-10",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-11",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-12",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-13",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-14",
+            "plays": 1,
+            "sec": 250,
+            "level": 4
+          },
+          {
+            "date": "2026-12-15",
+            "plays": 1,
+            "sec": 326,
+            "level": 4
+          },
+          {
+            "date": "2026-12-16",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-17",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-18",
+            "plays": 1,
+            "sec": 269,
+            "level": 4
+          },
+          {
+            "date": "2026-12-19",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          },
+          {
+            "date": "2026-12-20",
+            "plays": 0,
+            "sec": 0,
+            "level": 0
+          }
+        ],
+        "sources": [
+          {
+            "source": "netease",
+            "plays": 2,
+            "sec": 538,
+            "ratio": 0.4024
+          },
+          {
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "ratio": 0.2438
+          },
+          {
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "ratio": 0.187
+          },
+          {
+            "source": "webdav",
+            "plays": 1,
+            "sec": 223,
+            "ratio": 0.1668
+          }
+        ],
+        "topTracks": [
+          {
+            "trackKey": "ne:186016",
+            "title": "晴天",
+            "artist": "周杰伦",
+            "album": "叶惠美",
+            "source": "netease",
+            "plays": 2,
+            "sec": 538,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797609000000
+          },
+          {
+            "trackKey": "kg:0123456789abcdef0123456789abcdef",
+            "title": "海阔天空",
+            "artist": "Beyond",
+            "album": "乐与怒",
+            "source": "kugou",
+            "plays": 1,
+            "sec": 326,
+            "hiRes": true,
+            "lossless": true,
+            "lastPlayedAt": 1797343500000
+          },
+          {
+            "trackKey": "nd:song_42",
+            "title": "安和桥",
+            "artist": "宋冬野",
+            "album": "安和桥北",
+            "source": "navidrome",
+            "plays": 1,
+            "sec": 250,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1797253200000
+          },
+          {
+            "trackKey": "wd:track_99",
+            "title": "稻香",
+            "artist": "周杰伦",
+            "album": "魔杰座",
+            "source": "webdav",
+            "plays": 1,
+            "sec": 223,
+            "hiRes": false,
+            "lossless": true,
+            "lastPlayedAt": 1796167800000
+          }
+        ],
+        "topArtists": [
+          {
+            "artist": "周杰伦",
+            "plays": 3,
+            "sec": 761,
+            "trackCount": 2
+          },
+          {
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          }
+        ],
+        "topAlbums": [
+          {
+            "album": "叶惠美",
+            "artist": "周杰伦",
+            "plays": 2,
+            "sec": 538,
+            "trackCount": 1
+          },
+          {
+            "album": "乐与怒",
+            "artist": "Beyond",
+            "plays": 1,
+            "sec": 326,
+            "trackCount": 1
+          },
+          {
+            "album": "安和桥北",
+            "artist": "宋冬野",
+            "plays": 1,
+            "sec": 250,
+            "trackCount": 1
+          },
+          {
+            "album": "魔杰座",
+            "artist": "周杰伦",
+            "plays": 1,
+            "sec": 223,
+            "trackCount": 1
+          }
+        ],
+        "badges": [
+          {
+            "id": "lossless",
+            "title": "无损原教旨",
+            "subtitle": "无损占比 100%"
+          },
+          {
+            "id": "night-owl",
+            "title": "深夜漫游者",
+            "subtitle": "深夜听歌占比 45%"
+          },
+          {
+            "id": "repeater",
+            "title": "单曲循环爱好者",
+            "subtitle": "「晴天」播了 2 次"
+          },
+          {
+            "id": "multi-source",
+            "title": "跨源探索者",
+            "subtitle": "横跨 4 个音源"
+          }
+        ],
+        "persona": "深夜情绪漫游者"
+      }
+    },
+    {
+      "name": "时长格式化：零秒",
+      "operation": "formatDurationText",
+      "args": [
+        0
+      ],
+      "expected": "0 分钟"
+    },
+    {
+      "name": "时长格式化：不足一分钟",
+      "operation": "formatDurationText",
+      "args": [
+        45
+      ],
+      "expected": "< 1 分钟"
+    },
+    {
+      "name": "时长格式化：整一分钟",
+      "operation": "formatDurationText",
+      "args": [
+        60
+      ],
+      "expected": "1 分钟"
+    },
+    {
+      "name": "时长格式化：59 分钟",
+      "operation": "formatDurationText",
+      "args": [
+        3599
+      ],
+      "expected": "59 分钟"
+    },
+    {
+      "name": "时长格式化：整一小时",
+      "operation": "formatDurationText",
+      "args": [
+        3600
+      ],
+      "expected": "1 小时"
+    },
+    {
+      "name": "时长格式化：一小时半",
+      "operation": "formatDurationText",
+      "args": [
+        5400
+      ],
+      "expected": "1 小时 30 分钟"
+    }
+  ]
+}

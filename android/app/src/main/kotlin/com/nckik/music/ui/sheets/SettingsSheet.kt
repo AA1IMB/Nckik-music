@@ -80,6 +80,7 @@ import com.nckik.music.audio.sungColorPresets
 import com.nckik.music.audio.unsungColorPresets
 import com.nckik.music.core.CORE_ALGO_VERSION
 import com.nckik.music.core.CustomTheme
+import com.nckik.music.core.ListeningStats
 import com.nckik.music.core.RhythmConfig
 import com.nckik.music.data.AppSettingsState
 import com.nckik.music.data.AppUpdater
@@ -190,6 +191,9 @@ fun SettingsSheet(
     appUpdateState: AppUpdateUiState,
     appUpdateActions: AppUpdateActions,
     libraryModel: MainViewModel,
+    listeningStats: ListeningStats.StatsStore,
+    onOpenStats: () -> Unit,
+    onClearStats: () -> Unit,
     onBrowse: (Boolean) -> Unit,
     onOpenLanTransfer: () -> Unit,
     onDismiss: () -> Unit,
@@ -262,6 +266,13 @@ fun SettingsSheet(
                             UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
                         }
                         Category.Storage -> {
+                            StatsStorageSection(
+                                stats = listeningStats,
+                                includeInBackup = settings.backupIncludeStats,
+                                onOpenStats = onOpenStats,
+                                onToggleIncludeInBackup = { checked -> onUpdate { it.copy(backupIncludeStats = checked) } },
+                                onClearStats = onClearStats,
+                            )
                             ActionRow("电脑局域网串流与遥控", NckikIcons.QrCode, onOpenLanTransfer)
                             ActionRow("私有曲库 · Navidrome / WebDAV", NckikIcons.Folder,
                                 { onBrowse(settings.webdav.enabled && !settings.navidrome.enabled) })
@@ -846,6 +857,37 @@ private fun LiveUpdatesPermissionButton() {
 }
 
 @Composable
+private fun StatsStorageSection(
+    stats: ListeningStats.StatsStore,
+    includeInBackup: Boolean,
+    onOpenStats: () -> Unit,
+    onToggleIncludeInBackup: (Boolean) -> Unit,
+    onClearStats: () -> Unit,
+) {
+    val tokens = LocalNckikTheme.current
+    var confirmingClear by rememberSaveable { mutableStateOf(false) }
+    val totalSec = remember(stats.events) { stats.events.sumOf { it.listenedSec.toLong() } }
+    val summary = if (stats.events.isEmpty()) "尚无记录 · 单曲收听满 30 秒或 50% 自动记录"
+    else "已记录 ${stats.events.size} 次有效播放 · 累计 ${ListeningStats.formatDurationText(totalSec)}"
+    GlassSection("本地隐私听歌统计", "100% 本地存储 · 零云端上报") {
+        Text(summary, style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+        ActionRow("查看听歌统计与视觉年报", NckikIcons.BarChart, onOpenStats)
+        SwitchRow("备份与局域网互传包含统计", includeInBackup, onToggleIncludeInBackup)
+        if (confirmingClear) {
+            Text("确定清空全部本地听歌统计？不影响红心收藏与歌单。", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+            Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
+                GlassButton(onClick = { confirmingClear = false; onClearStats() }) { Text("确认清空") }
+                GlassTextButton(onClick = { confirmingClear = false }) { Text("取消") }
+            }
+        } else {
+            GlassTextButton(onClick = { confirmingClear = true }, enabled = stats.events.isNotEmpty()) {
+                Text("清空听歌统计")
+            }
+        }
+    }
+}
+
+@Composable
 private fun StorageSettings(
     folders: List<String>,
     scanning: Boolean,
@@ -885,7 +927,7 @@ private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) 
         Text("Nckik's music", style = MaterialTheme.typography.titleMedium)
         GlassBadge(BuildConfig.VERSION_NAME, tinted = true)
         Text("共享核心 $CORE_ALGO_VERSION", color = tokens.ctl)
-        GlassBadge("8 组跨端对齐测试向量", tinted = true)
+        GlassBadge("10 组跨端对齐测试向量", tinted = true)
     }
     GlassSection("软件更新") {
         val openReleases = { actions.onOpenUrl(AppUpdater.RELEASES_URL) }

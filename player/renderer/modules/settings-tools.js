@@ -40,7 +40,8 @@ async function applyAfterBackupFlush(action) {
 
 function formatBackupSummary(info) {
   return '版本 ' + info.appVersion + ' · ' + new Date(info.exportedAt).toLocaleString()
-    + ' · 红心 ' + info.favorites + ' 首 · 自建歌单 ' + info.playlists + ' 个 · 设置 ' + info.settingsKeys + ' 项';
+    + ' · 红心 ' + info.favorites + ' 首 · 自建歌单 ' + info.playlists + ' 个 · 设置 ' + info.settingsKeys + ' 项'
+    + (info.statsEvents ? ' · 听歌统计 ' + info.statsEvents + ' 条' : '');
 }
 
 function applyImportedBackup(result) {
@@ -60,6 +61,9 @@ function applyImportedBackup(result) {
   if ((old.playPos?.at || 0) > (S.settings.playPos?.at || 0)) S.settings.playPos = old.playPos;
   S.settings.playMode = migratePlayMode(S.settings);
   installUserLists(result.userLists);
+  if (result.stats && typeof applyMergedStatsFromBackup === 'function') applyMergedStatsFromBackup(result.stats);
+  const chkStats = $('#chkBackupStats');
+  if (chkStats) chkStats.checked = S.settings.backupIncludeStats !== false;
   closePlaylistPicker();
   if (S.srcMode === 'custom' && !activePlaylist()) setSource('local');
   else renderLibrary();
@@ -126,7 +130,8 @@ function bindBackup() {
   };
   $('#btnBackupExport').onclick = () => run(async () => {
     await flushBackupChanges();
-    const result = await window.api.exportBackup();
+    const includeStats = $('#chkBackupStats') ? !!$('#chkBackupStats').checked : S.settings.backupIncludeStats !== false;
+    const result = await window.api.exportBackup({ includeStats });
     if (result.canceled) return;
     if (!result.ok) throw new Error('导出失败：' + result.error);
     status.textContent = '已导出 ' + result.filePath.split(/[\\/]/).pop();

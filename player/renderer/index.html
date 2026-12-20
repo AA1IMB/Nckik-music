@@ -284,6 +284,7 @@
     <div class="lib-quick" id="libQuick" role="group" aria-label="跨源曲库">
       <button type="button" class="sleep-chip" data-qsrc="fav" aria-pressed="false" title="按 F 收藏当前曲目"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.7C4.1 11.1 2 8.9 2 6.1A3.3 3.3 0 0 1 5.3 2.8c1.1 0 2.1.5 2.7 1.4.6-.9 1.6-1.4 2.7-1.4A3.3 3.3 0 0 1 14 6.1c0 2.8-2.1 5-6 7.6z"/></svg> 红心收藏 <span class="lib-quick-count">0</span></button>
       <button type="button" class="sleep-chip" data-qsrc="recent" aria-pressed="false">最近播放 <span class="lib-quick-count">0</span></button>
+      <button type="button" class="sleep-chip" id="btnOpenStats" title="100% 本地隐私听歌统计与视觉年报"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V8.2M8 13V3.2M13 13V5.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg> 听歌统计</button>
       <button type="button" class="sleep-chip" data-qsrc="private" aria-pressed="false" hidden>私有曲库</button>
     </div>
     <div class="lib-custom" id="libCustomBar">
@@ -758,6 +759,29 @@
             </div>
           </div>
 
+          <div class="lbl" id="secStats">本地隐私听歌统计</div>
+          <div class="group">
+            <div class="line col">
+              <div class="k">听歌档案与视觉年报<small id="statsStorageSummary">尚无有效播放记录 · 单曲收听满 30 秒或 50% 自动记录（100% 本地）</small></div>
+              <div class="authrow backup-actions">
+                <button type="button" class="ghost" id="btnStatsFromSet">查看听歌统计</button>
+                <button type="button" class="ghost" id="btnStatsCardFromSet">生成视觉年报</button>
+                <button type="button" class="ghost mini" id="btnStatsClear">清空统计</button>
+              </div>
+              <div class="pl-ask backup-confirm" id="statsClearAsk" hidden>
+                <div>确定清空全部本地听歌统计记录？此操作不可撤销（不影响红心收藏与自建歌单）。</div>
+                <div class="authrow backup-actions">
+                  <button type="button" class="ghost" id="btnStatsClearYes">确认清空</button>
+                  <button type="button" class="ghost" id="btnStatsClearNo">取消</button>
+                </div>
+              </div>
+            </div>
+            <label class="line">
+              <span class="k">跨端备份与局域网互传时包含听歌统计<small>仅包含脱敏曲目指纹与播放时长，双端导入自动幂等去重合并</small></span>
+              <input class="setting-checkbox" type="checkbox" id="chkBackupStats" checked>
+            </label>
+          </div>
+
           <div class="lbl" id="secBackup">数据备份与迁移</div>
           <div class="group">
             <div class="line col">
@@ -910,6 +934,115 @@
   <div class="mini-prog"><i id="miniFill"></i></div>
 </div>
 
+<dialog id="statsModal" aria-labelledby="statsModalTitle">
+  <header class="stats-head">
+    <div class="stats-head-left">
+      <strong id="statsModalTitle">听歌统计</strong>
+      <span class="stats-privacy-pill">100% 本地离线 · 零云端上报</span>
+    </div>
+    <div class="stats-head-controls">
+      <div class="seg theme-seg compact" id="statsModeSeg" role="group" aria-label="统计视图">
+        <button type="button" class="on" data-mode="dashboard" aria-pressed="true">数据看板</button>
+        <button type="button" data-mode="card" aria-pressed="false">视觉年报</button>
+      </div>
+      <button type="button" class="x" id="btnStatsClose" aria-label="关闭听歌统计"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+    </div>
+  </header>
+  <div class="stats-toolbar">
+    <div class="seg theme-seg compact" id="statsRangeSeg" role="group" aria-label="时间范围">
+      <button type="button" data-range="7d" aria-pressed="false">近 7 天</button>
+      <button type="button" data-range="month" aria-pressed="false">本月</button>
+      <button type="button" data-range="year" aria-pressed="false">今年</button>
+      <button type="button" class="on" data-range="all" aria-pressed="true">全部</button>
+    </div>
+    <select class="vin stats-year-sel" id="statsYearSel" aria-label="选择年份" hidden></select>
+    <button type="button" class="ghost mini" id="btnStatsPrivacy">隐私筛选</button>
+    <button type="button" class="ghost mini" id="btnStatsPrivacyReset" hidden>恢复全部</button>
+  </div>
+  <div class="stats-privacy-panel" id="statsPrivacyPanel" hidden>
+    <div id="statsPrivacyHint"></div>
+    <div class="stats-privacy-chips" id="statsPrivacySources"></div>
+  </div>
+  <div class="stats-body">
+    <section id="statsDashPane">
+      <div class="stats-hero">
+        <div>
+          <div class="stats-persona" id="statsPersona">暂无听歌记录</div>
+          <div class="stats-range-sub" id="statsRangeSummary"></div>
+        </div>
+        <div class="stats-badges" id="statsBadges"></div>
+      </div>
+      <div class="stats-kpis">
+        <div class="stats-kpi"><span>累计时长</span><strong id="stTotalTime">0 分钟</strong><small id="stTotalSub">0 首曲目 · 0 位歌手</small></div>
+        <div class="stats-kpi"><span>有效播放</span><strong id="stTotalPlays">0 次</strong><small>≥ 30 秒或 ≥ 50% 计入</small></div>
+        <div class="stats-kpi"><span>连续听歌</span><strong id="stStreak">0 天</strong><small id="stStreakSub">最长连续 0 天</small></div>
+        <div class="stats-kpi"><span>Hi-Res 占比</span><strong id="stHiRes">0%</strong><small id="stHiResSub">无损占比 0%</small></div>
+      </div>
+      <div class="stats-charts-grid">
+        <div class="stats-card">
+          <div class="stats-card-title">24 小时听歌节律</div>
+          <canvas id="statsHourlyCanvas" class="stats-canvas-hourly" role="img" aria-label="24 小时听歌时长分布曲线"></canvas>
+        </div>
+        <div class="stats-card">
+          <div class="stats-card-title"><span>12 周听歌热力图</span><small id="statsHeatTip">悬停方格查看每日详情</small></div>
+          <canvas id="statsHeatCanvas" class="stats-canvas-heat" role="img" aria-label="近 12 周听歌活跃度热力图"></canvas>
+        </div>
+      </div>
+      <div class="stats-bottom-grid">
+        <div class="stats-card">
+          <div class="stats-card-title">跨音源足迹</div>
+          <div id="statsSourcesList"></div>
+        </div>
+        <div class="stats-card">
+          <div class="stats-card-title">
+            <span>热门榜单</span>
+            <div class="seg theme-seg compact" id="statsRankSeg" role="group" aria-label="榜单分类">
+              <button type="button" class="on" data-rank="tracks" aria-pressed="true">曲目</button>
+              <button type="button" data-rank="artists" aria-pressed="false">歌手</button>
+              <button type="button" data-rank="albums" aria-pressed="false">专辑</button>
+            </div>
+          </div>
+          <div class="stats-rank-list" id="statsRankList"></div>
+        </div>
+      </div>
+    </section>
+    <section id="statsCardPane" hidden>
+      <div class="stats-card-layout">
+        <div class="stats-card-preview">
+          <canvas id="statsShareCanvas" data-aspect="portrait" role="img" aria-label="视觉年报分享图预览"></canvas>
+        </div>
+        <div class="stats-card-controls">
+          <div class="stats-ctrl-block">
+            <div class="lbl">视觉风格</div>
+            <div class="seg theme-seg" id="statsCardStyleSeg" role="group" aria-label="年报风格">
+              <button type="button" class="on" data-style="frosted" aria-pressed="true">毛玻璃</button>
+              <button type="button" data-style="liquid" aria-pressed="false">液态玻璃</button>
+              <button type="button" data-style="dark" aria-pressed="false">暗夜典藏</button>
+            </div>
+          </div>
+          <div class="stats-ctrl-block">
+            <div class="lbl">画幅尺寸</div>
+            <div class="seg theme-seg" id="statsCardAspectSeg" role="group" aria-label="年报尺寸">
+              <button type="button" class="on" data-aspect="portrait" aria-pressed="true">竖版 1080×1920</button>
+              <button type="button" data-aspect="square" aria-pressed="false">方形 1080×1080</button>
+            </div>
+          </div>
+          <div class="stats-ctrl-block">
+            <div class="lbl">分享图隐私选项</div>
+            <label class="stats-check"><input type="checkbox" id="chkCardHideSources"> 隐藏音源分布条</label>
+            <label class="stats-check"><input type="checkbox" id="chkCardHideTitles"> 隐藏具体曲名与歌手名</label>
+          </div>
+          <div class="stats-export-actions">
+            <button type="button" class="ghost" id="btnStatsExportPng">保存高清 PNG</button>
+            <button type="button" class="ghost" id="btnStatsCopyPng">复制到剪贴板</button>
+          </div>
+          <div class="v dim" id="statsCardStatus" role="status">100% 本地离线渲染，不上传任何图片或记录</div>
+        </div>
+      </div>
+    </section>
+  </div>
+</dialog>
+
 <div class="scrim" id="scrim"></div>
 <div class="toast" id="toast"></div>
 
@@ -922,6 +1055,7 @@
 <script src="../core/palette.js"></script>
 <script src="../core/theme.js"></script>
 <script src="../core/cue.js"></script>
+<script src="../core/stats.js"></script>
 <script src="../core/playlist-codec.js"></script>
 <script src="accpanel.js"></script>
 <script src="settings-m7.js"></script>
@@ -932,6 +1066,7 @@
 <script src="modules/playlists.js"></script>
 <script src="modules/online-sources.js"></script>
 <script src="modules/playback-engine.js"></script>
+<script src="modules/stats-view.js"></script>
 <script src="modules/settings-shell.js"></script>
 <script src="modules/settings-tools.js"></script>
 <script src="app.js"></script>

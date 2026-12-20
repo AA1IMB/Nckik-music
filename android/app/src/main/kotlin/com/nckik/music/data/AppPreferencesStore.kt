@@ -7,6 +7,7 @@ import com.nckik.music.BuildConfig
 import com.nckik.music.audio.DesktopLyricConfig
 import com.nckik.music.audio.UnplayableTrackAction
 import com.nckik.music.core.CustomTheme
+import com.nckik.music.core.ListeningStats
 import com.nckik.music.core.PlaylistCodec
 import com.nckik.music.core.Queue
 import com.nckik.music.core.Theme
@@ -178,19 +179,83 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         write(LIBRARY, trackListSerializer, tracks)
     }
 
-    fun exportBackupJson(tracks: List<LocalTrack>, lyricBindings: JsonObject? = null): String = synchronized(lock) {
+    fun loadListeningStats(): ListeningStats.StatsStore = synchronized(lock) {
+        ListeningStats.normalizeStatsStore(read(LISTENING_STATS, ListeningStats.StatsStore.serializer()))
+    }
+
+    fun saveListeningStats(store: ListeningStats.StatsStore) = synchronized(lock) {
+        write(LISTENING_STATS, ListeningStats.StatsStore.serializer(), ListeningStats.normalizeStatsStore(store))
+    }
+
+    fun recordPlayEvent(event: ListeningStats.PlayEvent): ListeningStats.StatsStore = synchronized(lock) {
+        val current = loadListeningStats()
+        val incoming = ListeningStats.StatsStore(
+            version = ListeningStats.STATS_VERSION,
+            updatedAt = event.playedAt,
+            events = listOf(event),
+        )
+        val merged = ListeningStats.mergeStats(current, incoming)
+        write(LISTENING_STATS, ListeningStats.StatsStore.serializer(), merged)
+        merged
+    }
+
+    fun clearListeningStats(): ListeningStats.StatsStore = synchronized(lock) {
+        val empty = ListeningStats.StatsStore(
+            version = ListeningStats.STATS_VERSION,
+            updatedAt = System.currentTimeMillis(),
+            events = emptyList(),
+        )
+        write(LISTENING_STATS, ListeningStats.StatsStore.serializer(), empty)
+        empty
+    }
+
+    internal fun portableStatsKey(track: LocalTrack): String {
+        val id = track.id.trim()
+        val source = track.toOnlineTrack().sourceId
+        return when {
+            id.startsWith("ne:") || id.startsWith("bil:") || id.startsWith("qq:") || id.startsWith("kg:") -> id
+            id.startsWith("nd:") && id.length <= 120 -> id
+            id.startsWith("wd:") -> if (id.length <= 48 && '/' !in id && '\\' !in id) id
+                else "wd:" + sha256Hex(id).take(32)
+            id.startsWith("lan:") -> {
+                val basis = listOf(track.title, track.artist, track.album, Math.round(track.durationSec).toString()).joinToString("|")
+                "lan:" + sha256Hex(basis).take(32)
+            }
+            source == "local" || !track.isOnline -> PlaylistCodec.localBackupId(buildJsonObject {
+                put("path", track.id)
+                put("title", track.title)
+                put("artist", track.artist)
+                put("album", track.album)
+                put("duration", track.durationSec)
+            })
+            else -> id
+        }
+    }
+
+    private fun sha256Hex(text: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8))
+        .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+
+    fun exportBackupJson(
+        tracks: List<LocalTrack>,
+        lyricBindings: JsonObject? = null,
+        includeStats: Boolean? = null,
+    ): String = synchronized(lock) {
         val library = backupLibrary(tracks)
         val current = loadSettings()
         val baseSettings = toBackupSettings(current, PlaylistCodec.portableLyricOffsets(current.lyricOffsets, library))
         val settings = if (lyricBindings != null && lyricBindings.isNotEmpty()) {
             JsonObject(baseSettings + ("lyricBindings" to lyricBindings))
         } else baseSettings
+        val withStats = includeStats ?: current.backupIncludeStats
+        val stats = if (withStats) loadListeningStats() else null
         PlaylistCodec.createBackup(
             appVersion = BuildConfig.VERSION_NAME,
             exportedAt = System.currentTimeMillis(),
             settings = settings,
             userLists = loadUserLists(),
             library = library,
+            listeningStats = stats,
         ).toString()
     }
 
@@ -214,6 +279,14 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         val nextLists = PlaylistCodec.mergeUserLists(loadUserLists(), incomingLists)
         saveUserLists(nextLists)
         saveSettings(nextSettings)
+        val incomingStats = backup["listeningStats"]
+        if (incomingStats is JsonObject) {
+            val mergedStats = ListeningStats.mergeStats(
+                loadListeningStats(),
+                ListeningStats.normalizeStatsStore(incomingStats, ListeningStats.BACKUP_MAX_EVENTS),
+            )
+            saveListeningStats(mergedStats)
+        }
         val combinedBindings = linkedMapOf<String, JsonObject>()
         // 统一按 updatedAt 择新合并旧版 bilLyricBindings 与全来源 lyricBindings，避免较旧记录覆盖较新的清除/绑定。
         fun mergeSourceMap(source: JsonObject?) {
@@ -361,6 +434,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         const val ACCOUNTS_META = "accounts_meta.json"
         const val USER_LISTS = "user_lists.json"
         const val LIBRARY = "library_cache.json"
+        const val LISTENING_STATS = "listening_stats.json"
         val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true

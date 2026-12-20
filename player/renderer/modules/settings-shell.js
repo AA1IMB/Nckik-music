@@ -221,7 +221,10 @@ function showSettingsPane(secId) {
   const panes = $$('#popSet .set-pane');
   const target = panes.find(pane => pane.dataset.pane === secId);
   if (!target) return false;
-  if (secId === 'secCache') refreshLanStream?.();
+  if (secId === 'secCache') {
+    if (typeof refreshLanStream === 'function') refreshLanStream();
+    if (typeof refreshStatsStorageSummary === 'function') refreshStatsStorageSummary();
+  }
   if (secId !== 'secPlay') cancelKeyRecording();
   const focusedNav = $('#setNav button:focus');
   if (focusedNav && focusedNav.dataset.sec !== secId) focusedNav.blur();
@@ -269,7 +272,7 @@ const FALLBACK_SETTINGS = {
   bilAutoLyric: true, bilLyricBindings: {}, lyricBindings: {},
   usbExclusive: false, exclusiveDeviceId: '', gapless: false,
   peq: peqCore?.DEFAULT_PEQ_CONFIG,
-  replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true, watchDirs: [], autoSyncDirs: true, autoSourceFallback: false
+  replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true, watchDirs: [], autoSyncDirs: true, autoSourceFallback: false, backupIncludeStats: true
 };
 
 let saveTimer = null;
@@ -285,6 +288,7 @@ function saveSettings() {
 function flushSettings() {
   clearTimeout(saveTimer);
   sampleCurrentPlaybackHistory();
+  if (typeof finishStatsSession === 'function') finishStatsSession(true);
   clearTimeout(listsSaveTimer);
   if (S.listsDirty && !backupState.importing) {
     try { if (window.api.setUserListsSync(userListsSnapshot())) S.listsDirty = false; } catch {}
@@ -1628,6 +1632,7 @@ function bind() {
     lockLyricMotion();
   });
   window.addEventListener('beforeunload', flushSettings);
+  if (typeof bindStatsUi === 'function') bindStatsUi();
 
   window.api.onGlobalKey(id => {
     if (recordingKey || registeringKeys) return;

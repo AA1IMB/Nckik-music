@@ -1,0 +1,164 @@
+'use strict';
+
+const { ipcMain, dialog } = require('electron');
+const path = require('node:path');
+const fsp = require('node:fs/promises');
+const { createHash } = require('node:crypto');
+const { readJSON, writeJSON, writeJSONAsync, waitForJSONWrites } = require('../storage');
+const statsCore = require('../core/stats.js');
+const { localBackupId } = require('../core/playlist-codec.js');
+
+const MAX_EXPORT_IMAGE_BYTES = 16 * 1024 * 1024;
+const PNG_DATA_URL_RE = /^data:image\/png;base64,([A-Za-z0-9+/=\r\n]+)$/;
+const PATH_LIKE_RE = /[\\/]|^(?:[a-z]:|file:)/i;
+
+function sha256(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function createStatsIpc(ctx) {
+  const { statsPath } = ctx.paths;
+
+  function readStatsStore() {
+    return statsCore.normalizeStatsStore(readJSON(statsPath, null));
+  }
+
+  function sanitizeRawEvent(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const ev = { ...raw };
+    const candidateKey = typeof ev.trackKey === 'string' ? ev.trackKey : (typeof ev.path === 'string' ? ev.path : '');
+    if (PATH_LIKE_RE.test(candidateKey)) {
+      ev.trackKey = localBackupId({
+        path: candidateKey,
+        title: ev.title,
+        artist: ev.artist,
+        album: ev.album,
+        duration: ev.durationSec
+      }, sha256);
+      ev.source = 'local';
+    } else if (/^wd:/i.test(candidateKey) && candidateKey.length > 48) {
+      ev.trackKey = 'wd:' + sha256(candidateKey).slice(0, 32);
+      ev.source = 'webdav';
+    } else if (/^lan:/i.test(candidateKey)) {
+      const basis = [ev.title || '', ev.artist || '', ev.album || '', Math.round(Number(ev.durationSec) || 0)].join('|');
+      ev.trackKey = 'lan:' + sha256(basis).slice(0, 32);
+      ev.source = 'lan';
+    }
+    delete ev.path;
+    delete ev.localPath;
+    if (!ev.device) ev.device = 'windows';
+    return statsCore.normalizeEvent(ev);
+  }
+
+  async function recordEvent(raw) {
+    const clean = sanitizeRawEvent(raw);
+    if (!clean) return { ok: true, recorded: false };
+    await waitForJSONWrites([statsPath]);
+    const current = readStatsStore();
+    const next = statsCore.mergeStats(current, {
+      version: statsCore.STATS_VERSION,
+      updatedAt: clean.playedAt,
+      events: [clean]
+    });
+    await writeJSONAsync(statsPath, next, false);
+    return { ok: true, recorded: true, event: clean, totalEvents: next.events.length };
+  }
+
+  function recordEventSync(raw) {
+    const clean = sanitizeRawEvent(raw);
+    if (!clean) return false;
+    const current = readStatsStore();
+    const next = statsCore.mergeStats(current, {
+      version: statsCore.STATS_VERSION,
+      updatedAt: clean.playedAt,
+      events: [clean]
+    });
+    writeJSON(statsPath, next, false);
+    return true;
+  }
+
+  async function mergeIncomingStats(incoming, mode = 'merge') {
+    await waitForJSONWrites([statsPath]);
+    if (!incoming || !Array.isArray(incoming.events)) return readStatsStore();
+    const current = readStatsStore();
+    const next = mode === 'overwrite'
+      ? statsCore.normalizeStatsStore(incoming)
+      : statsCore.mergeStats(current, incoming);
+    await writeJSONAsync(statsPath, next, false);
+    return next;
+  }
+
+  async function clearStats() {
+    await waitForJSONWrites([statsPath]);
+    const empty = { version: statsCore.STATS_VERSION, updatedAt: Date.now(), events: [] };
+    await writeJSONAsync(statsPath, empty, false);
+    return empty;
+  }
+
+  function registerStatsIpc() {
+    ipcMain.handle('stats:get', async () => {
+      await waitForJSONWrites([statsPath]);
+      return readStatsStore();
+    });
+
+    ipcMain.handle('stats:record', async (_e, raw) => {
+      try { return await recordEvent(raw); }
+      catch (err) { return { ok: false, error: err?.message || '记录听歌统计失败' }; }
+    });
+
+    ipcMain.on('stats:record-sync', (e, raw) => {
+      try { e.returnValue = recordEventSync(raw); }
+      catch { e.returnValue = false; }
+    });
+
+    ipcMain.handle('stats:clear', async () => {
+      try { return { ok: true, store: await clearStats() }; }
+      catch (err) { return { ok: false, error: err?.message || '清空听歌统计失败' }; }
+    });
+
+    ipcMain.handle('stats:saveImage', async (_e, opts) => {
+      try {
+        const dataUrl = typeof opts?.dataUrl === 'string' ? opts.dataUrl : '';
+        const match = PNG_DATA_URL_RE.exec(dataUrl);
+        if (!match) return { ok: false, error: '无效的 PNG 图像数据' };
+        const bytes = Buffer.from(match[1], 'base64');
+        if (bytes.length < 32 || bytes.length > MAX_EXPORT_IMAGE_BYTES) {
+          return { ok: false, error: '导出图像大小超出限制' };
+        }
+        if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+          return { ok: false, error: '无效的 PNG 文件头' };
+        }
+        let filePath = typeof opts?.filePath === 'string' && path.isAbsolute(opts.filePath) ? opts.filePath : '';
+        if (!filePath) {
+          const defaultName = typeof opts?.fileName === 'string' && /^[A-Za-z0-9._-]{1,80}\.png$/i.test(opts.fileName)
+            ? opts.fileName
+            : 'nckik-listening-report.png';
+          const result = await dialog.showSaveDialog(ctx.win, {
+            title: '保存听歌年报分享图',
+            defaultPath: defaultName,
+            filters: [{ name: 'PNG 图片', extensions: ['png'] }]
+          });
+          if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+          filePath = result.filePath;
+          if (!filePath.toLowerCase().endsWith('.png')) filePath += '.png';
+        }
+        if (!filePath.toLowerCase().endsWith('.png')) return { ok: false, error: '请使用 .png 扩展名' };
+        await fsp.writeFile(filePath, bytes);
+        return { ok: true, filePath, bytes: bytes.length };
+      } catch (err) {
+        return { ok: false, error: err?.message || '保存分享图失败' };
+      }
+    });
+  }
+
+  return {
+    readStatsStore,
+    sanitizeRawEvent,
+    recordEvent,
+    mergeIncomingStats,
+    clearStats,
+    registerStatsIpc
+  };
+}
+
+module.exports = { createStatsIpc };

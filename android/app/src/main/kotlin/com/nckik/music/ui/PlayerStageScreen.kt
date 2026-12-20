@@ -135,6 +135,7 @@ import com.nckik.music.ui.sheets.SettingsActions
 import com.nckik.music.ui.sheets.SettingsSheet
 import com.nckik.music.ui.sheets.SleepTimerSheet
 import com.nckik.music.ui.sheets.SourceAccountSheet
+import com.nckik.music.ui.sheets.StatsReportSheet
 import com.nckik.music.ui.sheets.WebLoginPlatform
 import com.nckik.music.ui.sheets.WebViewLoginDialog
 import com.nckik.music.ui.sheets.countdownLabel
@@ -148,7 +149,7 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class StageOverlay { PeqSettings, PeqOutput, Queue, Settings, LanTransfer, Navidrome, WebDav, Output, SourceAccount, SleepTimer }
+private enum class StageOverlay { PeqSettings, PeqOutput, Queue, Settings, StatsReport, LanTransfer, Navidrome, WebDav, Output, SourceAccount, SleepTimer }
 
 @Composable
 fun PlayerStageScreen(
@@ -271,6 +272,7 @@ fun PlayerStageScreen(
             LibraryHomeScreen(
                 state = state,
                 viewModel = viewModel,
+                onStats = { overlay = StageOverlay.StatsReport },
                 onSettings = openSettings,
                 onLogin = openLogin,
                 onScan = settingsActions.onScan,
@@ -429,6 +431,9 @@ fun PlayerStageScreen(
                     onOpenUrl = viewModel::openUrl,
                 ),
                 libraryModel = viewModel,
+                listeningStats = state.listeningStats,
+                onOpenStats = { overlay = StageOverlay.StatsReport },
+                onClearStats = viewModel::clearListeningStats,
                 onBrowse = { overlay = if (it) StageOverlay.WebDav else StageOverlay.Navidrome },
                 onOpenLanTransfer = { overlay = StageOverlay.LanTransfer },
                 onDismiss = {
@@ -437,6 +442,15 @@ fun PlayerStageScreen(
                 },
             )
         }
+    }
+    if (overlay == StageOverlay.StatsReport) {
+        val customTypeface by viewModel.customTypeface.collectAsState()
+        StatsReportSheet(
+            statsStore = state.listeningStats,
+            customTypeface = customTypeface,
+            onNotify = viewModel::notify,
+            onDismiss = { overlay = null },
+        )
     }
     if (overlay == StageOverlay.Navidrome || overlay == StageOverlay.WebDav) {
         com.nckik.music.ui.sheets.PrivateLibrarySheet(viewModel, state.settings, overlay == StageOverlay.WebDav,

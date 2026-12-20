@@ -27,6 +27,7 @@ import android.media.AudioTrack
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import android.util.LruCache
 import androidx.annotation.MainThread
 import androidx.media3.common.AudioAttributes
@@ -60,9 +61,12 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.nckik.music.MainActivity
+import com.nckik.music.core.LibraryIndex
+import com.nckik.music.core.ListeningStats
 import com.nckik.music.core.ReplayGain
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.LocalLibraryScanner
+import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.data.LyricLine
 import com.nckik.music.sources.SourceRegistry
@@ -141,6 +145,18 @@ class PlaybackService : MediaSessionService() {
     private var desktopTrackId: String? = null
     private val historyWrites = Channel<LocalTrack>(Channel.UNLIMITED)
     private var recordedTrack: LocalTrack? = null
+    private class StatsSession(
+        val eventId: String,
+        val track: LocalTrack,
+        val startedAt: Long,
+        var listenedMs: Long = 0L,
+        var durationSec: Int = 0,
+        var lastAnchorElapsedMs: Long = 0L,
+        var lastCommittedSec: Int = 0,
+    )
+    private val statsWrites = Channel<ListeningStats.PlayEvent>(Channel.UNLIMITED)
+    private var statsSession: StatsSession? = null
+    private var statsTickJob: Job? = null
 
     // 每个在线媒体项都有独立 URI，预加载和音质重载不会覆盖其他媒体项的标签。
     private class StreamRequest(val track: LocalTrack, var qualityLabel: String = "")
@@ -177,6 +193,16 @@ class PlaybackService : MediaSessionService() {
                     historyRevision.value++
                 } catch (_: IOException) {
                     // 播放可继续，下一次播放仍会尝试写入历史。
+                }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            for (event in statsWrites) {
+                try {
+                    preferences.recordPlayEvent(event)
+                    statsRevision.value++
+                } catch (_: IOException) {
+                    // 统计写盘异常不阻塞音频播放。
                 }
             }
         }
@@ -299,13 +325,20 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                flushStatsSession(clear = true)
                 synchronized(streamRequests) { updateActiveStream(mediaItem) }
                 syncDesktopPlayback()
                 applyReplayGain()
+                if (player.isPlaying) startOrResumeStatsSession()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) refreshOutput()
+                if (isPlaying) {
+                    refreshOutput()
+                    startOrResumeStatsSession()
+                } else {
+                    pauseStatsSession()
+                }
                 syncDesktopPlayback()
                 updateRhythm()
             }
@@ -313,6 +346,7 @@ class PlaybackService : MediaSessionService() {
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
             ) {
+                statsSession?.lastAnchorElapsedMs = SystemClock.elapsedRealtime()
                 syncDesktopPlayback()
             }
 
@@ -518,6 +552,9 @@ class PlaybackService : MediaSessionService() {
         desktopLyricOverlay.destroy()
         islandPresenter.updateEnabled(false)
         processor.enabled = false
+        flushStatsSession(clear = true)
+        statsTickJob?.cancel()
+        statsWrites.close()
         historyWrites.close()
         scope.cancel()
         rhythmState.value = RhythmFrame.SILENT
@@ -531,6 +568,117 @@ class PlaybackService : MediaSessionService() {
         player.release()
         synchronized(cacheStore) { cacheStore.release() }
         super.onDestroy()
+    }
+
+    private fun buildStatsEvent(session: StatsSession): ListeningStats.PlayEvent? {
+        val track = session.track
+        val durationSec = session.durationSec.takeIf { it > 0 } ?: kotlin.math.round(track.durationSec).toInt().coerceAtLeast(0)
+        val listenedSec = (session.listenedMs / 1000L).toInt()
+        if (!ListeningStats.isValidPlay(listenedSec.toDouble(), durationSec.toDouble())) return null
+        val pathSnap = audioPathState.value
+        val qualityLabel = streamQualityLabelState.value
+        val sampleRate = if (track.sampleRate > 0) track.sampleRate else pathSnap.sourceSampleRateHz
+        val bitDepth = if (track.bitDepth > 0) track.bitDepth else pathSnap.sourceBitDepth
+        val codec = track.codec.ifBlank {
+            when {
+                qualityLabel.contains("FLAC", ignoreCase = true) -> "FLAC"
+                qualityLabel.contains("WAV", ignoreCase = true) -> "WAV"
+                qualityLabel.contains("ALAC", ignoreCase = true) -> "ALAC"
+                qualityLabel.contains("AAC", ignoreCase = true) -> "AAC"
+                qualityLabel.contains("MP3", ignoreCase = true) -> "MP3"
+                else -> ""
+            }
+        }.uppercase()
+        val trackMeta = mapOf<String, Any?>("sampleRate" to sampleRate, "bitDepth" to bitDepth, "codec" to codec)
+        val hiRes = qualityLabel.contains("Hi-Res", ignoreCase = true) || LibraryIndex.isHiResTrack(trackMeta)
+        val lossless = hiRes || qualityLabel.contains("无损") || LibraryIndex.isLosslessTrack(trackMeta)
+        val trackKey = preferences.portableStatsKey(track)
+        val source = ListeningStats.normalizeSource(track.toOnlineTrack().sourceId, trackKey)
+        return ListeningStats.normalizeEvent(
+            ListeningStats.PlayEvent(
+                id = session.eventId,
+                trackKey = trackKey,
+                title = track.title.ifBlank { "未知曲目" },
+                artist = track.artist,
+                album = track.album,
+                source = source,
+                playedAt = session.startedAt,
+                listenedSec = listenedSec,
+                durationSec = durationSec,
+                hiRes = hiRes,
+                lossless = lossless,
+                codec = codec,
+                device = "android",
+            ),
+        )
+    }
+
+    private fun sampleStatsElapsed(session: StatsSession) {
+        val now = SystemClock.elapsedRealtime()
+        if (session.lastAnchorElapsedMs > 0L) {
+            val delta = (now - session.lastAnchorElapsedMs).coerceIn(0L, 2_500L)
+            session.listenedMs += delta
+        }
+        session.lastAnchorElapsedMs = now
+        val playerDur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }?.let { (it / 1000L).toInt() } ?: 0
+        if (playerDur > 0) session.durationSec = playerDur
+    }
+
+    private fun commitStatsSession(session: StatsSession) {
+        val event = buildStatsEvent(session) ?: return
+        if (event.listenedSec <= session.lastCommittedSec) return
+        session.lastCommittedSec = event.listenedSec
+        statsWrites.trySend(event)
+    }
+
+    private fun startOrResumeStatsSession() {
+        val track = currentTrack() ?: return
+        val existing = statsSession
+        if (existing != null && existing.track.id != track.id) {
+            flushStatsSession(clear = true)
+        }
+        val active = statsSession ?: run {
+            val startedAt = System.currentTimeMillis()
+            val id = "and_${startedAt}_${ListeningStats.fnv1a32(track.id)}"
+            StatsSession(
+                eventId = id,
+                track = track,
+                startedAt = startedAt,
+                durationSec = kotlin.math.round(track.durationSec).toInt().coerceAtLeast(0),
+            ).also { statsSession = it }
+        }
+        active.lastAnchorElapsedMs = SystemClock.elapsedRealtime()
+        statsTickJob?.cancel()
+        statsTickJob = scope.launch {
+            while (isActive && player.isPlaying) {
+                delay(1_000L)
+                val current = statsSession ?: break
+                if (currentTrack()?.id != current.track.id) break
+                sampleStatsElapsed(current)
+                if (current.lastCommittedSec == 0) commitStatsSession(current)
+            }
+        }
+    }
+
+    private fun pauseStatsSession() {
+        statsTickJob?.cancel()
+        statsTickJob = null
+        val active = statsSession ?: return
+        sampleStatsElapsed(active)
+        active.lastAnchorElapsedMs = 0L
+        commitStatsSession(active)
+    }
+
+    private fun flushStatsSession(clear: Boolean) {
+        statsTickJob?.cancel()
+        statsTickJob = null
+        val active = statsSession ?: return
+        if (active.lastAnchorElapsedMs > 0L) {
+            sampleStatsElapsed(active)
+            active.lastAnchorElapsedMs = 0L
+        }
+        commitStatsSession(active)
+        if (clear) statsSession = null
     }
 
     private fun updateArtwork() {
@@ -745,6 +893,8 @@ class PlaybackService : MediaSessionService() {
         internal val fallbackNoticeFlow = fallbackNotices.asSharedFlow()
         private val historyRevision = MutableStateFlow(0L)
         internal val historyRevisionFlow = historyRevision.asStateFlow()
+        private val statsRevision = MutableStateFlow(0L)
+        internal val statsRevisionFlow = statsRevision.asStateFlow()
         private val queueState = MutableStateFlow<List<LocalTrack>>(emptyList())
         internal val queueFlow = queueState.asStateFlow()
 

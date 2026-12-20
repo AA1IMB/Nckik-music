@@ -140,6 +140,7 @@ private data class LibraryPageKey(val source: MusicSourceId, val loginRevision: 
 internal fun LibraryHomeScreen(
     state: MainUiState,
     viewModel: MainViewModel,
+    onStats: () -> Unit,
     onSettings: () -> Unit,
     onLogin: (MusicSourceId) -> Unit,
     onScan: () -> Unit,
@@ -223,16 +224,23 @@ internal fun LibraryHomeScreen(
                 )
             }
             if (compact) {
-                Row(Modifier.padding(horizontal = NckikSpacing.page), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.padding(horizontal = NckikSpacing.page),
+                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     searchBar(Modifier.weight(1f))
+                    GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
                     GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
                 }
             } else {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(greeting, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = tokens.fg)
+                    GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
                     GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
                 }
                 searchBar(Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page))

@@ -30,6 +30,7 @@ const moduleExports = {
   playlists: ['plSources', 'toggleFavorite'],
   'online-sources': ['neSearch', 'updateBilNote'],
   'playback-engine': ['playAt', 'playIndex'],
+  'stats-view': ['openStatsModal', 'renderShareCardCanvas'],
   'settings-shell': ['bind', 'showSettingsPane'],
   'settings-tools': ['bindBackup', 'bindLanTransfer']
 };
@@ -184,7 +185,7 @@ async function probeModules() {
   check('播放列表第一个音源为本地曲库', await js('plSources()[0]?.name === "本地曲库"'));
   const sections = await js('$$("#setNav button").map(button => [button.dataset.sec, button.textContent.trim()])');
   check('设置导航恰好包含五个约定分类', json(sections) === json(settingsSections), sections);
-  check('渲染脚本按九个模块的顺序加载', await js(
+  check('渲染脚本按十个模块的顺序加载', await js(
     '$$("script[src^=\'modules/\']").map(script => script.getAttribute("src")).join(",") === '
     + json(Object.keys(moduleExports).map(name => 'modules/' + name + '.js').join(','))));
   for (const [name, exports] of Object.entries(moduleExports)) {

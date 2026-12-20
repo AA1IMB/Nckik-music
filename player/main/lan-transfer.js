@@ -87,6 +87,7 @@ function htmlPage({ token, kind, mode }, summary) {
   const sendForm = () => {
     const description = kind === 'backup'
       ? `红心 ${summary.favorites} 首 · 历史 ${summary.history} 首 · 自建歌单 ${summary.playlists} 个 · 设置 ${summary.settingsKeys} 项`
+        + (summary.statsEvents ? ` · 听歌统计 ${summary.statsEvents} 条` : '')
       : `主题预设 ${THEME_PRESET_LABELS[summary.preset]} · 律动${summary.rhythmEnabled ? '已开启' : '已关闭'}`;
     return `<p>${description}</p><a href="/api/payload${query}" download>下载文件</a>`;
   };
