@@ -27,7 +27,9 @@ object PlaylistCodec {
         "theme", "glassStyle", "customTheme", "volume", "shuffle", "repeat", "muted", "lat", "lon", "city", "globalKeys",
         "quality", "lyricTrans", "lyricOffsets", "closeAction", "taskbarProgress", "lowMotion",
         "dlyrLocked", "dlyrStyle", "keyMap", "usbExclusive", "gapless", "replayGain", "rgPreamp",
-        "rgBypassBitPerfect", "peq", "autoSyncDirs", "autoSourceFallback", "unplayableAction", "bilAutoLyric", "bilLyricBindings", "lyricBindings",
+        "rgBypassBitPerfect", "peq", "rgTargetLufs", "crossfadeSec", "fadeOnPause", "crossfadeSameAlbumGapless",
+        "deviceProfilesEnabled", "deviceSafeVolumeCap", "deviceSafeVolumeMax", "deviceProfiles",
+        "autoSyncDirs", "autoSourceFallback", "unplayableAction", "bilAutoLyric", "bilLyricBindings", "lyricBindings",
     )
 
     private val bilTrackId = Regex("""bil:BV[0-9A-Za-z]{10}(?::\d+)?""")
@@ -561,7 +563,8 @@ object PlaylistCodec {
         "unplayableAction" to setOf("fallback", "skip"),
         "replayGain" to setOf("off", "track", "album"),
     )
-    private val settingRanges = mapOf("volume" to 0.0..1.0, "lat" to -89.9..89.9, "lon" to -180.0..180.0, "rgPreamp" to -6.0..6.0)
+    private val settingRanges = mapOf("volume" to 0.0..1.0, "lat" to -89.9..89.9, "lon" to -180.0..180.0, "rgPreamp" to -6.0..6.0,
+        "rgTargetLufs" to -24.0..-10.0, "deviceSafeVolumeMax" to 0.0..1.0)
     private val cityName = Regex("""[\p{L}\p{M}\p{N} .,'’·()\-]*""")
     private val shortcutModifiers = Regex(
         "(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|AltGr|Shift|Super|Meta)", RegexOption.IGNORE_CASE,
@@ -619,6 +622,14 @@ object PlaylistCodec {
         put("replayGain", "off")
         put("rgPreamp", 0)
         put("rgBypassBitPerfect", true)
+        put("rgTargetLufs", -18)
+        put("crossfadeSec", 0)
+        put("fadeOnPause", true)
+        put("crossfadeSameAlbumGapless", true)
+        put("deviceProfilesEnabled", false)
+        put("deviceSafeVolumeCap", true)
+        put("deviceSafeVolumeMax", 0.45)
+        put("deviceProfiles", emptyObject)
         put("peq", codecJson.encodeToJsonElement(PeqConfig.serializer(), PeqConfig()))
         put("autoSyncDirs", true)
         put("autoSourceFallback", false)
@@ -629,13 +640,21 @@ object PlaylistCodec {
     }
 
     fun backupSettings(raw: JsonObject, options: BackupOptions = BackupOptions()): JsonObject = buildJsonObject {
+        val peq = (raw["peq"] as? JsonObject)?.let(Peq::normalizePeqConfig)
+        val legacy = peq?.devicePresets?.takeIf { it.isNotEmpty() }?.let { devices ->
+            JsonObject(devices.mapValues { JsonPrimitive(it.value) })
+        }
         for (key in BACKUP_SETTINGS_ALLOWLIST) {
-            val value = raw[key] ?: continue
+            val value = raw[key] ?: if (key == "deviceProfiles" && legacy != null) emptyObject else continue
             val choices = settingEnums[key]
             val range = settingRanges[key]
             val cleaned = when {
                 choices != null -> value.takeIf { it.wireString() in choices }
                 range != null -> value.wireNumber()?.coerceIn(range)?.let(::JsonPrimitive)
+                key == "crossfadeSec" -> value.wireNumber()?.let { JsonPrimitive(PlaybackFade.normalizeFadeSettings(raw).crossfadeSec) }
+                key == "deviceProfiles" -> (value as? JsonObject)?.let {
+                    DeviceProfiles.normalizeDeviceProfiles(it, legacy)
+                }
                 key == "city" -> value.wireString()?.takeIf(cityName::matches)?.take(80)?.let(::JsonPrimitive)
                 key == "lyricOffsets" && value is JsonObject -> buildJsonObject {
                     for ((id, offset) in value) {
@@ -646,11 +665,12 @@ object PlaylistCodec {
                 }
                 key == "bilLyricBindings" && value is JsonObject -> normalizeBilLyricBindings(value)
                 key == "lyricBindings" && value is JsonObject -> normalizeLyricBindings(value)
-                key == "peq" && value is JsonObject -> codecJson.encodeToJsonElement(PeqConfig.serializer(), Peq.normalizePeqConfig(value))
+                key == "peq" && peq != null -> codecJson.encodeToJsonElement(PeqConfig.serializer(), peq)
                 key == "customTheme" && value is JsonObject -> Theme.portableTheme(value)
                 key == "dlyrStyle" && value is JsonObject -> options.normalizeDlyrStyle(value)
                 key == "keyMap" && value is JsonObject -> options.normalizeKeyMap(JsonObject(value.filterValues(::isBackupAccelerator)))
-                key == "bilAutoLyric" || options.defaultSettings[key].wireBoolean() != null ->
+                key in listOf("bilAutoLyric", "fadeOnPause", "crossfadeSameAlbumGapless", "deviceProfilesEnabled", "deviceSafeVolumeCap")
+                    || options.defaultSettings[key].wireBoolean() != null ->
                     value.takeIf { it.wireBoolean() != null }
                 else -> null
             }
@@ -958,6 +978,10 @@ object PlaylistCodec {
             settings.remove("unplayableAction")
         }
         settings.putAll(incoming)
+        if (mode == "merge" && "deviceProfiles" in incoming) {
+            settings["deviceProfiles"] = DeviceProfiles.mergeDeviceProfiles(
+                current["deviceProfiles"].record(), incoming["deviceProfiles"].record())
+        }
         if (mode == "merge" && "customTheme" in incoming) {
             val theme = Theme.normalizeCustomTheme(current["customTheme"])
             val merged = incoming["customTheme"].record().toMutableMap()

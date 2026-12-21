@@ -37,8 +37,22 @@ class AudioTagWriterTest {
                 b.copyOfRange(p, b.size)
             }
             else -> {
-                val p = raw.lastIndexOf("OggS")
-                b.copyOfRange(p + 27 + b.num(p + 26, 1), b.size)
+                // 跳过识别包和评论包，比对其后全部包，允许重分页。
+                binary {
+                    var page = 0
+                    var packet = 0
+                    while (page < b.size) {
+                        val count = b.num(page + 26, 1)
+                        var pos = page + 27 + count
+                        repeat(count) {
+                            val n = b.num(page + 27 + it, 1)
+                            if (packet >= 2) write(b, pos, n)
+                            pos += n
+                            if (n < 255) packet++
+                        }
+                        page = pos
+                    }
+                }
             }
         }
     }
@@ -62,6 +76,31 @@ class AudioTagWriterTest {
             if ("REPLAYGAIN_TRACK_GAIN" in original.str()) assertTrue("REPLAYGAIN_TRACK_GAIN" in bytes.str().replace("\u0000", ""))
             assertArrayEquals(audio(original, ext), audio(bytes, ext))
         }
+        val gain = AudioTags(replaygainTrackGain = "-6.42 dB", replaygainTrackPeak = "0.984123",
+            replaygainAlbumGain = "+1.23 dB", replaygainAlbumPeak = "1.102345")
+        val clear = AudioTags(replaygainTrackGain = "", replaygainTrackPeak = "",
+            replaygainAlbumGain = "", replaygainAlbumPeak = "")
+        var file = output
+        for (patch in listOf(gain, AudioTags(title = "新标题"), clear)) {
+            val next = dir.newFile()
+            AudioTagWriter.prepare(file, next, patch)
+            val tags = AudioTagWriter.read(next)
+            assertEquals(if (patch == clear) AudioTags().gains() else gain.gains(), tags.gains())
+            assertEquals(if (patch == gain) edit.fields() else edit.copy(title = "新标题").fields(), tags.fields())
+            val scanned = next.inputStream().use { com.nckik.music.data.AudioTagReader.read(it) }
+            if (patch == clear) assertNull(scanned.replayGain) else {
+                val rg = requireNotNull(scanned.replayGain)
+                assertEquals(-6.42, rg.tg)
+                assertEquals(0.984123, rg.tp)
+                assertEquals(1.23, rg.ag)
+                assertEquals(1.102345, rg.ap)
+            }
+            assertArrayEquals(cover, tags.coverBytes)
+            assertTrue(next.readBytes().str().replace("\u0000", "").contains("KEEP_ME"))
+            assertArrayEquals(audio(original, ext), audio(next.readBytes(), ext))
+            file = next
+        }
+        assertTrue(runCatching { AudioTagWriter.prepare(file, dir.newFile(), AudioTags(replaygainTrackPeak = "-1")) }.isFailure)
         val bad = dir.newFile().apply { writeBytes(original.copyOf(16)) }
         assertTrue(runCatching { AudioTagWriter.prepare(bad, dir.newFile(), edit) }.isFailure)
     }

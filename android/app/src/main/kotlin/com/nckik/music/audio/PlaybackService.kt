@@ -1,11 +1,17 @@
 package com.nckik.music.audio
 
 import com.nckik.music.core.Peq
+import com.nckik.music.core.DeviceProfiles
+import com.nckik.music.data.AppSettingsState
+import kotlin.math.roundToInt
 import com.nckik.music.core.PeqConfig
 import com.nckik.music.core.EffectivePeq
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.media.AudioDeviceCallback
+import androidx.core.content.ContextCompat
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import com.nckik.music.storage.OnlineAudioCacheStore
@@ -117,11 +123,134 @@ class PlaybackService : MediaSessionService() {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refreshOutput()
     }
 
+    @Volatile private lateinit var settings: AppSettingsState
+    @Volatile private var scene: DeviceScene? = null
+    private var lastVolume = 0.0
+    private var hardware = false
+    private var forgotten = false
+    @Volatile private var syncingSystemVolume = false
+    @Volatile private var exclusiveMutedState = false
+    @Volatile private var lastOfficialExclusive = false
+    private var volumeReceiverRegistered = false
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (syncingSystemVolume) return
+            if (intent.action == "android.media.VOLUME_CHANGED_ACTION" ||
+                intent.action == "android.media.STREAM_MUTE_CHANGED_ACTION"
+            ) {
+                syncExclusiveVolumeFromSystem()
+            }
+        }
+    }
+
+    private fun setSystemVolumeSilently(percent: Int) {
+        val media = AudioOutputHelper.mediaVolumeState(this)
+        if (media.max <= media.min) return
+        val clamped = percent.coerceIn(0, 100)
+        val step = if (clamped <= 0) media.min
+        else (media.min + ((media.max - media.min) * clamped / 100.0).roundToInt()).coerceIn(media.min + 1, media.max)
+        if (step == media.current && (clamped <= 0) == media.effectivelyMuted) return
+        syncingSystemVolume = true
+        try {
+            AudioOutputHelper.setMediaVolume(this, step)
+        } finally {
+            scope.launch {
+                delay(180)
+                syncingSystemVolume = false
+            }
+        }
+    }
+
+    private fun syncExclusiveVolumeFromSystem(overridePercent: Int? = null, overrideMuted: Boolean? = null) {
+        if (!::usbSink.isInitialized) return
+        val media = AudioOutputHelper.mediaVolumeState(this)
+        val percent = (overridePercent ?: if (media.effectivelyMuted) 0 else media.percent).coerceIn(0, 100)
+        val muted = overrideMuted ?: (media.effectivelyMuted || percent <= 0)
+        exclusiveMutedState = muted
+        if (!usbSink.isExclusiveActive()) {
+            fade.exclusiveGain = 1.0
+            lastVolume = if (muted) 0.0 else media.fraction.toDouble()
+            return
+        }
+        if (usbSink.isOfficialBitPerfect()) {
+            fade.exclusiveGain = usbExclusivePercentToLinearGain(percent, muted)
+            usbSink.setExclusiveOutputVolume(percent, muted)
+        } else if (usbSink.isUsingUac()) {
+            fade.exclusiveGain = 1.0
+            usbSink.setExclusiveOutputVolume(percent, muted)
+        }
+        lastVolume = if (muted) 0.0 else percent / 100.0
+        applyVolume()
+        publishAudioPath()
+    }
+
+    private fun saveScene(next: AppSettingsState) {
+        if (next == settings) return
+        settings = next
+        sceneSettings.value = next
+        scope.launch(Dispatchers.IO) {
+            try {
+                preferences.saveDeviceSettings(next) { sceneSettings.value === next }
+            } catch (_: IOException) {
+                fallbackNotices.tryEmit("设备配置保存失败")
+            }
+        }
+    }
+
+    private fun rememberScene() {
+        val active = scene ?: return
+        forgotten = false
+        saveScene(active.remember(settings, lastVolume, effectivePeqState.value.resolvedPresetId))
+    }
+
     private fun refreshOutput() {
         if (!scope.isActive) return
-        val label = AudioOutputHelper.connectedOutputs(this).firstOrNull { it.active }?.label.orEmpty()
-        if (label == outputLabel) return
+        val path = usbSink.currentAudioPath()
+        val device = AudioOutputHelper.connectedOutputs(this).firstOrNull { it.active }
+        val usb = path.exclusiveActive || device?.kind == AudioOutputKind.Usb
+        val label = if (path.exclusiveActive && device?.kind != AudioOutputKind.Usb) path.outputDeviceLabel
+            else device?.label.orEmpty()
+        if (label.isBlank()) return
+        val next = DeviceScene(DeviceProfiles.normalizeDeviceKey(label),
+            if (usb) "usb" else device?.kind?.name?.lowercase() ?: return)
+        val media = AudioOutputHelper.mediaVolumeState(this)
+        val dac = path.dacHardwareVolumePercent
+        val current = dac?.div(100.0) ?: media.fraction.toDouble()
+        if (scene == next && hardware == (dac != null)) {
+            lastVolume = current
+            return
+        }
+        val previous = scene
+        if (settings.deviceProfilesEnabled && !forgotten && previous != next) rememberScene()
+        scene = next
+        hardware = dac != null
+        forgotten = false
         outputLabel = label
+        val (restored, volume) = next.restore(settings, current)
+        lastVolume = current
+        if (settings.deviceProfilesEnabled) {
+            if (volume != current) runCatching {
+                if (dac != null) {
+                    val targetPercent = (volume * 100).roundToInt().coerceIn(0, 100)
+                    check(usbSink.setExclusiveOutputVolume(targetPercent, targetPercent <= 0))
+                    setSystemVolumeSilently(targetPercent)
+                    lastVolume = (usbSink.currentAudioPath().dacHardwareVolumePercent ?: targetPercent) / 100.0
+                } else {
+                    val steps = volume * (media.max - media.min)
+                    val known = (settings.deviceProfiles[next.key] as? kotlinx.serialization.json.JsonObject)?.containsKey("volume") == true
+                    AudioOutputHelper.setMediaVolume(this, media.min + if (known) steps.roundToInt() else steps.toInt())
+                    lastVolume = AudioOutputHelper.mediaVolumeState(this).fraction.toDouble()
+                }
+            }.onFailure { fallbackNotices.tryEmit("无法自动调整音量，请检查设备音量") }
+            saveScene(restored)
+            updatePeqConfig(restored.peq)
+            updateReplayGain(restored.replayGain, restored.rgPreamp)
+            updateUsbExclusiveMode(restored.usbExclusive)
+            if (previous != null || next.kind != "speaker") {
+                fallbackNotices.tryEmit("已切换至 $label · 音量 ${(lastVolume * 100).roundToInt()}%")
+            }
+        }
+        syncExclusiveVolumeFromSystem()
         publishAudioPath()
     }
 
@@ -137,6 +266,33 @@ class PlaybackService : MediaSessionService() {
     private var rhythmJob: Job? = null
     private var gapJob: Job? = null
     private var sleepBoundaryArmed = false
+    private var timerJob: Job? = null
+    private val fade = TransitionFadeAudioProcessor()
+    private var sleepGain = 1.0
+    private var manualGain = 1.0
+    private var replayLevel = 1.0
+    private val timer = ServiceSleepTimer(timerState, {
+        if (sleepGain != it) {
+            sleepGain = it
+            applyVolume()
+        }
+    }) {
+        clearPendingGap()
+        player.pause()
+        fallbackNotices.tryEmit("定时睡眠已生效，已暂停播放")
+    }
+
+    private fun startTimer(minutes: Int) {
+        timerJob?.cancel()
+        setSleepBoundary(false)
+        timer.start(minutes, SystemClock.elapsedRealtime())
+        if (minutes > 0) timerJob = scope.launch {
+            while (timerState.value.active) {
+                timer.tick(SystemClock.elapsedRealtime())
+                delay(if (timerState.value.remainingSec <= 16) 40L else 500L)
+            }
+        }
+    }
     private lateinit var sourceRegistry: SourceRegistry
     private lateinit var preferences: AppPreferencesStore
     @Volatile private var unplayableAction = UnplayableTrackAction.Fallback
@@ -173,6 +329,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         preferences = AppPreferencesStore(applicationContext)
         val savedSettings = preferences.loadSettings()
+        settings = savedSettings
+        gaplessEnabled = savedSettings.gapless
         streamCacheLimit = cacheOverride ?: savedSettings.streamCacheLimit
         cacheLimits.trySend(streamCacheLimit)
         scope.launch(Dispatchers.IO) {
@@ -217,12 +375,25 @@ class PlaybackService : MediaSessionService() {
             ): AudioSink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(peqProcessor, processor))
+                .setAudioProcessors(arrayOf(peqProcessor, fade, processor))
                 .setAudioTrackBufferSizeProvider(bufferSizes)
                 .setAudioTrackProvider(bufferSizes::createAudioTrack)
                 .build().let { inner ->
                     UsbUserSpaceAudioSink(
                         context, inner, usbOverride ?: savedSettings.usbExclusive, bitPerfectController, uacEngine,
+                        onTimestamp = fade::timestamp,
+                        initialDacVolume = { name, percent ->
+                            // 用户态独占不经过系统混音器：首帧前综合手机媒体音量、静音与设备安全上限收敛，绝不以 DAC 默认满音量炸耳。
+                            val media = AudioOutputHelper.mediaVolumeState(this@PlaybackService)
+                            val baseVol = if (media.effectivelyMuted) 0.0
+                            else minOf(media.fraction.toDouble(), percent.coerceIn(0, 100) / 100.0)
+                            val dac = scene?.takeIf { it.kind == "usb" }
+                                ?: DeviceScene(DeviceProfiles.normalizeDeviceKey(name), "usb")
+                            val target = if (media.effectivelyMuted) 0.0 else dac.restore(settings, baseVol).second
+                            val targetPercent = (target * 100 + 1e-6).toInt().coerceIn(0, 100)
+                            scope.launch { setSystemVolumeSilently(targetPercent) }
+                            targetPercent
+                        },
                         onExclusiveDetached = {
                             scope.launch {
                                 clearPendingGap()
@@ -231,9 +402,42 @@ class PlaybackService : MediaSessionService() {
                             }
                         },
                         onAudioPathChanged = {
-                            // 在接收器写入首帧前切换旁路，避免位完美输出混入已调音的样本。
+                            // 在接收器写入首帧前同步旁路与官方位完美音量/静音，防止开播瞬间爆音或静音漏音。
+                            fade.exclusive = it.exclusiveActive
+                            val isOfficial = it.exclusiveActive && it.engineKind == OutputEngineKind.AndroidBitPerfect
+                            val enteringOfficial = isOfficial && !lastOfficialExclusive
+                            lastOfficialExclusive = isOfficial
+                            if (it.exclusiveActive) {
+                                fade.resetRamp()
+                                if (isOfficial) {
+                                    val media = AudioOutputHelper.mediaVolumeState(this@PlaybackService)
+                                    val target = if (media.effectivelyMuted) 0.0
+                                    else if (enteringOfficial) {
+                                        val dac = DeviceScene(DeviceProfiles.normalizeDeviceKey(it.outputDeviceLabel.ifBlank { "USB DAC" }), "usb")
+                                        dac.restore(settings, media.fraction.toDouble()).second
+                                    } else {
+                                        media.fraction.toDouble()
+                                    }
+                                    val pct = (target * 100 + 1e-6).toInt().coerceIn(0, 100)
+                                    val muted = media.effectivelyMuted || pct <= 0
+                                    exclusiveMutedState = muted
+                                    fade.exclusiveGain = usbExclusivePercentToLinearGain(pct, muted)
+                                    if (enteringOfficial && !muted && pct < media.percent) {
+                                        scope.launch { setSystemVolumeSilently(pct) }
+                                    }
+                                } else {
+                                    fade.exclusiveGain = 1.0
+                                }
+                            } else {
+                                fade.exclusiveGain = 1.0
+                                exclusiveMutedState = false
+                            }
                             updateEffectivePeq()
-                            scope.launch { applyReplayGain() }
+                            scope.launch {
+                                refreshOutput()
+                                syncExclusiveVolumeFromSystem()
+                                applyReplayGain()
+                            }
                         },
                     ).also { usbSink = it }
                 }
@@ -286,6 +490,7 @@ class PlaybackService : MediaSessionService() {
         })
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.size() == 1 && events.contains(Player.EVENT_VOLUME_CHANGED)) return
                 if (player.playbackState == Player.STATE_READY && player.isPlaying) {
                     skipGuard.reset()
                     errorDetailState.value = null
@@ -325,6 +530,10 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (sleepBoundaryArmed) {
+                    player.pause()
+                    finishSleepBoundary()
+                }
                 flushStatsSession(clear = true)
                 synchronized(streamRequests) { updateActiveStream(mediaItem) }
                 syncDesktopPlayback()
@@ -403,7 +612,7 @@ class PlaybackService : MediaSessionService() {
                 if (sleepBoundaryArmed && playbackState == Player.STATE_ENDED) finishSleepBoundary()
             }
         })
-        session = MediaSession.Builder(this, player)
+        session = MediaSession.Builder(this, controls)
             .setBitmapLoader(artworkLoader)
             .setSessionActivity(openActivity)
             .setCallback(SessionCallback())
@@ -413,21 +622,105 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             while (isActive) {
                 delay(1000)
-                if ((player.isPlaying && peqConfig.devicePresets.isNotEmpty()) ||
+                if (settings.deviceProfilesEnabled ||
                     audioPathState.subscriptionCount.value > 0
                 ) refreshOutput()
             }
         }
         getSystemService(AudioManager::class.java)?.registerAudioDeviceCallback(outputCallback, null)
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction("android.media.VOLUME_CHANGED_ACTION")
+                addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
+            }
+            ContextCompat.registerReceiver(this, volumeReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            volumeReceiverRegistered = true
+        }
         refreshOutput()
         scope.launch { streamQualityLabelFlow.collect { publishAudioPath() } }
     }
 
+    private var manualJob: Job? = null
+
+    // 已进入系统输出缓冲区的帧无法重写，用播放器音量同步衔接这段缓冲。
+    private suspend fun rampOutput(to: Double, duration: Int) {
+        val from = manualGain
+        val start = SystemClock.elapsedRealtime()
+        do {
+            val fraction = ((SystemClock.elapsedRealtime() - start).toDouble() / duration).coerceIn(0.0, 1.0)
+            manualGain = from + (to - from) * fraction * fraction * (3 - 2 * fraction)
+            applyVolume()
+            if (fraction >= 1.0) break
+            delay(5)
+        } while (true)
+    }
+
+    private fun resetManual() {
+        manualJob?.cancel()
+        manualJob = null
+        fade.resetRamp()
+        manualGain = 1.0
+        applyVolume()
+    }
+
+    private fun manual(pause: Boolean = false, action: () -> Unit) {
+        val plan = transitionPlan(settings, "", "", manual = true)
+        if (!player.isPlaying || usbSink.isExclusiveActive() || plan.fadeOutMs == 0) {
+            resetManual()
+            action()
+            return
+        }
+        manualJob?.cancel()
+        manualJob = scope.launch {
+            fade.ramp(false, plan.fadeOutMs)
+            rampOutput(0.0, plan.fadeOutMs)
+            action()
+            if (!pause && !usbSink.isExclusiveActive()) fade.ramp(true, plan.fadeInMs)
+            else fade.resetRamp()
+            manualGain = 1.0
+            applyVolume()
+            manualJob = null
+        }
+    }
+
+    private val controls by lazy {
+        object : androidx.media3.common.ForwardingPlayer(player) {
+            override fun pause() = manual(true) { player.pause() }
+            override fun setPlayWhenReady(ready: Boolean) {
+                if (ready) play() else pause()
+            }
+            override fun play() {
+                if (!player.playWhenReady || manualJob?.isActive == true) {
+                    resetManual()
+                    if (settings.fadeOnPause && !usbSink.isExclusiveActive()) {
+                        manualGain = 0.0
+                        applyVolume()
+                        fade.ramp(true, 90)
+                        manualJob = scope.launch { rampOutput(1.0, 90) }
+                    }
+                }
+                player.play()
+            }
+            override fun seekTo(positionMs: Long) = manual { player.seekTo(positionMs) }
+            override fun seekTo(mediaItemIndex: Int, positionMs: Long) = manual {
+                if (mediaItemIndex in 0 until player.mediaItemCount) player.seekTo(mediaItemIndex, positionMs)
+            }
+            override fun seekToDefaultPosition(mediaItemIndex: Int) = seekTo(mediaItemIndex, C.TIME_UNSET)
+            override fun seekToDefaultPosition() = manual { player.seekToDefaultPosition() }
+            override fun seekToNext() = manual { player.seekToNext() }
+            override fun seekToPrevious() = manual { player.seekToPrevious() }
+            override fun seekToNextMediaItem() = manual { player.seekToNextMediaItem() }
+            override fun seekToPreviousMediaItem() = manual { player.seekToPreviousMediaItem() }
+            override fun seekForward() = manual { player.seekForward() }
+            override fun seekBack() = manual { player.seekBack() }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (parseWidgetCommand(intent?.action)) {
-            WidgetCommand.Previous -> player.seekToPrevious()
-            WidgetCommand.TogglePlayPause -> if (player.playWhenReady) player.pause() else player.play()
-            WidgetCommand.Next -> player.seekToNext()
+            WidgetCommand.Previous -> controls.seekToPrevious()
+            WidgetCommand.TogglePlayPause -> if (player.playWhenReady) controls.pause() else controls.play()
+            WidgetCommand.Next -> controls.seekToNext()
             null -> return super.onStartCommand(intent, flags, startId)
         }
         if (player.mediaItemCount == 0) stopSelfResult(startId)
@@ -544,8 +837,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        timer.cancel()
+        sceneSettings.value = null
         activeService = null
         getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputCallback)
+        if (volumeReceiverRegistered) {
+            runCatching { unregisterReceiver(volumeReceiver) }
+            volumeReceiverRegistered = false
+        }
         audioPathState.value = AudioPathSnapshot()
         effectivePeqState.value = Peq.resolveEffectivePeq(peqConfig, "")
         PlaybackWidgetProvider.updateAll(this, PlaybackWidgetSnapshot())
@@ -725,11 +1024,20 @@ class PlaybackService : MediaSessionService() {
         applyReplayGain()
     }
 
+    private fun applyVolume() {
+        player.volume = if (usbSink.isExclusiveActive()) {
+            if (exclusiveMutedState) 0f else 1f
+        } else {
+            (replayLevel * manualGain * sleepGain).toFloat()
+        }
+    }
+
     private fun applyReplayGain() {
-        val track = player.currentMediaItem?.localConfiguration?.tag as? LocalTrack
+        val track = currentTrack()
         val playback = ReplayGain.Playback(isExclusive = usbSink.isExclusiveActive(), vol = 1.0, muted = false)
         val gain = ReplayGain.computeRgGain(ReplayGain.Track(track?.replayGain), gainSettings, playback)
-        player.volume = if (playback.isExclusive) 1f else gain.gain.toFloat()
+        replayLevel = gain.gain
+        applyVolume()
         publishAudioPath()
     }
 
@@ -737,7 +1045,11 @@ class PlaybackService : MediaSessionService() {
     private fun updateEffectivePeq(): EffectivePeq {
         val label = usbSink.currentAudioPath().outputDeviceLabel.ifBlank { outputLabel }
         val resolved = Peq.resolveEffectivePeq(
-            if (peqTempBypass) peqConfig.copy(enabled = false) else peqConfig,
+            when {
+                peqTempBypass -> peqConfig.copy(enabled = false)
+                usbSink.isExclusiveActive() -> peqConfig.copy(bypassBitPerfect = true)
+                else -> peqConfig
+            },
             label, usbSink.isExclusiveActive(), usbSink.isBitPerfectActive(),
         )
         // 相同参数不重复下发，保留滤波器延迟状态。
@@ -758,6 +1070,19 @@ class PlaybackService : MediaSessionService() {
             ReplayGain.Track(track?.replayGain), gainSettings, ReplayGain.Playback(path.exclusiveActive, 1.0, false),
         )
         val peq = updateEffectivePeq()
+        val nextIndex = if (player.repeatMode == Player.REPEAT_MODE_ONE) player.currentMediaItemIndex else player.nextMediaItemIndex
+        val next = if (nextIndex >= 0) player.getMediaItemAt(nextIndex).localConfiguration?.tag as? LocalTrack else null
+        val plan = transitionPlan(settings, track?.album.orEmpty(), next?.album.orEmpty())
+        val half = if (next == null || sleepBoundaryArmed || path.exclusiveActive) 0 else plan.crossfadeMs / 2
+        fade.plan(player.duration.takeIf { it > 0 } ?: ((track?.durationSec ?: 0.0) * 1000).toLong(), half)
+        val fadeLabel = when {
+            path.bitPerfect -> "位完美直通已旁路淡变"
+            path.exclusiveActive -> "USB 独占已旁路淡变"
+            half > 0 -> "平滑过渡 ${settings.crossfadeSec}s"
+            plan.mode == "gapless" -> "同专辑无间隙"
+            settings.fadeOnPause -> "微淡变"
+            else -> "淡变关闭"
+        }
         val replay = when {
             bypass -> "USB 位完美直通已旁路 ReplayGain"
             gain.active -> String.format(java.util.Locale.ROOT, "ReplayGain %+.1f dB", gain.db)
@@ -772,7 +1097,8 @@ class PlaybackService : MediaSessionService() {
             sourceQualityLabel = streamQualityLabelState.value, isOnline = track?.isOnline == true,
             replayGainMode = gainSettings.replayGain, replayGainDb = gain.db.takeIf { gain.active },
             replayGainBypassed = bypass,
-            dspLabel = listOf(replay, peq.dspSummary(), path.dspLabel.takeUnless { it == "直通" }.orEmpty())
+            fadeLabel = fadeLabel,
+            dspLabel = listOf(replay, fadeLabel, peq.dspSummary(), path.dspLabel.takeUnless { it == "直通" }.orEmpty())
                 .filter(String::isNotBlank).joinToString(" · ").ifEmpty { "原始 PCM 直通" },
             engineKind = if (!path.exclusiveActive && bufferSizes.enabled) OutputEngineKind.LowLatency else path.engineKind,
             outputDeviceLabel = usbSink.currentAudioPath().outputDeviceLabel.ifBlank { outputLabel },
@@ -795,6 +1121,7 @@ class PlaybackService : MediaSessionService() {
     private fun setSleepBoundary(armed: Boolean): Boolean {
         if (armed && (player.currentMediaItem == null || player.playbackState == Player.STATE_ENDED)) return false
         sleepBoundaryArmed = armed
+        publishAudioPath()
         player.pauseAtEndOfMediaItems = armed || !gaplessEnabled
         return true
     }
@@ -802,7 +1129,8 @@ class PlaybackService : MediaSessionService() {
     private fun finishSleepBoundary() {
         // 播放器在音频边界直接停住，避免无缝播放提前输出下一曲。
         setSleepBoundary(false)
-        sleepBoundaryState.value++
+        timer.cancel()
+        fallbackNotices.tryEmit("定时睡眠已生效，已暂停播放")
     }
 
     private inner class SessionCallback : MediaSession.Callback {
@@ -889,6 +1217,35 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val ONLINE_SCHEME = "nckik-online"
         private const val TRACK_EXTRA = "com.nckik.music.LOCAL_TRACK"
+        internal val sceneSettings = MutableStateFlow<AppSettingsState?>(null)
+
+        fun rememberDevice() {
+            val service = activeService ?: return
+            service.refreshOutput()
+            service.rememberScene()
+            fallbackNotices.tryEmit("已记住 ${service.outputLabel} 的音频配置")
+        }
+
+        internal fun changeQueue(action: () -> Unit) {
+            val service = activeService
+            if (service == null) action() else service.manual(action = action)
+        }
+
+        internal fun updateAudioSettings(next: AppSettingsState) {
+            val service = activeService ?: return
+            val key = service.scene?.key
+            val old = service.settings
+            if (key != null && key in old.deviceProfiles && key !in next.deviceProfiles) service.forgotten = true
+            if (old.fadeOnPause && !next.fadeOnPause) service.resetManual()
+            service.settings = next
+            sceneSettings.value = null
+            if (!old.deviceProfilesEnabled && next.deviceProfilesEnabled) {
+                service.scene = null
+                service.refreshOutput()
+            }
+            service.publishAudioPath()
+        }
+
         private val fallbackNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)
         internal val fallbackNoticeFlow = fallbackNotices.asSharedFlow()
         private val historyRevision = MutableStateFlow(0L)
@@ -911,6 +1268,7 @@ class PlaybackService : MediaSessionService() {
                 player.replaceMediaItem(i, item.buildUpon().setTag(track).setMediaMetadata(metadata).build())
             }
             queueState.value = queueState.value.map { if (it.id == track.id) track else it }
+            if (player.currentMediaItem?.mediaId == track.id) service.applyReplayGain()
         }
         private val streamQualityLabelState = MutableStateFlow("")
         val streamQualityLabelFlow: StateFlow<String> = streamQualityLabelState.asStateFlow()
@@ -918,8 +1276,8 @@ class PlaybackService : MediaSessionService() {
         internal val errorDetailFlow = errorDetailState.asStateFlow()
         private val rhythmState = MutableStateFlow(RhythmFrame.SILENT)
         val rhythmFlow = rhythmState.asStateFlow()
-        private val sleepBoundaryState = MutableStateFlow(0L)
-        internal val sleepBoundaryFlow = sleepBoundaryState.asStateFlow()
+        private val timerState = MutableStateFlow(SleepTimerState())
+        val sleepTimer = timerState.asStateFlow()
 
         // 服务和控制器均使用主线程。
         private val rhythmClients = mutableSetOf<Any>()
@@ -980,8 +1338,19 @@ class PlaybackService : MediaSessionService() {
             service.renegotiateOutput()
         }
 
-        fun setDacHardwareVolume(percent: Int): Boolean =
-            activeService?.usbSink?.setDacHardwareVolume(percent.coerceIn(0, 100)) == true
+        fun setDacHardwareVolume(percent: Int): Boolean {
+            val service = activeService ?: return false
+            val clamped = percent.coerceIn(0, 100)
+            val ok = service.usbSink.setExclusiveOutputVolume(clamped, clamped <= 0)
+            if (ok) {
+                service.exclusiveMutedState = clamped <= 0
+                service.lastVolume = clamped / 100.0
+                service.setSystemVolumeSilently(clamped)
+                service.applyVolume()
+                service.publishAudioPath()
+            }
+            return ok
+        }
 
         fun queryUsbDacInfo(context: Context): UsbDacInfo? {
             val official = UsbBitPerfectController().queryUsbDacCapabilities(context)
@@ -1072,7 +1441,23 @@ class PlaybackService : MediaSessionService() {
             activeService?.islandPresenter?.refresh()
         }
 
-        internal fun armSleepBoundary(armed: Boolean): Boolean = activeService?.setSleepBoundary(armed) ?: false
+        internal fun setSleepTimer(minutes: Int): Boolean {
+            val service = activeService ?: return false
+            service.startTimer(minutes)
+            return true
+        }
+
+        internal fun extendSleepTimer() {
+            activeService?.timer?.extend(SystemClock.elapsedRealtime())
+        }
+
+        internal fun sleepAfterCurrent(): Boolean {
+            val service = activeService ?: return false
+            if (!service.setSleepBoundary(true)) return false
+            service.timerJob?.cancel()
+            service.timer.boundary()
+            return true
+        }
 
         internal fun requestItem(track: LocalTrack): MediaItem = MediaItem.Builder()
             .setMediaId(track.id)

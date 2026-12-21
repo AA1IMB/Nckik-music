@@ -89,3 +89,39 @@ internal fun TagEditor.ogg(f: RandomAccessFile, out: OutputStream?) {
     }
     require(!pending && ended && !continued && audio)
 }
+
+// 流式扫描仅拼接第二个包，沿用写入器的页校验，避免读入音频载荷。
+internal fun readOggComment(input: java.io.DataInputStream, limit: Int): ByteArray? {
+    val packet = ByteArrayOutputStream()
+    var serial = 0
+    var prefix = ""
+    repeat(256) { index ->
+        val header = "OggS".raw() + ByteArray(23).also(input::readFully)
+        if (header[4].toInt() != 0 || header.num(18, le = true) != index) return null
+        if (index == 0) serial = header.num(14)
+        if (header.num(14) != serial) return null
+        val lace = ByteArray(header.num(26, 1)).also(input::readFully)
+        val body = ByteArray(lace.sumOf { it.toInt() and 255 }).also(input::readFully)
+        if ((header + lace + body).crc() != header.num(22, le = true)) return null
+        if (index == 0) {
+            if (body.size < 8) return null
+            prefix = when {
+                body.str(0, 8) == "OpusHead" -> "OpusTags"
+                body.str(0, 7) == "\u0001vorbis" -> "\u0003vorbis"
+                else -> return null
+            }
+        } else {
+            val last = lace.indexOfFirst { it.toInt() != -1 }
+            val n = if (last < 0) body.size else last * 255 + (lace[last].toInt() and 255)
+            if (packet.size() + n > limit) return null
+            packet.write(body, 0, n)
+            if (last >= 0) {
+                val raw = packet.toByteArray()
+                if (raw.size < prefix.length || raw.str(0, prefix.length) != prefix) return null
+                return raw.copyOfRange(prefix.length, raw.size)
+            }
+        }
+        if (input.readInt() != 0x4f676753) return null
+    }
+    return null
+}

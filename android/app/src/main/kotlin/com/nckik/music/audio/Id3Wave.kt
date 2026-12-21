@@ -53,6 +53,17 @@ private fun TagEditor.id3(tag: ByteArray): ByteArray {
                     values[i] = String(b, start, size - start, charset).trimEnd('\u0000')
                     if (edits[i] != null) continue
                 }
+                if (name == "TXXX" && enc in 0..3) {
+                    val charset = when (enc) {
+                        0 -> Charsets.ISO_8859_1
+                        1 -> if (size >= 3 && b.num(1, 2) == 0xfffe) Charsets.UTF_16LE else Charsets.UTF_16BE
+                        2 -> Charsets.UTF_16BE
+                        else -> Charsets.UTF_8
+                    }
+                    val text = String(b, 1, size - 1, charset).removePrefix("\uFEFF")
+                    if (replaceGain(text.substringBefore('\u0000'), text.substringAfter('\u0000', "")
+                            .removePrefix("\uFEFF").trimEnd('\u0000'))) continue
+                }
                 if (name == "APIC") {
                     val type = b.terminator(1, 0)
                     if (b[type].toInt() in listOf(0, 3)) {
@@ -94,6 +105,9 @@ private fun TagEditor.id3(tag: ByteArray): ByteArray {
                 val prefix = if (i == 5) "\u0001eng\u0000\u0000" else "\u0001"
                 frame(names[i], prefix.raw() + v.toByteArray(Charsets.UTF_16))
             }
+        }
+        gainEdits.forEachIndexed { i, v ->
+            if (!v.isNullOrEmpty()) frame("TXXX", "\u0000${gainKeys[i]}\u0000$v".raw())
         }
         change.coverBytes?.takeIf { it.isNotEmpty() }?.let {
             frame("APIC", "\u0000${change.coverMime}\u0000\u0003\u0000".raw() + it)

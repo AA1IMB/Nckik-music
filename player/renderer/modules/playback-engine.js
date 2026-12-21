@@ -98,6 +98,7 @@ let qualSeq = 0;
 async function setQuality(q) {
   const next = QUALITY_NAME[q] ? q : 'exhigh';
   if (next === curQuality()) return;
+  cancelCrossfade();
   S.settings.quality = next;
   saveSettings();
   renderFmtPopover();
@@ -414,8 +415,117 @@ function recoverFallbackStream(track) {
 /* 播放队列第 qi 项。opts = { seekTo, autoplay }。
  * 队列行可能没有曲目对象（列表里的歌已从曲库删掉），这种行直接跳过，
  * 不打断正在播的音频 —— 见 skipDead()。 */
+// 主播放元素交接时一并迁移常驻监听器。临时的元数据监听仍归原元素。
+const transportEvents = [];
+function onTransport(event, handler) {
+  transportEvents.push([event, handler]);
+  audio.addEventListener(event, handler);
+}
+let overlap = null;
+function cancelCrossfade() {
+  const x = overlap;
+  if (!x) return;
+  overlap = null;
+  clearInterval(x.timer);
+  x.node?.disconnect();
+  x.media.pause();
+  x.media.removeAttribute('src');
+  x.media.load();
+  audio.volume = sharedPlaybackVolume();
+}
+
+function adoptCrossfade(x) {
+  const old = audio;
+  for (const [event, handler] of transportEvents) {
+    old.removeEventListener(event, handler);
+    x.media.addEventListener(event, handler);
+  }
+  old.pause();
+  old.removeAttribute('src');
+  old.load();
+  audio = x.media;
+  if (rhythm.source) {
+    rhythm.source.disconnect();
+    rhythm.source = x.node || rhythm.context.createMediaElementSource(audio);
+    rhythm.source.disconnect();
+    rhythm.source.connect(rhythm.peqNodes[0] || rhythm.context.destination);
+    if (rhythm.analysing) rhythm.source.connect(rhythm.analyser);
+  }
+}
+
+async function tryCrossfade() {
+  const s = S.settings;
+  if (!s.crossfadeSec || overlap || switchingStream || S.excl.active || s.usbExclusive || audio.paused ||
+      audio.seeking || S.seekDrag || fadeRaf || s.playMode === 'one' || window.P2?.sleepMode === 'track') return;
+  const left = pbDuration() - pbTime();
+  if (left <= 0 || left > s.crossfadeSec || !curTrack()) return;
+  // 预听随机候选时不提前消费历史栈。
+  const shuffle = s.playMode === 'shuffle';
+  const qi = shuffle ? queueIndexOf(pickShuffleId(new Set([...S.shufPool].filter(id => id !== curTrack().path)),
+    S.shufFail, id => queueIndexOf(id) >= 0)) : stepIndex(1);
+  const track = qTrack(qi);
+  if (!track || qi === S.i || savedFallback(favoriteId(track.path))) return;
+  const plan = window.NckikCore.playbackFade.resolveTransitionPlan({ currentTrack: curTrack(), nextTrack: track,
+    settings: s, gaplessEnabled: true, isManualSkip: false, isBitPerfect: false,
+    maxCrossfadeSec: Math.min(left, (track.duration || 24) / 2) });
+  if (!plan.crossfadeMs || left * 1000 > plan.crossfadeMs + 1) return;
+  const media = new Audio();
+  const x = overlap = { media, track, shuffle, mode: s.playMode };
+  media.crossOrigin = 'anonymous';
+  media.volume = 0;
+  media.muted = !!s.muted;
+  try {
+    if (isLocalFile(track) && (isCueTrackPath(track.path) || needsRgDetail(track))) {
+      x.detail = await prefetchTrackDetail(track);
+      if (isCueTrackPath(track.path) && !mergeCueDetail(track, x.detail)) throw Error();
+      mergeTrackRg(track, x.detail);
+    } else if (isNet(track) || isBil(track) || qualitySourceOf(track)) {
+      x.info = await resolvePlaybackInfo(track);
+      if (!x.info?.ok) throw Error();
+    }
+    const url = await window.api.mediaUrl(track.path, curQuality());
+    if (!rhythm.context && audio.sinkId) await media.setSinkId(audio.sinkId);
+    if (x !== overlap) return;
+    if (audio.paused || !url) return cancelCrossfade();
+    if (rhythm.context) {
+      x.node = rhythm.context.createMediaElementSource(media);
+      x.node.connect(rhythm.peqNodes[0] || rhythm.context.destination);
+      if (rhythm.analysing) x.node.connect(rhythm.analyser);
+    }
+    media.src = url;
+    if (track.startSec) media.currentTime = track.startSec;
+    await withPlaybackTimeout(media.play());
+    if (x !== overlap) return;
+    x.ready = true;
+    const duration = Math.max(0.001, pbDuration() - pbTime());
+    x.timer = setInterval(() => {
+      if (media.ended || media.error || queueIndexOf(track.path) < 0 || s.playMode !== x.mode ||
+          (!shuffle && S.q[S.i + 1]?.id !== track.path)) return cancelCrossfade();
+      const gains = window.NckikCore.playbackFade.equalPowerGains(1 - (pbDuration() - pbTime()) / duration);
+      audio.volume = sharedPlaybackVolume() * gains.outGain;
+      media.volume = sharedPlaybackVolume(track) * gains.inGain;
+      media.muted = !!s.muted;
+    }, 16);
+  } catch { if (x === overlap) cancelCrossfade(); }
+}
+
+function finishCrossfade() {
+  const x = overlap;
+  if (!x) return false;
+  const qi = queueIndexOf(x.track.path);
+  if (!x.ready || qi < 0 || x.media.ended || S.settings.usbExclusive) { cancelCrossfade(); return false; }
+  clearInterval(x.timer);
+  overlap = null;
+  if (x.shuffle) { S.hist.push(S.i); if (S.hist.length > 500) S.hist.shift(); }
+  adoptCrossfade(x);
+  audio.volume = sharedPlaybackVolume(x.track);
+  void playAt(qi, { handoff: x });
+  return true;
+}
+
 async function playAt(qi, opts = {}) {
   if (!Number.isInteger(qi) || qi < 0 || qi >= S.q.length) return;
+  cancelCrossfade();
   const seq = ++loadSeq;
   pendingQueueIndex = qi;
   pendingQueueId = S.q[qi].id;
@@ -439,7 +549,7 @@ async function loadQueueTrack(qi, opts, seq) {
   const autoplay = opts.autoplay !== false;
   const originalPath = k.path;
   const origId = favoriteId(originalPath);
-  const remembered = !opts.ignoreFallback && savedFallback(origId);
+  const remembered = !opts.handoff && !opts.ignoreFallback && savedFallback(origId);
   let fallback = null;
   let auto = false;
   let info = null;
@@ -452,7 +562,7 @@ async function loadQueueTrack(qi, opts, seq) {
   }
   const preflight = isNet(k) || isBil(k) || (qualitySourceOf(k) && window.api.resolveQuality);
   if (!fallback && preflight) {
-    info = await resolvePlaybackInfo(k);
+    info = opts.handoff?.info || await resolvePlaybackInfo(k);
     if (seq !== loadSeq) return;
     markTrial(k, info);
     if (S.settings.autoSourceFallback === true && !opts._fbTried && !opts.ignoreFallback && canAutoFallback(k, info)) {
@@ -468,7 +578,7 @@ async function loadQueueTrack(qi, opts, seq) {
   }
   const isCue = isCueTrackPath(originalPath);
   if (!fallback && isLocalFile(k) && (isCue || needsRgDetail(k))) {
-    localDetail = await getTrackDetail(k);
+    localDetail = opts.handoff?.detail || await getTrackDetail(k);
     if (seq !== loadSeq) return;
     qi = pendingQueueIndex;
     if (isCue && !mergeCueDetail(k, localDetail)) {
@@ -513,8 +623,17 @@ async function loadQueueTrack(qi, opts, seq) {
   }
   const cue = isCueTrackPath(playbackPath) ? cueBoundsOf(playbackTrack) : null;
 
+  const micro = !opts.handoff && !S.excl.active && !audio.paused && autoplay &&
+    window.NckikCore.playbackFade.resolveTransitionPlan({ settings: S.settings, isManualSkip: true, isBitPerfect: false });
+  if (micro?.fadeOutMs && !audio.muted && !isPlayerWindowBackground()) {
+    fadeAudioTo(0, micro.fadeOutMs);
+    await new Promise(resolve => setTimeout(resolve, micro.fadeOutMs));
+    if (seq !== loadSeq) return;
+    qi = queueIndexOf(originalPath);
+    if (qi < 0) { cancelAudioFade(); audio.volume = sharedPlaybackVolume(); return; }
+  }
   sampleCurrentPlaybackHistory();
-  if (sharedCue || cue) {
+  if (!opts.handoff && (sharedCue || cue)) {
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
@@ -571,7 +690,8 @@ async function loadQueueTrack(qi, opts, seq) {
       exclusiveLoads++;
       try {
         loadGain = {
-          volume: S.settings.volume,
+          volume: exclusiveLevel(),
+          fadeOnPause: S.settings.fadeOnPause,
           muted: !!S.settings.muted,
           rgGain: playbackRg(k, true).gain
         };
@@ -604,7 +724,7 @@ async function loadQueueTrack(qi, opts, seq) {
       S.excl.dur = Number(er.duration) || Number(playbackTrack.duration) || 0;
       S.excl.info = er;
       syncPeq();
-      if (loadGain && (loadGain.volume !== S.settings.volume || loadGain.muted !== !!S.settings.muted
+      if (loadGain && (loadGain.volume !== exclusiveLevel() || loadGain.muted !== !!S.settings.muted
           || loadGain.rgGain !== playbackRg(k, true).gain)) applyPlaybackGain();
       armHistoryPlayback(true, S.excl.pos);
       errStreak = 0;
@@ -631,7 +751,7 @@ async function loadQueueTrack(qi, opts, seq) {
   }
 
   if (!usedExcl) {
-    const url = await window.api.mediaUrl(playbackPath, curQuality());
+    const url = opts.handoff ? audio.src : await window.api.mediaUrl(playbackPath, curQuality());
     if (seq !== loadSeq) return;
     if (cue && !url) {
       audio.removeAttribute('src');
@@ -645,18 +765,20 @@ async function loadQueueTrack(qi, opts, seq) {
     const seekTo = Number.isFinite(Number(opts.seekTo)) ? Math.max(0, Number(opts.seekTo)) : 0;
     sharedCue = cue ? { ...cue, seq, seekTo } : null;
     armHistoryPlayback(false, 0);
-    audio.src = url;
+    if (!opts.handoff) { audio.src = url; audio.load(); }
     if (S.settings.peq) syncPeq();
-    audio.load();
     switchingStream = false;
     prevPct = -1;
     prevSec = -1;
     prevDurSec = -1;
     renderFrameOnce();
-    audio.volume = sharedPlaybackVolume(k);
+    audio.volume = micro?.fadeInMs ? 0 : sharedPlaybackVolume(k);
     audio.muted = !!S.settings.muted;
     // 共享与独占互换时也要恢复播放头，等到元数据可用再定位。
-    if (cue || seekTo > 0) {
+    if (opts.handoff) {
+      S.playing = true; clock.stalled = false;
+      syncClock(); syncPlayIcon(); startFrame(); scheduleSharedCueEnd();
+    } else if (cue || seekTo > 0) {
       const apply = () => {
         if (seq !== loadSeq) return;
         const target = cue ? cue.start + Math.min(sharedCue.seekTo, cue.dur)
@@ -678,6 +800,7 @@ async function loadQueueTrack(qi, opts, seq) {
     } else try {
       await withPlaybackTimeout(audio.play());
       if (seq !== loadSeq) return;
+      if (micro?.fadeInMs) fadeAudioTo(sharedPlaybackVolume, micro.fadeInMs);
     } catch (e) {
       if (seq !== loadSeq) return;
       if (e.name === 'AbortError') {
@@ -781,7 +904,7 @@ async function loadQueueTrack(qi, opts, seq) {
 
   // 歌词
   try {
-    if (!bilLyrics) await readPlaybackLyrics(k, seq);
+    if (!bilLyrics) await readPlaybackLyrics(k, seq, !!opts.handoff);
     if (seq !== loadSeq) return;
     const qt = new URLSearchParams(location.search).get('t');
     if (qt) setTimeout(() => { if (seq === loadSeq) { pbSeek(Number(qt)); updateLyric(); } }, 400);
@@ -807,6 +930,7 @@ function needsRgDetail(track) {
 function mergeCueDetail(track, detail) {
   if (!detail?.audioFile || !cueBoundsOf(detail)) return false;
   const { cover, duration, ...fields } = detail;
+  if (track.rg?.tg != null) fields.rg = track.rg;
   const roundedDuration = Math.round(duration);
   if (Object.entries(fields).some(([key, value]) => key !== 'rg' && track[key] !== value) || track.duration !== roundedDuration) {
     Object.assign(track, fields, { duration: roundedDuration });
@@ -818,6 +942,7 @@ function mergeCueDetail(track, detail) {
 
 function mergeTrackRg(track, detail) {
   if (!detail?.path || detail.error) return false;
+  if (isCueTrackPath(track.path) && track.rg?.tg != null) return false;
   rgDetailsRead.add(track);
   if (['tg', 'tp', 'ag', 'ap', 'trackGainDb', 'trackPeak', 'albumGainDb', 'albumPeak']
     .every(key => track.rg?.[key] === detail.rg?.[key])) return false;
@@ -1223,6 +1348,7 @@ function syncPlayIcon() {
 }
 
 function togglePlay() {
+  cancelCrossfade();
   if (!S.q.length) { toast(S.settings.playlist.length ? '播放列表里的歌都不在曲库了' : '播放列表是空的 · 先去「选择歌单」或「插入歌曲」'); return; }
   if (S.i < 0) { playAt(0); return; }
   if (S.excl && S.excl.active) {
@@ -1260,7 +1386,7 @@ function togglePlay() {
   const targetVol = sharedPlaybackVolume();
   if (S.playing) {
     cancelAudioFade();
-    if (audio.muted || isPlayerWindowBackground() || targetVol <= 0.001) { audio.pause(); return; }
+    if (!S.settings.fadeOnPause || audio.muted || isPlayerWindowBackground() || targetVol <= 0.001) { audio.pause(); return; }
     S.playing = false;
     syncPlayIcon();
     fadeAudioTo(0, FADE_MS, () => {
@@ -1271,7 +1397,7 @@ function togglePlay() {
   }
   cancelAudioFade();
   if (audio.ended || (sharedCue && cueEndedSeq === sharedCue.seq)) pbSeek(0);
-  const useFade = !audio.muted && !isPlayerWindowBackground() && targetVol > 0.001;
+  const useFade = S.settings.fadeOnPause && !audio.muted && !isPlayerWindowBackground() && targetVol > 0.001;
   if (useFade) audio.volume = 0;
   const seq = loadSeq;
   audio.play().then(() => {
@@ -1472,6 +1598,7 @@ function seek(delta) {
 /* 列表空了 / 全部失效：停下来并把界面摆回「没有曲目」的样子，
  * 但不能只 pause —— src 还指着旧文件，点播放会又响起来。 */
 function stopPlayback() {
+  cancelCrossfade();
   ++loadSeq;                              // 丢掉还在路上的加载
   clearPendingQueue();
   switchingStream = false;

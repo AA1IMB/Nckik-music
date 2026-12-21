@@ -2000,3 +2000,21 @@ body[data-tone="light"] #statsModal::backdrop { background: rgba(15, 16, 22, .28
   .stats-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats-charts-grid, .stats-bottom-grid, .stats-card-layout { grid-template-columns: 1fr; }
 }
+
+/* 播放设置紧凑布局 */
+.scene-slider, #deviceProfiles > div { display:flex; align-items:center; gap:8px; min-width:0 }
+.scene-slider input { width:clamp(76px,15vw,170px); min-width:0 }
+.scene-slider output { min-width:4em; text-align:right; font-variant-numeric:tabular-nums }
+#deviceProfiles, #scanStatus { width:100%; min-width:0; overflow-wrap:anywhere; font-size:12px }
+#deviceProfiles > div { padding:6px 0; justify-content:space-between }
+#deviceProfiles span { min-width:0 }
+#deviceProfiles button { flex:none }
+#scanProgress { width:65%; vertical-align:middle; margin-right:10px }
+#scanText { margin-top:6px }
+.scene-minutes { margin-top:8px; align-items:center; font-size:12px }
+#sleepMinutes { width:92px; flex:none }
+#sleepExtend[hidden], #scanCancel[hidden] { display:none }
+
+#rgTargetLufs { width:148px; max-width:58% }
+#pane-secPlay .peq-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
+#pane-secPlay .line > small { color:var(--fg2); line-height:1.5 }

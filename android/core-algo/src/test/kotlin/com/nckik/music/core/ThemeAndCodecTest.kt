@@ -33,6 +33,7 @@ class ThemeAndCodecTest {
         """
         val backup = PlaylistCodec.createBackup("2.1.0", 1000, dirty)
         assertJson(safe, backup.child("settings").child("peq"))
+        assertJson("""{"usb dac":{"peqPresetId":"test","updatedAt":0}}""", backup.child("settings").child("deviceProfiles"))
         assertJson(safe, PlaylistCodec.decodeBackup(backup.toString()).child("settings").child("peq"))
         fun decode(settings: JsonObject) = PlaylistCodec.decodeBackup(JsonObject(backup + ("settings" to settings)).toString())
         assertJson(safe, decode(dirty).child("settings").child("peq"))
@@ -298,7 +299,8 @@ class ThemeAndCodecTest {
         val keys = """
             theme glassStyle customTheme volume shuffle repeat muted lat lon city globalKeys quality lyricTrans lyricOffsets
             closeAction taskbarProgress lowMotion dlyrLocked dlyrStyle keyMap usbExclusive gapless replayGain
-            rgPreamp rgBypassBitPerfect peq autoSyncDirs autoSourceFallback unplayableAction bilAutoLyric bilLyricBindings lyricBindings
+            rgPreamp rgBypassBitPerfect peq rgTargetLufs crossfadeSec fadeOnPause crossfadeSameAlbumGapless
+            deviceProfilesEnabled deviceSafeVolumeCap deviceSafeVolumeMax deviceProfiles autoSyncDirs autoSourceFallback unplayableAction bilAutoLyric bilLyricBindings lyricBindings
         """.trim().split(Regex("\\s+"))
         assertEquals(keys, PlaylistCodec.BACKUP_SETTINGS_ALLOWLIST)
         val all = JsonObject(PlaylistCodec.DEFAULT_BACKUP_SETTINGS + obj("""{"sinkId":"device","cookie":"private","watchDirs":[]}"""))

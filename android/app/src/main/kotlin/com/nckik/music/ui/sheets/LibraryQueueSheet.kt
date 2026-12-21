@@ -118,6 +118,7 @@ private fun JsonObject.toTrackRow(tracksById: Map<String, LocalTrack>) =
     TrackRow(tracksById[text("id")] ?: toOnlinePlayableTrack(), this)
 
 private data class TrackActions(
+    val scanGain: (LocalTrack) -> Unit,
     val edit: (LocalTrack) -> Unit,
     val play: (List<LocalTrack>, Int) -> Unit,
     val favorite: (LocalTrack) -> Unit,
@@ -184,6 +185,7 @@ fun LibraryQueueSheet(
     val playlistOverviewState = rememberLazyListState()
     val search = query.trim()
     val actions = TrackActions(
+        scanGain = { viewModel.scanLoudness(listOf(it)) },
         edit = { viewModel.editTags(listOf(it)) },
         play = { tracks, index -> onPlay(tracks, index, discovery) },
         favorite = { viewModel.toggleFavorite(it) },
@@ -846,6 +848,7 @@ private fun TrackListRow(
                         }
                     }
                     if (track != null) {
+                        if (!track.isOnline) GlassDropdownMenuItem("扫描响度") { menu = false; actions.scanGain(track) }
                         if (!track.isOnline) GlassDropdownMenuItem("编辑标签与歌词") { menu = false; actions.edit(track) }
                         GlassDropdownMenuItem("添加到歌单") { menu = false; actions.add(track) }
                     }

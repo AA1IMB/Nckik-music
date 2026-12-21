@@ -70,6 +70,7 @@ data class LocalTrack(
     val trackNumber: String = "",
     val folderPath: String = relativePath,
     val tagRevision: Long = 0,
+    val localGainOnly: Boolean = false,
 ) {
     val isOnline: Boolean
         get() = sourceId != "local" || id.trackSourceId() != "local"
@@ -139,6 +140,14 @@ data class AppSettingsState(
     val customTheme: CustomTheme = DEFAULT_ANDROID_CUSTOM_THEME,
     val replayGain: String = "off",
     val peq: PeqConfig = PeqConfig(),
+    val rgTargetLufs: Int = -18,
+    val crossfadeSec: Int = 0,
+    val fadeOnPause: Boolean = true,
+    val crossfadeSameAlbumGapless: Boolean = true,
+    val deviceProfilesEnabled: Boolean = true,
+    val deviceSafeVolumeCap: Boolean = true,
+    val deviceSafeVolumeMax: Double = 0.45,
+    val deviceProfiles: JsonObject = JsonObject(emptyMap()),
     val rgPreamp: Double = 0.0,
     val gapless: Boolean = true,
     val lowMotion: Boolean = false,
@@ -175,6 +184,12 @@ data class AppSettingsState(
 
     internal fun normalizedSettings() = copy(
         peq = Peq.normalizePeqConfig(peq),
+        rgTargetLufs = if (rgTargetLufs == -14) -14 else -18,
+        crossfadeSec = crossfadeSec.coerceIn(0, 6),
+        deviceSafeVolumeMax = deviceSafeVolumeMax.coerceIn(.15, 1.0),
+        deviceProfiles = com.nckik.music.core.DeviceProfiles.normalizeDeviceProfiles(
+            deviceProfiles, JsonObject(Peq.normalizePeqConfig(peq).devicePresets.mapValues { JsonPrimitive(it.value) }),
+        ),
         usbExclusiveMode = usbExclusive.id,
         streamCacheLimitMb = streamCacheLimit.mb,
         customBackdrop = customBackdrop.normalized(),

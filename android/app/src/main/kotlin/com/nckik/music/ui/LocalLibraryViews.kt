@@ -169,7 +169,7 @@ internal fun LocalLibraryViews(
                             itemsIndexed(currentRows.tracks) { index, track ->
                                 LibraryTrackRow(track, true, showCover = true, current = state.playback.currentTrack?.id == track.id,
                                     quality = if (mode == 4) track.qualityLabel() else null,
-                                    onEdit = { model.editTags(listOf(track)) }, onAddToPlaylist = { adding = track }) {
+                                    onScanGain = { model.scanLoudness(listOf(track)) }, onEdit = { model.editTags(listOf(track)) }, onAddToPlaylist = { adding = track }) {
                                     model.playTrackInQueue(currentRows.tracks, index)
                                 }
                             }
@@ -188,10 +188,11 @@ internal fun LocalLibraryViews(
     detail?.let { (title, tracks) ->
         UtilitySheet(title, { detail = null }) {
             PlayAllButton(tracks.size, enabled = true) { model.playAll(tracks); detail = null }
+            if (mode == 1) GlassTextButton({ model.scanLoudness(tracks) }) { Text("扫描专辑响度") }
             if (mode == 1) GlassTextButton({ detail = null; model.editTags(tracks, true) }) { Text("批量编辑专辑标签") }
             LazyColumn(Modifier.heightIn(max = 380.dp)) {
                 itemsIndexed(tracks) { index, track ->
-                    LibraryTrackRow(track, true, onEdit = { detail = null; model.editTags(listOf(track)) },
+                    LibraryTrackRow(track, true, onScanGain = { model.scanLoudness(listOf(track)) }, onEdit = { detail = null; model.editTags(listOf(track)) },
                         onAddToPlaylist = { adding = track }) { model.playTrackInQueue(tracks, index); detail = null }
                 }
             }

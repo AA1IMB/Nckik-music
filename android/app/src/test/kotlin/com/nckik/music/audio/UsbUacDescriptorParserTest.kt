@@ -167,14 +167,83 @@ class UsbUacDescriptorParserTest {
         for (percent in 0..100) {
             val raw = percentToUacVolumeRaw(percent, min, max, step)
             assertEquals(0, (raw - min) % step)
-            assertTrue(abs(uacVolumeRawToPercent(raw, min, max) - percent) <= 1)
+            assertTrue(abs(uacVolumeRawToPercent(raw, min, max) - percent) <= 2)
         }
-        assertEquals(-30 * 256, percentToUacVolumeRaw(50, min, max, step))
+        // 感知对数曲线下 45%–50% 应落在温和的 -24 ~ -21 dB 区间，绝不炸耳
+        val raw50 = percentToUacVolumeRaw(50, min, max, step)
+        assertTrue("50% raw=$raw50", raw50 in (-24 * 256)..(-20 * 256))
+        assertEquals(min, percentToUacVolumeRaw(0, min, max, step))
         assertEquals(min, percentToUacVolumeRaw(-1, min, max, step))
+        assertEquals(max, percentToUacVolumeRaw(100, min, max, step))
         assertEquals(max, percentToUacVolumeRaw(120, min, max, step))
         assertEquals(0, uacVolumeRawToPercent(-32768, min, max))
         assertEquals(100, uacVolumeRawToPercent(256, min, max))
         assertEquals(0, uacVolumeRawToPercent(1, 0, 0))
-        assertEquals(-256, percentToUacVolumeRaw(50, -512, 0, 0))
+        // 自带正增益 (+12 dB) 的 DAC 上限自动收敛至 0 dB，避免满格过推
+        assertEquals(0, percentToUacVolumeRaw(100, -60 * 256, 12 * 256, 128))
+        assertEquals(100, uacVolumeRawToPercent(0, -60 * 256, 12 * 256))
+    }
+
+    @Test fun perceptualExclusiveGainAndMultiSubrangeAndMuteChannels() {
+        assertEquals(0.0, usbExclusivePercentToLinearGain(0, false), 0.0)
+        assertEquals(0.0, usbExclusivePercentToLinearGain(80, true), 0.0)
+        assertEquals(1.0, usbExclusivePercentToLinearGain(100, false), 0.0)
+        val g45 = usbExclusivePercentToLinearGain(45, false)
+        assertTrue("45% gain=$g45 should be gentle (~0.06)", g45 in 0.04..0.09)
+        assertTrue(usbExclusivePercentToLinearGain(20) < g45)
+        assertTrue(g45 < usbExclusivePercentToLinearGain(80))
+
+        // UAC2 多子区间 RANGE 合并解析
+        fun s16Le(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte())
+        val twoRanges = byteArrayOf(2, 0) +
+            s16Le(-90 * 256) + s16Le(-30 * 256) + s16Le(256) +
+            s16Le(-30 * 256) + s16Le(6 * 256) + s16Le(128)
+        val parsedRange = requireNotNull(parseUac2VolumeRange(twoRanges))
+        assertEquals(-90 * 256, parsedRange.first)
+        assertEquals(6 * 256, parsedRange.second)
+        assertEquals(128, parsedRange.third)
+
+        // UAC1/UAC2 writableMuteChannels 与 Output Terminal 关联查找
+        val u1 = UsbUacDescriptorParser.parse(uac1())
+        assertEquals(listOf(0), u1.featureUnits.single().writableMuteChannels)
+        assertEquals(1, u1.outputTerminals.size)
+        assertEquals(2, findPlaybackFeatureUnit(u1, u1.streamingAltSettings.first())?.unitId)
+
+        // 模拟带中间 Mixer 单元（sourceId != terminalLink），通过 Output Terminal 依然找到播放 Feature Unit
+        val u2 = UsbUacDescriptorParser.parse(uac2())
+        val indirect = u2.copy(
+            featureUnits = listOf(u2.featureUnits.single().copy(sourceId = 99)),
+        )
+        assertEquals(5, findPlaybackFeatureUnit(indirect, indirect.streamingAltSettings.first())?.unitId)
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun usbPcmConverterHandlesMuteAttenuationAndBitPerfect() {
+        val conv = UsbPcmConverter(
+            encoding = androidx.media3.common.C.ENCODING_PCM_16BIT,
+            channels = 2, bytes = 2, bits = 16, sampleRate = 48_000,
+        )
+        val src = java.nio.ByteBuffer.allocateDirect(800).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(400) { src.putShort(20000) }
+        src.flip()
+
+        // 1. 100% 满增益：原样零修改位完美透传
+        val bp = conv.prepare(src)
+        assertEquals(20000.toShort(), bp.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).short)
+
+        // 2. 0% 静音：输出全部为 0x00 绝对静音
+        conv.setGain(0.0)
+        val muted = conv.prepare(src)
+        val mutedBytes = ByteArray(muted.remaining()).also { muted.duplicate().get(it) }
+        assertTrue(mutedBytes.all { it == 0.toByte() })
+
+        // 3. 软件衰减 45%：目标电平显著下降且无爆音
+        val g45 = usbExclusivePercentToLinearGain(45, false)
+        conv.setGain(g45)
+        // 跑几个缓冲越过 15ms 斜坡后检查稳态电平
+        repeat(6) { conv.prepare(src) }
+        val att = conv.prepare(src).duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val lastSample = att.getShort(att.limit() - 2).toInt()
+        assertTrue("attenuated sample=$lastSample", lastSample in 900..1500)
     }
 }

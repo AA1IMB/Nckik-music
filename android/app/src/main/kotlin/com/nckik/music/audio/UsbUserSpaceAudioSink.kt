@@ -15,6 +15,10 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
 
+fun interface AudioTimestampListener {
+    fun onTimestamp(timeUs: Long, offsetUs: Long)
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 class UsbUserSpaceAudioSink(
     context: Context,
@@ -22,6 +26,8 @@ class UsbUserSpaceAudioSink(
     @Volatile var mode: UsbExclusiveMode = UsbExclusiveMode.Off,
     private val bitPerfectController: UsbBitPerfectController = UsbBitPerfectController(),
     private val uacEngine: UsbUacEngine = UsbUacEngine(context),
+    private val initialDacVolume: (String, Int) -> Int = { _, current -> current },
+    private val onTimestamp: AudioTimestampListener = AudioTimestampListener { _, _ -> },
     private val onExclusiveDetached: () -> Unit = {},
     private val onAudioPathChanged: (AudioPathSnapshot) -> Unit = {},
 ) : ForwardingAudioSink(delegate) {
@@ -40,10 +46,14 @@ class UsbUserSpaceAudioSink(
     private var firstTimestampUs = C.TIME_UNSET
     private var official: BitPerfectNegotiationResult.Activated? = null
     private var callback: AutoCloseable? = null
+    @Volatile private var exclusiveMuted = false
+    @Volatile private var exclusivePercent = 100
 
     fun currentAudioPath(): AudioPathSnapshot = snapshot
     fun isExclusiveActive(): Boolean = snapshot.exclusiveActive
     fun isBitPerfectActive(): Boolean = snapshot.bitPerfect
+    fun isUsingUac(): Boolean = usingUac
+    fun isOfficialBitPerfect(): Boolean = official != null
 
     private fun publish(path: AudioPathSnapshot) {
         if (snapshot == path) return
@@ -53,9 +63,56 @@ class UsbUserSpaceAudioSink(
 
     @Synchronized
     fun setDacHardwareVolume(percent: Int): Boolean {
-        if (!usingUac || !uacEngine.setDacHardwareVolume(percent)) return false
-        publish(snapshot.copy(dacHardwareVolumePercent = uacEngine.dacInfo?.hardwareVolumePercent))
-        return true
+        if (!usingUac) return false
+        return setExclusiveOutputVolume(percent, percent <= 0)
+    }
+
+    @Synchronized
+    fun setExclusiveOutputVolume(percent: Int, muted: Boolean = percent <= 0): Boolean {
+        val clamped = percent.coerceIn(0, 100)
+        val isMuted = muted || clamped <= 0
+        exclusivePercent = clamped
+        exclusiveMuted = isMuted
+        if (usingUac) {
+            if (!uacEngine.setOutputVolume(clamped, isMuted)) return false
+            val alt = uacEngine.activeSetting
+            val hasHw = uacEngine.hasHardwareVolume
+            val depth = input?.let { pcmEncodingToBitDepth(it.pcmEncoding) } ?: snapshot.sourceBitDepth
+            val intact = input?.pcmEncoding != C.ENCODING_PCM_FLOAT && (alt?.bitResolution ?: 0) >= depth
+            val bitPerfect = intact && (hasHw || (!isMuted && clamped >= 100))
+            val dsp = when {
+                isMuted -> "已静音"
+                hasHw && intact -> "直通"
+                hasHw -> "转换为 ${alt?.bitResolution ?: depth} 位 PCM"
+                clamped >= 100 && intact -> "直通"
+                else -> "USB 软件音量 ${clamped}%"
+            }
+            val note = if (!hasHw && !isMuted && clamped < 100) "当前 DAC 无硬件音量，调至 100% 恢复位完美直通" else ""
+            publish(snapshot.copy(
+                bitPerfect = bitPerfect,
+                dacHardwareVolumePercent = uacEngine.dacInfo?.hardwareVolumePercent,
+                dspLabel = dsp,
+                statusNote = note,
+            ))
+            return true
+        }
+        if (official != null) {
+            delegate.setVolume(if (isMuted) 0f else 1f)
+            val bitPerfect = !isMuted && clamped >= 100
+            val dsp = when {
+                isMuted -> "已静音"
+                bitPerfect -> "直通"
+                else -> "USB 软件音量 ${clamped}%"
+            }
+            val note = if (!isMuted && clamped < 100) "低于 100% 时使用软件音量防炸耳，调至 100% 恢复位完美直通" else ""
+            publish(snapshot.copy(
+                bitPerfect = bitPerfect,
+                dspLabel = dsp,
+                statusNote = note,
+            ))
+            return true
+        }
+        return false
     }
 
     override fun setListener(listener: AudioSink.Listener) {
@@ -93,7 +150,7 @@ class UsbUserSpaceAudioSink(
     }
 
     override fun setVolume(volume: Float) {
-        delegate.setVolume(if (official != null) 1f else volume)
+        delegate.setVolume(if (official != null) (if (exclusiveMuted || volume <= 0f) 0f else 1f) else volume)
     }
 
     override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) {
@@ -181,13 +238,29 @@ class UsbUserSpaceAudioSink(
                     delegate.pause()
                     delegate.flush()
                     usingUac = true
+                    val reported = dac.hardwareVolumePercent ?: 100
+                    val target = initialDacVolume(dac.displayName, reported).coerceIn(0, 100)
+                    val startMuted = target <= 0
+                    exclusivePercent = target
+                    exclusiveMuted = startMuted
+                    uacEngine.setOutputVolume(target, startMuted)
                     if (playing) uacEngine.play()
+                    val hasHw = uacEngine.hasHardwareVolume
                     val intact = encoding != C.ENCODING_PCM_FLOAT && alt.bitResolution >= depth
+                    val bitPerfect = intact && (hasHw || (!startMuted && target >= 100))
+                    val dsp = when {
+                        startMuted -> "已静音"
+                        hasHw && intact -> "直通"
+                        hasHw -> "转换为 ${alt.bitResolution} 位 PCM"
+                        target >= 100 && intact -> "直通"
+                        else -> "USB 软件音量 ${target}%"
+                    }
+                    val noteOut = if (!hasHw && !startMuted && target < 100) "当前 DAC 无硬件音量，调至 100% 恢复位完美直通" else ""
                     publish(source.copy(
-                        engineKind = OutputEngineKind.UsbUserSpace, exclusiveActive = true, bitPerfect = intact,
+                        engineKind = OutputEngineKind.UsbUserSpace, exclusiveActive = true, bitPerfect = bitPerfect,
                         outputSampleRateHz = rate, outputBitDepth = alt.bitResolution, outputChannels = alt.channels,
-                        outputDeviceLabel = dac.displayName, dacHardwareVolumePercent = dac.hardwareVolumePercent,
-                        dspLabel = if (intact) "直通" else "转换为 ${alt.bitResolution} 位 PCM",
+                        outputDeviceLabel = dac.displayName, dacHardwareVolumePercent = uacEngine.dacInfo?.hardwareVolumePercent,
+                        dspLabel = dsp, statusNote = noteOut,
                     ))
                     return
                 }
@@ -215,6 +288,13 @@ class UsbUserSpaceAudioSink(
         ))
     }
 
+    private var streamOffsetUs = 0L
+
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+        streamOffsetUs = outputStreamOffsetUs
+        delegate.setOutputStreamOffsetUs(outputStreamOffsetUs)
+    }
+
     @Synchronized
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         if (usingUac) {
@@ -235,6 +315,7 @@ class UsbUserSpaceAudioSink(
                 throw AudioSink.WriteException(AudioTrack.ERROR_INVALID_OPERATION, format, true)
             }
         }
+        onTimestamp.onTimestamp(presentationTimeUs, streamOffsetUs)
         return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
     }
 

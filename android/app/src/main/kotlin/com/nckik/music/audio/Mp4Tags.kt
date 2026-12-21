@@ -16,11 +16,37 @@ private fun ByteArray.children(start: Int = 0, visit: (String, ByteArray) -> Uni
     }
 }
 
+// 扫描曲库只进入元数据路径，跳过视频、音轨和偏移表。
+internal fun readMoovTags(moov: ByteArray): AudioTags {
+    val editor = TagEditor(AudioTags())
+    moov.children { name, udta ->
+        if (name == "udta") udta.children { type, meta ->
+            if (type == "meta") meta.children(4) { key, data ->
+                if (key == "ilst") editor.ilst(data)
+            }
+        }
+    }
+    return editor.tags()
+}
+
 private fun TagEditor.ilst(body: ByteArray) = binary {
     val keys = listOf("©nam", "©ART", "©alb", "©day", "trkn", "©lyr", "covr")
     val changes = edits + change.coverBytes
     var total = 0
     body.children { name, item ->
+        if (name == "----") {
+            var domain = ""
+            var key = ""
+            var value = ""
+            item.children { part, data ->
+                when (part) {
+                    "mean" -> domain = data.str(4)
+                    "name" -> key = data.str(4)
+                    "data" -> if (data.size >= 8) value = data.decodeToString(8)
+                }
+            }
+            if (domain == "com.apple.iTunes" && replaceGain(key, value)) return@children
+        }
         val index = keys.indexOf(name)
         if (index >= 0) item.children { key, data ->
             if (key == "data") when (index) {
@@ -49,6 +75,12 @@ private fun TagEditor.ilst(body: ByteArray) = binary {
                 put(i, 0, ByteArray(2) + n.bytes(2) + total.bytes(2) + ByteArray(2))
             } else put(i, 1, v.toByteArray())
         }
+    }
+    gainEdits.forEachIndexed { i, v ->
+        if (!v.isNullOrEmpty()) write(atom("----",
+            atom("mean", ByteArray(4) + "com.apple.iTunes".raw()) +
+            atom("name", ByteArray(4) + gainKeys[i].raw()) +
+            atom("data", 1.bytes() + ByteArray(4) + v.toByteArray())))
     }
     change.coverBytes?.takeIf { it.isNotEmpty() }?.let { put(6, if (change.coverMime == "image/png") 14 else 13, it) }
 }

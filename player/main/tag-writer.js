@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { parseReplayGain } = require('../core/replaygain');
 const { parseCueTrackPath } = require('../core/cue');
 const { buildExportLrc } = require('../core/library-index');
 const { getMM, resolveCueTrackInfo, AUDIO_EXT } = require('./local-library');
@@ -31,6 +32,18 @@ function normalize(patch) {
     check(['number', 'string'].includes(typeof v) && !String(v).includes('\0') && String(v).length <= 2000000, '标签内容无效');
     p[k] = String(v);
   }
+  const rg = new Map();
+  for (const suffix of ['TrackGain', 'TrackPeak', 'AlbumGain', 'AlbumPeak']) {
+    const v = patch['replaygain' + suffix];
+    if (v === undefined) continue;
+    const gain = suffix.endsWith('Gain');
+    const pattern = gain ? /^[+-]?(?:\d+\.?\d*|\.\d+) *dB$/i : /^(?:\d+\.?\d*|\.\d+)$/;
+    check(typeof v === 'string' && (v === '' || (v.length <= 64 && pattern.test(v) &&
+      (gain || Number(v) > 0))), 'ReplayGain 格式无效');
+    const name = 'replaygain' + suffix.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
+    rg.set(name, gain && v ? v.replace(/ *db$/i, ' dB') : v);
+  }
+  if (rg.size) p.rg = rg;
   if (p.year) check(/^\d{4}$/.test(p.year), '年份应为四位数字');
   if (p.trackNumber) check(/^\d+$/.test(p.trackNumber) && +p.trackNumber > 0 && +p.trackNumber <= 65535, '曲目号应为 1–65535');
   if (patch.removeCover === true) p.cover = null;
@@ -68,6 +81,7 @@ function comment(b, p, ogg) {
   const vendor = read(), count = b.readUInt32LE(i);
   i += 4;
   const edits = changes(p, 'TITLE ARTIST ALBUM DATE TRACKNUMBER LYRICS');
+  for (const [name, v] of p.rg || []) edits.set(name.toUpperCase(), v);
   const tags = [];
   for (let k = 0; k < count; k++) {
     const raw = read();
@@ -110,6 +124,13 @@ function flac(b, p) {
 function syncSize(b, i) {
   return slice(b, i, i + 4).reduce((n, v) => { check(v < 128); return n * 128 + v; }, 0);
 }
+function userTextKey(data) {
+  const enc = data[0], text = data.subarray(1);
+  if (enc === 0 || enc === 3) return text.toString('utf8').split('\0', 1)[0].toLowerCase();
+  check((enc === 1 || enc === 2) && text.length % 2 === 0);
+  const big = enc === 2 || text[0] === 0xfe;
+  return (big ? B(text).swap16() : text).toString('utf16le').replace(/^\ufeff/, '').split('\0', 1)[0].toLowerCase();
+}
 function id3(b, p, wave = false) {
   const edits = changes(p, 'TIT2 TPE1 TALB TYER TRCK USLT APIC');
   const frames = [];
@@ -132,6 +153,10 @@ function id3(b, p, wave = false) {
       i += 10;
       let data = slice(tag, i, i + len);
       i += len;
+      if (name === 'TXXX' && p.rg) {
+        check(!flags[1], '暂不支持压缩或特殊 ID3 帧');
+        if (p.rg.has(userTextKey(data))) continue;
+      }
       if (name === 'TDRC' && edits.has('TYER')) continue;
       if (edits.has(name) && (name !== 'APIC' || data[data.indexOf(0, 1) + 1] === 3)) continue;
       if (ver === 4) {
@@ -150,6 +175,7 @@ function id3(b, p, wave = false) {
     else if (name === 'USLT') add(name, cat(B('\x01eng'), utf('\0'), utf(v)));
     else add(name, cat(B([1]), utf(v)));
   }
+  for (const [key, v] of p.rg || []) if (v) add('TXXX', B('\0' + key + '\0' + v));
   if (!wave) check((b.readUInt16BE(end) & 0xffe0) === 0xffe0);
   const body = join(frames), n = body.length;
   check(n < 0x10000000);
@@ -210,7 +236,16 @@ function mp4(b, p) {
   function update(buf, level = 0) {
     if (level === 3) {
       const old = atoms(buf);
-      const items = old.filter(a => !edits.has(a.name)).map(a => a.raw);
+      const items = old.filter(a => {
+        if (a.name !== '----' || !p.rg) return !edits.has(a.name);
+        const children = atoms(a.data);
+        const text = key => children.find(c => c.name === key)?.data.subarray(4).toString();
+        return text('mean') !== 'com.apple.iTunes' || !p.rg.has(text('name')?.toLowerCase());
+      }).map(a => a.raw);
+      for (const [key, v] of p.rg || []) if (v) {
+        items.push(atom('----', cat(atom('mean', cat(zero(4), B('com.apple.iTunes'))),
+          atom('name', cat(zero(4), B(key))), atom('data', cat(be(1), zero(4), B(v))))));
+      }
       for (const [name, v] of edits) if (v) {
         let kind = 1, data;
         if (name === 'covr') { kind = v.mime === 'image/png' ? 14 : 13; data = v.data; }
@@ -384,13 +419,21 @@ async function writeTrackTags(file, patch) {
   try {
     const p = normalize(patch);
     const mm = await getMM();
-    const parse = async f => (await mm.parseFile(f, { duration: true, skipCovers: true })).format;
-    const before = await parse(file);
+    const parse = f => mm.parseFile(f, { duration: true, skipCovers: true });
+    const { format: before } = await parse(file);
     check(before.hasAudio !== false && before.duration > 0 && Number.isFinite(before.duration) && before.sampleRate && before.codec, '音频损坏或无法确认时长');
     check(!before.hasVideo, '暂不支持改写带视频轨的文件');
     const data = writer(await fs.readFile(file), p);
     await atomic(file, data, async tmp => {
-      const after = await parse(tmp);
+      const meta = await parse(tmp);
+      const after = meta.format;
+      if (p.rg) {
+        const gain = parseReplayGain(meta);
+        for (const [name, value] of p.rg) {
+          const key = name.split('_').slice(1).map(word => word[0]).join('');
+          check((gain?.[key] ?? null) === (value ? parseFloat(value) : null), 'ReplayGain 复读校验失败，原文件已保留');
+        }
+      }
       check(['container', 'codec', 'sampleRate', 'bitsPerSample', 'numberOfChannels'].every(k => before[k] === after[k])
         && Math.abs(before.duration - after.duration) < 0.001, '写回校验未通过，原文件已保留');
       const now = await fs.lstat(file);

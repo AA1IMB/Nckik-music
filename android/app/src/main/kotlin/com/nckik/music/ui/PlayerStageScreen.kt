@@ -164,6 +164,15 @@ fun PlayerStageScreen(
     val lowMotion = state.settings.lowMotion
     val darkBackdrop = tokens.base.luminance() <= .179f
     val ink = if (darkBackdrop) Color.White else Color.Black
+    val authorizeGain = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult(),
+    ) { viewModel.resolveGainRequest(it.resultCode == android.app.Activity.RESULT_OK) }
+    LaunchedEffect(viewModel) {
+        viewModel.gainRequests.collect { sender ->
+            runCatching { authorizeGain.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build()) }
+                .onFailure { viewModel.resolveGainRequest(false) }
+        }
+    }
     val customBackdrop by viewModel.customBackdropBitmap.collectAsState()
     val cover = remember(playback.cover) { playback.cover?.asImageBitmap() }
     val favorite = remember(state.userLists, track?.id) {
@@ -402,6 +411,9 @@ fun PlayerStageScreen(
         val appUpdateState by viewModel.appUpdateState.collectAsState()
         stageState.SaveableStateProvider("settings") {
             SettingsSheet(
+                progress = viewModel.loudnessProgress.collectAsState().value,
+                scanGain = { viewModel.scanLoudness(missingOnly = it) },
+                cancelGain = viewModel::cancelLoudness,
                 onOpenPeq = { overlay = StageOverlay.PeqSettings },
                 peqName = viewModel.effectivePeq.collectAsState().value.preset.name,
                 audioPath = audioPath,
@@ -486,6 +498,7 @@ fun PlayerStageScreen(
     if (overlay == StageOverlay.Output) {
         stageState.SaveableStateProvider("output") {
             OutputDeviceSheet(
+                settings = state.settings, onUpdate = viewModel::updateSettings,
                 onOpenPeq = { overlay = StageOverlay.PeqOutput },
                 audioPath = viewModel.audioPath.collectAsState().value,
                 onDacHardwareVolumeChange = viewModel::setDacHardwareVolume,
@@ -520,6 +533,7 @@ fun PlayerStageScreen(
             timer = state.sleepTimer,
             canStopAfterTrack = track != null,
             onPreset = viewModel::setSleepTimer,
+            onExtend = viewModel::extendSleepTimer,
             onStopAfterTrack = viewModel::sleepAfterCurrentTrack,
             onDismiss = { overlay = null },
         )
@@ -1161,6 +1175,10 @@ private fun TrackMenu(
                 GlassDropdownMenuItem("添加到歌单") {
                     expanded = false
                     onAddToPlaylist(track)
+                }
+                if (!track.isOnline) GlassDropdownMenuItem("扫描响度") {
+                    expanded = false
+                    viewModel.scanLoudness(listOf(track))
                 }
                 if (!track.isOnline) GlassDropdownMenuItem("编辑标签与导出歌词") {
                     expanded = false

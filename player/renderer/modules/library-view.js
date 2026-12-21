@@ -35,7 +35,7 @@ function audioPathText(track) {
   const rg = playbackRg(track, exclusive);
   const path = [exclusive ? 'WASAPI 独占' : '系统混音（Web Audio）'];
   if (info?.bitPerfect) {
-    path.push('Bit-Perfect 直通');
+    path.push('Bit-Perfect 直通', '位完美直通已旁路淡变');
   } else if (exclusive && (S.settings.muted || S.settings.volume < 0.999)) {
     path.push('软件音量');
   }
@@ -762,6 +762,7 @@ function localRows(query) {
       tracks = detail.tracks;
       button('‹ ' + (detail.album || detail.artist), () => enter(''));
       button(albums ? '播放整张专辑' : '播放全部', () => playGroup(tracks, detail.album || detail.artist));
+      if (albums) button('扫描专辑响度', () => startLoudnessScan('album', tracks));
       if (albums) button('批量修改专辑标签/封面', () => openTagEditor(tracks, true));
     } else if (groups.length) {
       list.classList.toggle('album-wall', albums);
@@ -816,6 +817,7 @@ function localMenu(track, anchor) {
   menu.style.left = Math.max(12, r.right - menu.offsetWidth) + 'px';
   menu.onclick = e => {
     menu.close();
+    if (e.target.matches('[data-scan]')) return startLoudnessScan('tracks', [track]);
     if (e.target.matches('button')) void openTagEditor([track], false, e.target.hasAttribute('data-lyrics'));
   };
 }

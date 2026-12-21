@@ -139,7 +139,7 @@ class PlaybackController(
     val state = mutableState.asStateFlow()
     val rhythmFlow = PlaybackService.rhythmFlow
     val streamQualityLabelFlow = PlaybackService.streamQualityLabelFlow
-    internal val sleepBoundaryFlow = PlaybackService.sleepBoundaryFlow
+    val sleepTimer = PlaybackService.sleepTimer
     internal val fallbackNoticeFlow = PlaybackService.fallbackNoticeFlow
     internal val historyRevisionFlow = PlaybackService.historyRevisionFlow
     internal val statsRevisionFlow = PlaybackService.statsRevisionFlow
@@ -173,6 +173,7 @@ class PlaybackController(
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
+            if (events.size() == 1 && events.contains(Player.EVENT_VOLUME_CHANGED)) return
             syncState()
         }
     }
@@ -234,7 +235,9 @@ class PlaybackController(
         if (closed) return
         val request = PendingQueue(tracks.toList(), startIndex, playWhenReady, positionMs)
         val player = controller
-        if (player == null) pendingQueue = request else submitQueue(player, request)
+        if (player == null) pendingQueue = request else PlaybackService.changeQueue {
+            if (controller === player && !closed) submitQueue(player, request)
+        }
     }
 
     fun reloadCurrentOnlineTrack() {
@@ -303,7 +306,9 @@ class PlaybackController(
         controller?.pause()
     }
 
-    internal fun armSleepBoundary(armed: Boolean): Boolean = PlaybackService.armSleepBoundary(armed)
+    fun setSleepTimer(minutes: Int) = PlaybackService.setSleepTimer(minutes)
+    fun extendSleepTimer() = PlaybackService.extendSleepTimer()
+    fun sleepAfterCurrent() = PlaybackService.sleepAfterCurrent()
 
     internal fun readLyricPositionSec(trackId: String, revision: Long): Double? {
         val player = controller ?: return null
@@ -380,6 +385,7 @@ class PlaybackController(
         PlaybackService.updatePeqConfig(settings.peq)
         PlaybackService.updateReplayGain(settings.replayGain, settings.rgPreamp)
         PlaybackService.updateGapless(settings.gapless)
+        PlaybackService.updateAudioSettings(settings)
         PlaybackService.updateLowLatencyAudio(settings.lowLatencyAudio)
         PlaybackService.updateLiveUpdates(settings.liveUpdatesEnabled)
         if (mutableState.value.playMode != settings.playMode) setPlayMode(settings.playMode)

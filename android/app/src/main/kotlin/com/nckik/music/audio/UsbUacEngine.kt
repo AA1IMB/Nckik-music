@@ -33,6 +33,7 @@ class UsbUacNative private constructor() {
         @JvmStatic external fun nativeWrite(handle: Long, data: ByteBuffer, offset: Int, length: Int): Int
         @JvmStatic external fun nativeGetPlayedFrames(handle: Long): Long
         @JvmStatic external fun nativeSetPaused(handle: Long, paused: Boolean)
+        @JvmStatic external fun nativeSetMuted(handle: Long, muted: Boolean)
         @JvmStatic external fun nativeFlush(handle: Long)
         @JvmStatic external fun nativeIsDisconnected(handle: Long): Boolean
         @JvmStatic external fun nativeClose(handle: Long)
@@ -50,6 +51,7 @@ class UsbUacEngine(context: Context) : AutoCloseable {
     private var receiver: BroadcastReceiver? = null
     private var handle = 0L
     private var volume: Volume? = null
+    private var muteControl: MuteControl? = null
     private var inputFrameBytes = 0
     private var outputFrameBytes = 0
     private var writtenFrames = 0L
@@ -59,6 +61,7 @@ class UsbUacEngine(context: Context) : AutoCloseable {
         private set
     @Volatile var dacInfo: UsbDacInfo? = null
         private set
+    val hasHardwareVolume: Boolean get() = volume != null
 
     fun connectedDevices(): List<UsbDevice> = runCatching {
         manager?.deviceList?.values.orEmpty().filter { device ->
@@ -161,20 +164,19 @@ class UsbUacEngine(context: Context) : AutoCloseable {
         if (!usb.setInterface(stream)) return false
         if (alt.version == UacVersion.UAC1 && !setRate(usb, alt, rate)) return false
 
-        val unit = parsed.featureUnits.firstOrNull {
-            it.controlInterfaceNumber == ac.id && it.sourceId == alt.terminalLink && it.hasVolumeControl
-        }
+        val unit = findPlaybackFeatureUnit(parsed, alt)
         volume = unit?.let { runCatching { readVolume(usb, alt, it) }.getOrNull() }
+        muteControl = unit?.let { buildMuteControl(alt, it) }
         dacInfo = UsbDacInfo(
             displayName = device.productName?.takeIf { it.isNotBlank() } ?: "USB DAC",
             vendorId = device.vendorId, productId = device.productId, usbDeviceName = device.deviceName,
             supportsUserSpaceUac = true, hasUsbPermission = true,
             supportedSampleRates = (parsed.streamingAltSettings.flatMap { it.sampleRates } + rate).distinct().sorted(),
-            hasHardwareVolume = unit != null, hardwareVolumePercent = volume?.percent,
+            hasHardwareVolume = volume != null, hardwareVolumePercent = volume?.percent,
         )
         inputFrameBytes = channels * (depth / 8)
         outputFrameBytes = channels * alt.subframeSize
-        converter = UsbPcmConverter(encoding, channels, alt.subframeSize, alt.bitResolution)
+        converter = UsbPcmConverter(encoding, channels, alt.subframeSize, alt.bitResolution, rate)
         handle = UsbUacNative.nativeOpen(
             usb.fileDescriptor, alt.endpointAddress, alt.maxPacketSize, rate, channels, alt.subframeSize,
             1 shl (alt.interval - 1), highSpeed,
@@ -233,11 +235,32 @@ class UsbUacEngine(context: Context) : AutoCloseable {
         val res: Int, val percent: Int,
     )
 
+    private data class MuteControl(val index: Int, val selectors: List<Int>)
+
+    private fun buildMuteControl(alt: UacStreamingAltSetting, unit: UacFeatureUnit): MuteControl? {
+        val channels = unit.writableMuteChannels
+        val selectors = when {
+            0 in channels -> listOf(0x0100)
+            channels.isNotEmpty() -> channels.filter { it in 1..alt.channels }.map { 0x0100 or it }
+            else -> emptyList()
+        }
+        if (selectors.isEmpty()) return null
+        return MuteControl((unit.unitId shl 8) or alt.controlInterfaceNumber, selectors)
+    }
+
+    private fun applyHardwareMute(usb: UsbDeviceConnection, mute: Boolean) {
+        val ctrl = muteControl ?: return
+        val data = byteArrayOf(if (mute) 1 else 0)
+        for (selector in ctrl.selectors) {
+            runCatching { usb.transfer(0x21, 1, selector, ctrl.index, data) }
+        }
+    }
+
     private fun readVolume(usb: UsbDeviceConnection, alt: UacStreamingAltSetting, unit: UacFeatureUnit): Volume? {
         val channels = unit.writableVolumeChannels
         val selectors = when {
             0 in channels -> listOf(0x0200)
-            channels == (1..alt.channels).toList() -> channels.map { 0x0200 or it }
+            (1..alt.channels).all { it in channels } -> (1..alt.channels).map { 0x0200 or it }
             else -> return null
         }
         val index = (unit.unitId shl 8) or alt.controlInterfaceNumber
@@ -251,14 +274,13 @@ class UsbUacEngine(context: Context) : AutoCloseable {
         val max: Int
         val res: Int
         if (v2) {
-            // UAC2 用 RANGE 一次返回子范围个数、下限、上限和步长。
-            val data = ByteArray(8)
-            if (!usb.transfer(0xa1, 2, selectors.first(), index, data)) return null
-            val range = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-            if (range.short.toInt() != 1) return null
-            min = range.short.toInt()
-            max = range.short.toInt()
-            res = range.short.toInt()
+            // UAC2 RANGE 可能包含多个子区间，读取完整响应后合并有效范围。
+            val data = ByteArray(64)
+            val len = usb.controlTransfer(0xa1, 2, selectors.first(), index, data, data.size, 300)
+            val parsedRange = parseUac2VolumeRange(data, len) ?: return null
+            min = parsedRange.first
+            max = parsedRange.second
+            res = parsedRange.third
         } else {
             min = get(0x82) ?: return null
             max = get(0x83) ?: return null
@@ -270,18 +292,50 @@ class UsbUacEngine(context: Context) : AutoCloseable {
     }
 
     @Synchronized
-    fun setDacHardwareVolume(percent: Int): Boolean = runCatching {
+    fun setDacHardwareVolume(percent: Int, muted: Boolean = percent <= 0): Boolean = runCatching {
         val usb = connection ?: return false
         val v = volume ?: return false
-        val raw = percentToUacVolumeRaw(percent, v.min, v.max, v.res)
+        val clamped = percent.coerceIn(0, 100)
+        val isMuted = muted || clamped <= 0
+        if (handle != 0L) UsbUacNative.nativeSetMuted(handle, isMuted)
+        if (isMuted) {
+            applyHardwareMute(usb, true)
+            val minData = byteArrayOf(v.min.toByte(), (v.min shr 8).toByte())
+            for (selector in v.selectors) {
+                runCatching { usb.transfer(0x21, 1, selector, v.index, minData) }
+            }
+            dacInfo = dacInfo?.copy(hardwareVolumePercent = 0)
+            return true
+        }
+        val raw = percentToUacVolumeRaw(clamped, v.min, v.max, v.res)
         val data = byteArrayOf(raw.toByte(), (raw shr 8).toByte())
         for (selector in v.selectors) {
             if (!usb.transfer(0x21, 1, selector, v.index, data)) return false
         }
+        applyHardwareMute(usb, false)
         val actual = uacVolumeRawToPercent(raw, v.min, v.max)
         dacInfo = dacInfo?.copy(hardwareVolumePercent = actual)
         true
     }.getOrDefault(false)
+
+    @Synchronized
+    fun setOutputVolume(percent: Int, muted: Boolean = percent <= 0): Boolean {
+        val clamped = percent.coerceIn(0, 100)
+        val isMuted = muted || clamped <= 0
+        if (handle != 0L) UsbUacNative.nativeSetMuted(handle, isMuted)
+        if (volume != null && setDacHardwareVolume(clamped, isMuted)) {
+            converter?.setGain(1.0)
+            return true
+        }
+        val gain = usbExclusivePercentToLinearGain(clamped, isMuted)
+        converter?.setGain(gain)
+        if (volume != null && !isMuted) {
+            // 硬件写音量被拒时降级为软件音量控制，如实更新状态。
+            volume = null
+            dacInfo = dacInfo?.copy(hasHardwareVolume = false, hardwareVolumePercent = null)
+        }
+        return true
+    }
 
     @Synchronized
     fun write(buffer: ByteBuffer): Int {
@@ -344,6 +398,7 @@ class UsbUacEngine(context: Context) : AutoCloseable {
         activeSetting = null
         dacInfo = null
         volume = null
+        muteControl = null
         converter = null
         writtenFrames = 0
     }
@@ -360,36 +415,66 @@ internal class UsbPcmConverter(
     private val channels: Int,
     private val bytes: Int,
     private val bits: Int,
+    private val sampleRate: Int = 48_000,
 ) {
     private val inputBytes = pcmEncodingToBitDepth(encoding) / 8
     private val scratch by lazy { ByteBuffer.allocateDirect(32 * 1024).order(ByteOrder.LITTLE_ENDIAN) }
+    @Volatile private var targetGain = 1.0
+    private var currentGain = 1.0
+    private val stepPerFrame = 1.0 / (sampleRate.coerceAtLeast(8_000) * 0.015).coerceAtLeast(1.0)
+
+    fun setGain(gain: Double) {
+        val clamped = gain.coerceIn(0.0, 1.0)
+        targetGain = clamped
+        if (clamped == 0.0) currentGain = 0.0
+    }
 
     fun prepare(input: ByteBuffer): ByteBuffer {
-        if (input.isDirect && encoding != C.ENCODING_PCM_FLOAT && inputBytes == bytes && bits == bytes * 8) {
+        val goal = targetGain
+        val passthrough = goal >= 0.999999 && currentGain >= 0.999999
+        if (passthrough && input.isDirect && encoding != C.ENCODING_PCM_FLOAT && inputBytes == bytes && bits == bytes * 8) {
+            currentGain = 1.0
             return input
         }
         val out = scratch
         out.clear()
         val frames = minOf(input.remaining() / inputBytes, out.capacity() / bytes) / channels
+        val silent = goal <= 0.000001 && currentGain <= 0.000001
+        if (silent) {
+            currentGain = 0.0
+            val total = frames * channels * bytes
+            repeat(total) { out.put(0) }
+            out.flip()
+            return out
+        }
         val src = input.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val mask = -1 shl (32 - bits)
-        repeat(frames * channels) {
-            val sample = when (encoding) {
-                C.ENCODING_PCM_16BIT -> src.short.toInt() shl 16
-                C.ENCODING_PCM_24BIT -> ((src.get().toInt() and 255) shl 8) or (src.short.toInt() shl 16)
-                C.ENCODING_PCM_FLOAT -> {
-                    val value = src.float
-                    if (value.isNaN()) 0 else (value.toDouble() * 2147483648.0).roundToInt()
+        repeat(frames) {
+            if (currentGain != goal) {
+                currentGain = if (currentGain < goal) minOf(goal, currentGain + stepPerFrame)
+                else maxOf(goal, currentGain - stepPerFrame)
+            }
+            val g = currentGain
+            repeat(channels) {
+                val rawSample = when (encoding) {
+                    C.ENCODING_PCM_16BIT -> src.short.toInt() shl 16
+                    C.ENCODING_PCM_24BIT -> ((src.get().toInt() and 255) shl 8) or (src.short.toInt() shl 16)
+                    C.ENCODING_PCM_FLOAT -> {
+                        val value = src.float
+                        if (value.isNaN()) 0 else (value.toDouble().coerceIn(-1.0, 1.0) * 2147483647.0).roundToInt()
+                    }
+                    else -> src.int
                 }
-                else -> src.int
-            } and mask
-            when (bytes) {
-                2 -> out.putShort((sample shr 16).toShort())
-                3 -> {
-                    out.put((sample shr 8).toByte())
-                    out.putShort((sample shr 16).toShort())
+                val scaled = if (g >= 0.999999) rawSample else (rawSample.toDouble() * g).roundToInt()
+                val sample = scaled and mask
+                when (bytes) {
+                    2 -> out.putShort((sample shr 16).toShort())
+                    3 -> {
+                        out.put((sample shr 8).toByte())
+                        out.putShort((sample shr 16).toShort())
+                    }
+                    4 -> out.putInt(sample)
                 }
-                4 -> out.putInt(sample)
             }
         }
         out.flip()

@@ -83,6 +83,8 @@ private fun PathStage(title: String, summary: String, badge: String? = null) {
 
 @Composable
 internal fun OutputDeviceSheet(
+    settings: com.nckik.music.data.AppSettingsState,
+    onUpdate: ((com.nckik.music.data.AppSettingsState) -> com.nckik.music.data.AppSettingsState) -> Unit,
     onOpenPeq: () -> Unit,
     audioPath: AudioPathSnapshot,
     onDacHardwareVolumeChange: (Int) -> Unit,
@@ -112,6 +114,7 @@ internal fun OutputDeviceSheet(
                 }
             }
         }
+        DeviceProfileSettings(settings, onUpdate)
         GlassSection("音频信号链路（Audio Path）") {
             PathStage("音频源", audioPath.sourceSummary().ifBlank { "未在播放" },
                 if (audioPath.isHiRes()) "Hi-Res" else null)
@@ -129,9 +132,11 @@ internal fun OutputDeviceSheet(
             }
             audioPath.dacHardwareVolumePercent?.let { percent ->
                 var value by remember(percent) { mutableFloatStateOf(percent.toFloat()) }
-                Text("DAC 硬件音量  ${value.roundToInt()}%", style = MaterialTheme.typography.titleSmall)
+                val shown = value.roundToInt()
+                Text("DAC 硬件音量  ${if (shown <= 0) "静音" else "$shown%"}", style = MaterialTheme.typography.titleSmall)
                 GlassSlider(value, { value = it }, { onDacHardwareVolumeChange(value.roundToInt()) },
                     0f..100f, steps = 99)
+                Text("0% 彻底静音 · 支持手机音量键同步调节", color = tokens.ctl, style = MaterialTheme.typography.labelSmall)
             }
         }
         GlassSection("输出设备") {
@@ -169,13 +174,18 @@ private fun MediaVolumeControls(context: Context) {
         if (volume.current > volume.min) lastAudibleVolume = volume.current
     }
     DisposableEffect(context, window) {
-        val action = "android.media.VOLUME_CHANGED_ACTION"
+        val volAction = "android.media.VOLUME_CHANGED_ACTION"
+        val muteAction = "android.media.STREAM_MUTE_CHANGED_ACTION"
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == action) refreshVolume()
+                if (intent.action == volAction || intent.action == muteAction) refreshVolume()
             }
         }
-        ContextCompat.registerReceiver(context, receiver, IntentFilter(action), ContextCompat.RECEIVER_EXPORTED)
+        val filter = IntentFilter().apply {
+            addAction(volAction)
+            addAction(muteAction)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         val previousStream = window?.volumeControlStream
         window?.volumeControlStream = AudioManager.STREAM_MUSIC
         refreshVolume()
@@ -185,11 +195,11 @@ private fun MediaVolumeControls(context: Context) {
         }
     }
     val enabled = volume.max > volume.min
-    val muted = volume.current <= volume.min
+    val muted = volume.effectivelyMuted
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically) {
         Text("媒体音量", style = MaterialTheme.typography.titleSmall)
-        Text("${volume.percent}%", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+        Text(if (muted) "已静音" else "${volume.percent}%", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         GlassTextButton(
@@ -304,6 +314,7 @@ internal fun SleepTimerSheet(
     timer: SleepTimerState,
     canStopAfterTrack: Boolean,
     onPreset: (Int) -> Unit,
+    onExtend: () -> Unit,
     onStopAfterTrack: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -315,6 +326,17 @@ internal fun SleepTimerSheet(
                 color = tokens.acInk,
                 style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
             )
+            GlassButton(onClick = onExtend) { Text("+10 分钟") }
+        }
+        var minutes by remember { mutableStateOf("30") }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.OutlinedTextField(
+                value = minutes, onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) minutes = it },
+                singleLine = true, label = { Text("自定义 1–240 分钟") }, modifier = Modifier.weight(1f),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+            )
+            GlassButton(onClick = { onPreset(minutes.toInt()) }, enabled = minutes.toIntOrNull() in 1..240) { Text("开始") }
         }
         GlassCard {
             Column(Modifier.padding(NckikSpacing.xs).selectableGroup()) {

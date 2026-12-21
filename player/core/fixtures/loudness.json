@@ -1,0 +1,768 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "44100 Hz 加权系数",
+      "operation": "designKWeightingFilters",
+      "args": [
+        44100
+      ],
+      "expected": [
+        {
+          "b0": 1.5308412300503478,
+          "b1": -2.6509799951547297,
+          "b2": 1.169079079921587,
+          "a1": -1.6636551132560204,
+          "a2": 0.7125954280732254
+        },
+        {
+          "b0": 1,
+          "b1": -2,
+          "b2": 1,
+          "a1": -1.989169673629796,
+          "a2": 0.9891990357870393
+        }
+      ],
+      "tolerance": 1e-12
+    },
+    {
+      "name": "48000 Hz 加权系数",
+      "operation": "designKWeightingFilters",
+      "args": [
+        48000
+      ],
+      "expected": [
+        {
+          "b0": 1.5351248595869702,
+          "b1": -2.6916961894063807,
+          "b2": 1.19839281085285,
+          "a1": -1.6906592931824103,
+          "a2": 0.7324807742158501
+        },
+        {
+          "b0": 1,
+          "b1": -2,
+          "b2": 1,
+          "a1": -1.9900474548339797,
+          "a2": 0.9900722503662099
+        }
+      ],
+      "tolerance": 1e-12
+    },
+    {
+      "name": "96000 Hz 加权系数",
+      "operation": "designKWeightingFilters",
+      "args": [
+        96000
+      ],
+      "expected": [
+        {
+          "b0": 1.5597142289757966,
+          "b1": -2.9267415782510824,
+          "b2": 1.3782612023158187,
+          "a1": -1.8446094698901085,
+          "a2": 0.8558433229306412
+        },
+        {
+          "b0": 1,
+          "b1": -2,
+          "b2": 1,
+          "a1": -1.9950175447247156,
+          "a2": 0.9950237590409233
+        }
+      ],
+      "tolerance": 1e-12
+    },
+    {
+      "name": "千赫立体声",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 48000,
+          "channels": 2,
+          "hz": 1000,
+          "amplitudes": [
+            0.1,
+            0.1,
+            0.1,
+            0.1,
+            0.1,
+            0.1
+          ],
+          "phase": 0,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": -19.993395505136952,
+        "trackGainDb": 1.9933955051369523,
+        "samplePeak": 0.1,
+        "truePeak": 0.10002112772744513,
+        "blockEnergies": [
+          0.011741956538445385,
+          0.011742766889511565,
+          0.01174276688951102
+        ]
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "千赫单声道",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 44100,
+          "channels": 1,
+          "hz": 1000,
+          "amplitudes": [
+            0.2,
+            0.2,
+            0.2,
+            0.2,
+            0.2
+          ],
+          "phase": 0,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": -16.980388124328954,
+        "trackGainDb": -1.0196118756710462,
+        "samplePeak": 0.19999873129072207,
+        "truePeak": 0.2002320439629461,
+        "blockEnergies": [
+          0.02349882806627474,
+          0.023500449592733015
+        ]
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "静音",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 48000,
+          "channels": 2,
+          "hz": 1000,
+          "amplitudes": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "phase": 0,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": null,
+        "trackGainDb": null,
+        "samplePeak": 0,
+        "truePeak": 0,
+        "blockEnergies": []
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "绝对门限以下",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 48000,
+          "channels": 1,
+          "hz": 1000,
+          "amplitudes": [
+            0.00001,
+            0.00001,
+            0.00001,
+            0.00001,
+            0.00001
+          ],
+          "phase": 0,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": null,
+        "trackGainDb": null,
+        "samplePeak": 0.00001,
+        "truePeak": 0.000010002112772744512,
+        "blockEnergies": []
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "动静混合门控",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 48000,
+          "channels": 1,
+          "hz": 1000,
+          "amplitudes": [
+            0.2,
+            0.2,
+            0.2,
+            0.2,
+            0,
+            0,
+            0,
+            0,
+            0.001,
+            0.001,
+            0.001,
+            0.001
+          ],
+          "phase": 0,
+          "target": -14
+        }
+      ],
+      "expected": {
+        "integratedLufs": -19.02403513093439,
+        "trackGainDb": 5.02403513093439,
+        "samplePeak": 0.2,
+        "truePeak": 0.2000422554548898,
+        "blockEnergies": [
+          0.02348391307689077,
+          0.017615413159426496,
+          0.01174402971467005,
+          0.0058726462699145,
+          0.0000012628251587937618,
+          1.4674406856558183e-7,
+          2.935286546845003e-7,
+          4.4031324080339175e-7,
+          5.870978269222769e-7
+        ]
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "跨样本峰值",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 48000,
+          "channels": 1,
+          "hz": 12000,
+          "amplitudes": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "phase": 0.7853981633974483,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": 0.3413356601340637,
+        "trackGainDb": -18.341335660134064,
+        "samplePeak": 0.7071067811915287,
+        "truePeak": 1.0182353749872926,
+        "blockEnergies": [
+          1.2683337995138342
+        ]
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "短音频与环绕声",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 96000,
+          "channels": 6,
+          "hz": 1000,
+          "amplitudes": [
+            0.1,
+            0.1
+          ],
+          "phase": 0,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": -15.372261589706374,
+        "trackGainDb": -2.6277384102936256,
+        "samplePeak": 0.1,
+        "truePeak": 0.10000603272586096,
+        "blockEnergies": [
+          0.034030931828646874
+        ]
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "四声道",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 8000,
+          "channels": 4,
+          "hz": 1000,
+          "amplitudes": [
+            0.2
+          ],
+          "phase": 0,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": -10.139638311535187,
+        "trackGainDb": -7.860361688464813,
+        "samplePeak": 0.2,
+        "truePeak": 0.2004201976892196,
+        "blockEnergies": [
+          0.11353667431634686
+        ]
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "五声道",
+      "operation": "analyze",
+      "args": [
+        {
+          "rate": 16000,
+          "channels": 5,
+          "hz": 1000,
+          "amplitudes": [
+            0.2
+          ],
+          "phase": 0,
+          "target": -18
+        }
+      ],
+      "expected": {
+        "integratedLufs": -9.294773421128426,
+        "trackGainDb": -8.705226578871574,
+        "samplePeak": 0.2,
+        "truePeak": 0.2000720063840862,
+        "blockEnergies": [
+          0.1379185421612915
+        ]
+      },
+      "tolerance": 1e-8
+    },
+    {
+      "name": "池化后重算相对门限",
+      "operation": "computeAlbumLoudness",
+      "args": [
+        [
+          [
+            0.1,
+            0.1,
+            0.1
+          ],
+          [
+            0.001,
+            0.02
+          ],
+          []
+        ],
+        [
+          0.9,
+          0.45,
+          0
+        ],
+        -18
+      ],
+      "expected": {
+        "albumLufs": -11.660100130080563,
+        "albumGainDb": -6.339899869919437,
+        "albumPeak": 0.9
+      },
+      "tolerance": 1e-10
+    },
+    {
+      "name": "目标限制",
+      "operation": "normalizeTargetLufs",
+      "args": [
+        -30
+      ],
+      "expected": -24
+    },
+    {
+      "name": "标准增益文本",
+      "operation": "formatReplayGainTags",
+      "args": [
+        {
+          "trackGainDb": -6.42,
+          "truePeak": 0.984123,
+          "albumGainDb": 1.2,
+          "albumPeak": 1.1
+        }
+      ],
+      "expected": {
+        "replaygainTrackGain": "-6.42 dB",
+        "replaygainTrackPeak": "0.984123",
+        "replaygainAlbumGain": "1.20 dB",
+        "replaygainAlbumPeak": "1.100000"
+      }
+    },
+    {
+      "name": "默认与精度",
+      "operation": "normalizeFadeSettings",
+      "args": [
+        {
+          "crossfadeSec": 3.56
+        }
+      ],
+      "expected": {
+        "crossfadeSec": 3.6,
+        "fadeOnPause": true,
+        "crossfadeSameAlbumGapless": true
+      }
+    },
+    {
+      "name": "位完美",
+      "operation": "resolveTransitionPlan",
+      "args": [
+        {
+          "settings": {
+            "crossfadeSec": 8.5
+          },
+          "currentTrack": {
+            "album": "一"
+          },
+          "nextTrack": {
+            "album": "一"
+          },
+          "gaplessEnabled": true,
+          "isBitPerfect": true
+        }
+      ],
+      "expected": {
+        "mode": "bypass",
+        "reason": "bit-perfect",
+        "fadeOutMs": 0,
+        "fadeInMs": 0,
+        "crossfadeMs": 0
+      }
+    },
+    {
+      "name": "同专辑",
+      "operation": "resolveTransitionPlan",
+      "args": [
+        {
+          "settings": {
+            "crossfadeSec": 8.5
+          },
+          "currentTrack": {
+            "album": "一"
+          },
+          "nextTrack": {
+            "album": "一"
+          },
+          "gaplessEnabled": true
+        }
+      ],
+      "expected": {
+        "mode": "gapless",
+        "reason": "same-album",
+        "fadeOutMs": 0,
+        "fadeInMs": 0,
+        "crossfadeMs": 0
+      }
+    },
+    {
+      "name": "手动",
+      "operation": "resolveTransitionPlan",
+      "args": [
+        {
+          "settings": {
+            "crossfadeSec": 8.5
+          },
+          "currentTrack": {
+            "album": "一"
+          },
+          "nextTrack": {
+            "album": "一"
+          },
+          "gaplessEnabled": true,
+          "isManualSkip": true
+        }
+      ],
+      "expected": {
+        "mode": "micro-fade",
+        "reason": "manual-skip",
+        "fadeOutMs": 110,
+        "fadeInMs": 90,
+        "crossfadeMs": 0
+      }
+    },
+    {
+      "name": "安卓上限",
+      "operation": "resolveTransitionPlan",
+      "args": [
+        {
+          "settings": {
+            "crossfadeSec": 8.5
+          },
+          "maxCrossfadeSec": 6
+        }
+      ],
+      "expected": {
+        "mode": "crossfade",
+        "reason": "natural",
+        "fadeOutMs": 6000,
+        "fadeInMs": 6000,
+        "crossfadeMs": 6000
+      }
+    },
+    {
+      "name": "桌面自然切歌",
+      "operation": "resolveTransitionPlan",
+      "args": [
+        {
+          "settings": {
+            "crossfadeSec": 8.5
+          },
+          "maxCrossfadeSec": 12
+        }
+      ],
+      "expected": {
+        "mode": "crossfade",
+        "reason": "natural",
+        "fadeOutMs": 8500,
+        "fadeInMs": 8500,
+        "crossfadeMs": 8500
+      }
+    },
+    {
+      "name": "禁用微淡变",
+      "operation": "resolveTransitionPlan",
+      "args": [
+        {
+          "settings": {
+            "fadeOnPause": false,
+            "crossfadeSec": 2
+          },
+          "isManualSkip": true
+        }
+      ],
+      "expected": {
+        "mode": "none",
+        "reason": "disabled",
+        "fadeOutMs": 0,
+        "fadeInMs": 0,
+        "crossfadeMs": 0
+      }
+    },
+    {
+      "name": "等功率",
+      "operation": "equalPowerGains",
+      "args": [
+        0.5
+      ],
+      "expected": {
+        "outGain": 0.7071067811865476,
+        "inGain": 0.7071067811865476
+      },
+      "tolerance": 1e-12
+    },
+    {
+      "name": "睡眠淡出 0",
+      "operation": "sleepFadeGain",
+      "args": [
+        0
+      ],
+      "expected": 0,
+      "tolerance": 1e-12
+    },
+    {
+      "name": "睡眠淡出 7.5",
+      "operation": "sleepFadeGain",
+      "args": [
+        7.5
+      ],
+      "expected": 0.7071067811865475,
+      "tolerance": 1e-12
+    },
+    {
+      "name": "睡眠淡出 15",
+      "operation": "sleepFadeGain",
+      "args": [
+        15
+      ],
+      "expected": 1,
+      "tolerance": 1e-12
+    },
+    {
+      "name": "迁移设备",
+      "operation": "normalizeDeviceProfiles",
+      "args": [
+        {
+          " USB   DAC ": {
+            "volume": 1.5,
+            "updatedAt": 8,
+            "exclusive": "错误"
+          }
+        },
+        {
+          "USB DAC": "studio",
+          "耳机": "flat"
+        }
+      ],
+      "expected": {
+        "usb dac": {
+          "volume": 1,
+          "updatedAt": 8,
+          "peqPresetId": "studio"
+        },
+        "耳机": {
+          "updatedAt": 0,
+          "peqPresetId": "flat"
+        }
+      }
+    },
+    {
+      "name": "安全限幅 usb",
+      "operation": "resolveDeviceVolume",
+      "args": [
+        {
+          "deviceKind": "usb",
+          "currentVolume": 0.95,
+          "safeCapEnabled": true
+        }
+      ],
+      "expected": 0.45
+    },
+    {
+      "name": "安全限幅 wired",
+      "operation": "resolveDeviceVolume",
+      "args": [
+        {
+          "deviceKind": "wired",
+          "currentVolume": 0.95,
+          "safeCapEnabled": true
+        }
+      ],
+      "expected": 0.45
+    },
+    {
+      "name": "安全限幅 bluetooth",
+      "operation": "resolveDeviceVolume",
+      "args": [
+        {
+          "deviceKind": "bluetooth",
+          "currentVolume": 0.95,
+          "safeCapEnabled": true
+        }
+      ],
+      "expected": 0.45
+    },
+    {
+      "name": "记忆音量",
+      "operation": "resolveDeviceVolume",
+      "args": [
+        {
+          "deviceKind": "usb",
+          "currentVolume": 0.95,
+          "safeCapEnabled": true,
+          "profile": {
+            "volume": 0.7
+          }
+        }
+      ],
+      "expected": 0.7
+    },
+    {
+      "name": "按更新时间合并",
+      "operation": "mergeDeviceProfiles",
+      "args": [
+        {
+          "a": {
+            "volume": 0.2,
+            "updatedAt": 7
+          },
+          "b": {
+            "updatedAt": 1
+          }
+        },
+        {
+          "A": {
+            "volume": 0.3,
+            "updatedAt": 4
+          },
+          "b": {
+            "updatedAt": 2,
+            "replayGain": "album"
+          }
+        }
+      ],
+      "expected": {
+        "a": {
+          "volume": 0.2,
+          "updatedAt": 7
+        },
+        "b": {
+          "updatedAt": 2,
+          "replayGain": "album"
+        }
+      }
+    },
+    {
+      "name": "八项设置备份往返",
+      "operation": "backup",
+      "args": [
+        {
+          "rgTargetLufs": -14,
+          "crossfadeSec": 2.53,
+          "fadeOnPause": true,
+          "crossfadeSameAlbumGapless": false,
+          "deviceProfilesEnabled": true,
+          "deviceSafeVolumeCap": true,
+          "deviceSafeVolumeMax": 0.45,
+          "deviceProfiles": {
+            " DAC ": {
+              "volume": 0.3,
+              "exclusive": "on",
+              "replayGain": "track",
+              "peqPresetId": "flat",
+              "updatedAt": 3,
+              "unexpected": 1
+            }
+          }
+        }
+      ],
+      "expected": {
+        "rgTargetLufs": -14,
+        "crossfadeSec": 2.5,
+        "fadeOnPause": true,
+        "crossfadeSameAlbumGapless": false,
+        "deviceProfilesEnabled": true,
+        "deviceSafeVolumeCap": true,
+        "deviceSafeVolumeMax": 0.45,
+        "deviceProfiles": {
+          "dac": {
+            "volume": 0.3,
+            "exclusive": "on",
+            "replayGain": "track",
+            "peqPresetId": "flat",
+            "updatedAt": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "二进制小数舍入",
+      "operation": "formatReplayGainTags",
+      "args": [
+        {
+          "trackGainDb": 1.005,
+          "truePeak": 0.812345,
+          "albumGainDb": -2.675,
+          "albumPeak": 1.003
+        }
+      ],
+      "expected": {
+        "replaygainTrackGain": "1.00 dB",
+        "replaygainTrackPeak": "0.812345",
+        "replaygainAlbumGain": "-2.67 dB",
+        "replaygainAlbumPeak": "1.003000"
+      }
+    }
+  ]
+}

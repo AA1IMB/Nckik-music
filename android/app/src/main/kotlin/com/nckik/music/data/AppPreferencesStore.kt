@@ -47,6 +47,13 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         write(SETTINGS, AppSettingsState.serializer(), settings.normalizedSettings())
     }
 
+    internal fun saveDeviceSettings(settings: AppSettingsState, current: () -> Boolean) = synchronized(lock) {
+        if (current()) saveSettings(loadSettings().copy(
+            deviceProfiles = settings.deviceProfiles, peq = settings.peq,
+            replayGain = settings.replayGain, usbExclusiveMode = settings.usbExclusiveMode,
+        ))
+    }
+
     // 悬浮窗可能在界面销毁后继续运行，只修改最新设置中的桌面歌词部分。
     internal fun saveDesktopLyrics(config: DesktopLyricConfig, isCurrent: () -> Boolean) = synchronized(lock) {
         val current = loadSettings()
@@ -273,7 +280,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         val offsets = (incomingSettings["lyricOffsets"] as? JsonObject)?.mapValues { (_, value) ->
             (value as JsonPrimitive).doubleOrNull ?: 0.0
         }.orEmpty()
-        val nextSettings = fromBackupSettings(merged, current).copy(
+        val nextSettings = fromBackupSettings(merged, current).normalizedSettings().copy(
             lyricOffsets = mergeLyricOffsets(current.lyricOffsets, PlaylistCodec.bindBackupLyricOffsets(offsets, library)),
         )
         val nextLists = PlaylistCodec.mergeUserLists(loadUserLists(), incomingLists)
@@ -334,6 +341,14 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         put("customTheme", json.encodeToJsonElement(CustomTheme.serializer(), settings.customTheme))
         put("replayGain", settings.replayGain)
         put("peq", json.encodeToJsonElement(PeqConfig.serializer(), settings.peq))
+        put("rgTargetLufs", settings.rgTargetLufs)
+        put("crossfadeSec", settings.crossfadeSec)
+        put("fadeOnPause", settings.fadeOnPause)
+        put("crossfadeSameAlbumGapless", settings.crossfadeSameAlbumGapless)
+        put("deviceProfilesEnabled", settings.deviceProfilesEnabled)
+        put("deviceSafeVolumeCap", settings.deviceSafeVolumeCap)
+        put("deviceSafeVolumeMax", settings.deviceSafeVolumeMax)
+        put("deviceProfiles", settings.deviceProfiles)
         put("rgPreamp", settings.rgPreamp)
         put("gapless", settings.gapless)
         put("lowMotion", settings.lowMotion)
@@ -369,6 +384,14 @@ class AppPreferencesStore internal constructor(private val directory: File) {
                 ?: current.customTheme,
             replayGain = value("replayGain")?.content ?: current.replayGain,
             peq = (raw["peq"] as? JsonObject)?.let { Peq.normalizePeqConfig(it) } ?: current.peq,
+            rgTargetLufs = value("rgTargetLufs")?.doubleOrNull?.toInt() ?: current.rgTargetLufs,
+            crossfadeSec = value("crossfadeSec")?.doubleOrNull?.toInt() ?: current.crossfadeSec,
+            fadeOnPause = value("fadeOnPause")?.booleanOrNull ?: current.fadeOnPause,
+            crossfadeSameAlbumGapless = value("crossfadeSameAlbumGapless")?.booleanOrNull ?: current.crossfadeSameAlbumGapless,
+            deviceProfilesEnabled = value("deviceProfilesEnabled")?.booleanOrNull ?: current.deviceProfilesEnabled,
+            deviceSafeVolumeCap = value("deviceSafeVolumeCap")?.booleanOrNull ?: current.deviceSafeVolumeCap,
+            deviceSafeVolumeMax = value("deviceSafeVolumeMax")?.doubleOrNull ?: current.deviceSafeVolumeMax,
+            deviceProfiles = (raw["deviceProfiles"] as? JsonObject) ?: current.deviceProfiles,
             rgPreamp = value("rgPreamp")?.doubleOrNull ?: current.rgPreamp,
             gapless = value("gapless")?.booleanOrNull ?: current.gapless,
             lowMotion = value("lowMotion")?.booleanOrNull ?: current.lowMotion,

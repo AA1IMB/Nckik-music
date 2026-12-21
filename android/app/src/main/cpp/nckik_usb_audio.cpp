@@ -72,7 +72,7 @@ struct Engine {
     Slot pool[kPool];
     pthread_t thread;
     bool running = false;
-    std::atomic<bool> stop{false}, disconnected{false}, paused{false};
+    std::atomic<bool> stop{false}, disconnected{false}, paused{false}, muted{false};
     std::atomic<int64_t> played{0};
 
     ~Engine() {
@@ -116,6 +116,9 @@ struct Engine {
             const unsigned bytes = frames * frameSize;
             auto* dst = slot.payload + urb->buffer_length;
             const unsigned media = paused.load() ? 0 : ring.read(dst, bytes);
+            if (media > 0 && muted.load(std::memory_order_relaxed)) {
+                memset(dst, 0, media);
+            }
             slot.mediaBytes[i] = media;
             memset(dst + media, 0, bytes - media);
             urb->iso_frame_desc[i].length = bytes;
@@ -302,6 +305,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_nckik_music_audio_UsbUacNative_nativeSetPaused(JNIEnv*, jclass, jlong handle, jboolean value) {
     Guard guard;
     if (Engine* e = lookup(handle)) e->paused.store(value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nckik_music_audio_UsbUacNative_nativeSetMuted(JNIEnv*, jclass, jlong handle, jboolean value) {
+    Guard guard;
+    if (Engine* e = lookup(handle)) e->muted.store(value, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL

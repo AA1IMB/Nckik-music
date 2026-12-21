@@ -351,6 +351,7 @@ group('歌单编解码与备份', () => {
   };
   const peqBackup = createBackup({ ...source, settings: { peq: dirty } }, options);
   eq('导出只保留规范化 PEQ', peqBackup.settings.peq, safe);
+  eq('旧 PEQ 备份自动迁移设备', peqBackup.settings.deviceProfiles, { 'usb dac': { peqPresetId: 'test', updatedAt: 0 } });
   eq('PEQ 备份往返', decodeBackup(JSON.stringify(peqBackup), options).settings.peq, safe);
   eq('导入也清洗 PEQ', decodeBackup(JSON.stringify({ ...backup, settings: { peq: dirty } }), options).settings.peq, safe);
   throws('拒绝非对象 PEQ', () => decodeBackup(JSON.stringify({ ...backup, settings: { peq: [] } }), options), /设置值无效/);
@@ -584,6 +585,9 @@ group('PEQ 数字频响', () => {
 
 const modules = [
   ['library-index', 'libraryIndex', libraryIndex],
+  ['loudness', 'loudness', require('../core/loudness.js')],
+  ['playback-fade', 'playbackFade', require('../core/playback-fade.js')],
+  ['device-profiles', 'deviceProfiles', require('../core/device-profiles.js')],
   ['stats', 'stats', stats],
   ['lyrics', 'lyrics', lyrics], ['replaygain', 'replaygain', replaygain], ['peq', 'peq', peq],
   ['queue', 'queue', queue], ['solar', 'solar', solar], ['palette', 'palette', palette],
@@ -617,7 +621,7 @@ group('核心模块边界', () => {
     });
     check(key + ' 的 CommonJS 边界只允许声明的同目录核心模块', () => {
       const declared = { theme: [['./palette.js', 'palette']],
-        playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue'], ['./peq.js', 'peq'], ['./stats.js', 'stats']] }[key] || [];
+        playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue'], ['./peq.js', 'peq'], ['./stats.js', 'stats'], ['./device-profiles.js', 'deviceProfiles']] }[key] || [];
       const dependencies = [];
       const commonJS = createContext({ URL, module: { exports: {} }, require(specifier) {
         dependencies.push(specifier);
@@ -632,6 +636,32 @@ group('核心模块边界', () => {
     });
   }
 });
+
+function audioVector(core, operation, args) {
+  if (operation === 'analyze') {
+    const [{ rate, channels, hz, amplitudes, phase, target }] = args;
+    const analyzer = new core.loudness.LoudnessAnalyzer(rate, channels);
+    const hop = Math.round(rate / 10);
+    for (let i = 0; i < hop * amplitudes.length; i += 997) {
+      const frames = Math.min(997, hop * amplitudes.length - i);
+      const samples = Float64Array.from({ length: frames * channels }, (_, j) => {
+        const n = i + Math.floor(j / channels);
+        return amplitudes[Math.floor(n / hop)] * Math.sin(2 * Math.PI * hz * n / rate + phase);
+      });
+      analyzer.processInterleaved(samples, frames);
+    }
+    return analyzer.finish(target);
+  }
+  if (operation === 'backup') {
+    const options = { defaultSettings: {} };
+    const backup = core.playlistCodec.createBackup({ appVersion: 'test', exportedAt: 1, settings: args[0] }, options);
+    return core.playlistCodec.decodeBackup(JSON.stringify(backup), options).settings;
+  }
+  for (const api of [core.loudness, core.playbackFade, core.deviceProfiles]) {
+    if (Object.hasOwn(api, operation)) return api[operation](...args);
+  }
+  throw Error('未知音频向量操作 ' + operation);
+}
 
 // 向量只使用 JSON 数据。日期用 ISO 时间戳，数值误差按向量的绝对容差判断。
 function assertGolden(actual, expected, tolerance, path = '结果') {
@@ -648,7 +678,7 @@ function assertGolden(actual, expected, tolerance, path = '结果') {
   }
 }
 
-for (const [file, key, api] of modules.filter(([file]) => file !== 'playlist-codec')) {
+for (const [file, key, api] of modules.filter(([file]) => !['playlist-codec', 'playback-fade', 'device-profiles'].includes(file))) {
   group(file + ' 黄金向量', () => {
     const fixture = JSON.parse(readFileSync(new URL('../core/fixtures/' + file + '.json', import.meta.url), 'utf8'));
     eq('向量格式版本', fixture.version, 1);
@@ -656,6 +686,12 @@ for (const [file, key, api] of modules.filter(([file]) => file !== 'playlist-cod
       const { name, operation, args, expected, tolerance, error } = vector;
       for (const [runtime, implementation] of [['CommonJS', api], ['浏览器 VM', browser.NckikCore[key]]]) {
         check(runtime + ' · ' + name, () => {
+          if (key === 'loudness') {
+            const core = runtime === 'CommonJS' ? globalThis.NckikCore : browser.NckikCore;
+            const actual = audioVector(core, operation, structuredClone(args));
+            assertGolden(structuredClone(actual), expected, tolerance);
+            return;
+          }
           assert.ok(Object.hasOwn(implementation, operation) && typeof implementation[operation] === 'function');
           const input = structuredClone(args);
           if (key === 'solar' && operation !== 'formatSunHour') input[2] = new Date(input[2]);
@@ -682,6 +718,25 @@ for (const [file, key, api] of modules.filter(([file]) => file !== 'playlist-cod
     }
   });
 }
+
+group('音频边界', () => {
+  for (const core of [globalThis.NckikCore, browser.NckikCore]) {
+    check('低频声道只参与峰值', () => {
+      const a = new core.loudness.LoudnessAnalyzer(48000, 6);
+      a.processInterleaved([0, 0, 0, 1, 0, 0], 1);
+      assert.equal(a.finish().integratedLufs, null);
+      assert.equal(a.finish().samplePeak, 1);
+    });
+    check('合并备份保留最近 48 台设备', () => {
+      const devices = Object.fromEntries(Array.from({ length: 50 }, (_, i) => ['设备' + i, { updatedAt: i }]));
+      const merged = core.playlistCodec.mergeBackupSettings({ deviceProfiles: devices },
+        { deviceProfiles: { 设备49: { updatedAt: 1 } } }, 'merge');
+      assert.equal(Object.keys(merged.deviceProfiles).length, 48);
+      assert.equal(merged.deviceProfiles.设备49.updatedAt, 49);
+      assert.equal(merged.deviceProfiles.设备1, undefined);
+    });
+  }
+});
 
 group('日夜计算', () => {
   const date = new Date('2026-03-20T04:00:00Z');

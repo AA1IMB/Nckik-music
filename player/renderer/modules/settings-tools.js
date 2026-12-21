@@ -981,6 +981,7 @@ function bindPeqSettings() {
   const key = () => peqCore.deviceName(peqView.device);
   function commit() {
     S.settings.peq = peqCore.normalizePeqConfig(config());
+    if (typeof syncScenePresets === 'function') syncScenePresets();
     saveSettings();
     syncPeq();
   }

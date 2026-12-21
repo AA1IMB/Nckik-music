@@ -20,7 +20,6 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
-import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.content.ContextCompat
@@ -102,17 +101,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.CompletableDeferred
+import com.nckik.music.audio.LoudnessScanner
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-@Immutable
-data class SleepTimerState(
-    val active: Boolean = false,
-    val stopAfterCurrentTrack: Boolean = false,
-    val remainingSec: Int = 0,
-    val totalMinutes: Int = 0,
-)
+typealias SleepTimerState = com.nckik.music.audio.SleepTimerState
 
 data class MainUiState(
     val tracks: List<LocalTrack> = emptyList(),
@@ -248,9 +244,6 @@ class MainViewModel(
     private val mutableAppUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState = mutableAppUpdateState.asStateFlow()
     private var appUpdateDownload: Job? = null
-    private var sleepJob: Job? = null
-    private var sleepTrackId: String? = null
-    private var sleepBoundaryAtArm = 0L
     private var queueRequest: Job? = null
     private var recommendationRequest: Job? = null
     private val mutableLyricMatch = MutableStateFlow<LyricMatchSheetState?>(null)
@@ -315,7 +308,12 @@ class MainViewModel(
                 backdrop.value = saved.customBackdrop.takeIf { it.enabled }?.let {
                     io { CustomBackdropStore.loadBackdropBitmap(application, it.fileName) }
                 }
+                val scene = PlaybackService.sceneSettings.value
                 val settings = saved.copy(
+                    deviceProfiles = scene?.deviceProfiles ?: saved.deviceProfiles,
+                    replayGain = scene?.replayGain ?: saved.replayGain,
+                    peq = scene?.peq ?: saved.peq,
+                    usbExclusiveMode = scene?.usbExclusiveMode ?: saved.usbExclusiveMode,
                     desktopLyrics = PlaybackService.desktopLyricConfigFlow.value ?: saved.desktopLyrics,
                     customBackdrop = if (backdrop.value == null) CustomBackdropConfig() else saved.customBackdrop,
                 )
@@ -339,7 +337,6 @@ class MainViewModel(
             var lastError: String? = null
             playback.state.collect { state ->
                 mutableState.update { it.copy(playback = state) }
-                val target = sleepTrackId
                 val current = state.currentTrack?.id
                 mutableLyricMatch.value?.let { sheet ->
                     if (sheet.track.id != current) dismissLyricMatch()
@@ -347,7 +344,6 @@ class MainViewModel(
                         mutableLyricMatch.value = sheet.copy(hasCurrentLyrics = state.lyrics.isNotEmpty())
                     }
                 }
-                if (target != null && current != null && current != target) finishSleepTimer()
                 if (state.error != null && state.error != lastError) notify(state.error)
                 lastError = state.error
             }
@@ -356,8 +352,16 @@ class MainViewModel(
             playback.rhythmFlow.collect { frame -> mutableState.update { it.copy(rhythmFrame = frame) } }
         }
         viewModelScope.launch {
-            playback.sleepBoundaryFlow.collect { boundary ->
-                if (sleepTrackId != null && boundary != sleepBoundaryAtArm) finishSleepTimer()
+            playback.sleepTimer.collect { timer -> mutableState.update { it.copy(sleepTimer = timer) } }
+        }
+        viewModelScope.launch {
+            PlaybackService.sceneSettings.collect { scene ->
+                if (scene != null) writes.withLock {
+                    if (PlaybackService.sceneSettings.value === scene) mutableState.update {
+                        it.copy(settings = it.settings.copy(peq = scene.peq, replayGain = scene.replayGain,
+                            deviceProfiles = scene.deviceProfiles, usbExclusiveMode = scene.usbExclusiveMode))
+                    }
+                }
             }
         }
         viewModelScope.launch { playback.fallbackNoticeFlow.collect(::notify) }
@@ -416,7 +420,7 @@ class MainViewModel(
     }
 
     private suspend fun commitTags(track: LocalTrack, patch: AudioTags, bakedOffset: Double) {
-        check(!uiState.value.scanning) { "请在扫描结束后写入" }
+        check(!uiState.value.scanning && !loudnessProgress.value.running) { "请在扫描结束后写入" }
         val updated = io { TagStorage.write(application, track, patch) }
         val library = uiState.value.tracks.map { if (it.id == updated.id) updated else it }
         mutableState.update { it.copy(tracks = library) }
@@ -441,19 +445,102 @@ class MainViewModel(
         }
     }
 
+    private val loudness = LoudnessScanner(viewModelScope)
+    val loudnessProgress = loudness.progress
+    private val requests = Channel<android.content.IntentSender>()
+    internal val gainRequests = requests.receiveAsFlow()
+    private var permission: CompletableDeferred<Boolean>? = null
+
+    init {
+        viewModelScope.launch {
+            var scanning = false
+            loudnessProgress.collect { result ->
+                if (scanning && !result.running) {
+                    notify(result.error ?: "响度扫描完成 · 写入 ${result.written} · 跳过写盘 ${result.skipped} · 失败 ${result.failed}")
+                }
+                scanning = result.running
+            }
+        }
+    }
+
+    fun resolveGainRequest(allowed: Boolean) {
+        permission?.complete(allowed)
+        permission = null
+    }
+
+    fun cancelLoudness() = loudness.cancel()
+
+    fun scanLoudness(tracks: List<LocalTrack>? = null, missingOnly: Boolean = false) {
+        val state = uiState.value
+        if (state.scanning || loudnessProgress.value.running || permission != null) {
+            notify("请等待当前扫描或授权结束")
+            return
+        }
+        val selection = if (tracks == null) state.tracks else {
+            val library = state.tracks.associateBy { it.id }
+            tracks.map { library[it.id] ?: it }
+        }
+        if (selection.isEmpty()) {
+            notify("本地曲库为空")
+            return
+        }
+        notify("已开始扫描响度，可在播放设置中查看进度")
+        loudness.scan(application, selection, state.settings.rgTargetLufs.toDouble(), missingOnly,
+            oneAlbum = tracks != null, consent = { sender ->
+                withContext(Dispatchers.Main) {
+                    val answer = CompletableDeferred<Boolean>()
+                    permission = answer
+                    try {
+                        requests.send(sender)
+                        answer.await()
+                    } finally {
+                        if (permission === answer) permission = null
+                    }
+                }
+            }, currentTrack = { playback.state.value.currentTrack?.id }, publish = { changes ->
+                writes.withLock {
+                    val byId = changes.associateBy { it.id }
+                    val library = uiState.value.tracks.map { byId[it.id] ?: it }
+                    mutableState.update { it.copy(tracks = library) }
+                    mutablePlaylistDetail.update { detail ->
+                        detail?.copy(tracks = detail.tracks.map { byId[it.id] ?: it })
+                    }
+                    changes.forEach(PlaybackService::refreshTags)
+                    val lists = io {
+                        store.saveLibraryCache(library)
+                        store.rebindStoredLocalTracks(library)
+                    }
+                    mutableState.update { it.copy(userLists = lists) }
+                }
+            })
+    }
+
     fun scanLibrary() {
         scans.trySend(true)
     }
 
     private suspend fun runScan(announce: Boolean) {
-        writes.withLock { mutableState.update { it.copy(scanning = true) } }
+        writes.withLock {
+            if (loudnessProgress.value.running) {
+                notify("请先结束响度扫描")
+                return
+            }
+            mutableState.update { it.copy(scanning = true) }
+        }
         try {
             val folders = uiState.value.settings.safFolderUris
             val hasPermission = hasAudioPermission()
+            val cached = uiState.value.tracks.associateBy { it.id }
             val tracks = io {
                 val saf = scanner.scanSafFolders(application, folders)
                 val media = if (hasPermission) scanner.scanMediaStore(application) else emptyList()
-                (saf + media).distinctBy { it.id }.sortedBy { it.title.lowercase() }
+                (saf + media).distinctBy { it.id }.map { track ->
+                    val old = cached[track.id]
+                    if (old?.replayGain != null && old.fileSize == track.fileSize &&
+                        (track.replayGain == null || old.localGainOnly)) {
+                        track.copy(replayGain = old.replayGain, localGainOnly = old.localGainOnly)
+                    } else track
+                }.sortedBy { it.title.lowercase() }
             }
             writes.withLock {
                 val state = uiState.value
@@ -793,49 +880,13 @@ class MainViewModel(
         playback.readLyricPositionSec(trackId, revision)
 
     fun setSleepTimer(minutes: Int) {
-        require(minutes in listOf(0, 15, 30, 45, 60))
-        clearSleepTimer()
-        if (minutes == 0) return
-        val deadline = SystemClock.elapsedRealtime() + minutes * 60_000L
-        mutableState.update { it.copy(sleepTimer = SleepTimerState(true, remainingSec = minutes * 60, totalMinutes = minutes)) }
-        sleepJob = viewModelScope.launch {
-            while (true) {
-                delay(1000)
-                val remaining = ((deadline - SystemClock.elapsedRealtime() + 999) / 1000).coerceAtLeast(0).toInt()
-                if (remaining == 0) {
-                    finishSleepTimer()
-                    break
-                }
-                mutableState.update { it.copy(sleepTimer = it.sleepTimer.copy(remainingSec = remaining)) }
-            }
-        }
+        if (!playback.setSleepTimer(minutes)) notify("播放服务尚未连接")
     }
+
+    fun extendSleepTimer() = playback.extendSleepTimer()
 
     fun sleepAfterCurrentTrack() {
-        val trackId = playback.state.value.currentTrack?.id
-        if (trackId == null || !playback.armSleepBoundary(true)) {
-            notify("请先选择可播放的曲目")
-            return
-        }
-        sleepJob?.cancel()
-        sleepJob = null
-        sleepTrackId = trackId
-        sleepBoundaryAtArm = playback.sleepBoundaryFlow.value
-        mutableState.update { it.copy(sleepTimer = SleepTimerState(active = true, stopAfterCurrentTrack = true)) }
-    }
-
-    private fun clearSleepTimer() {
-        sleepJob?.cancel()
-        sleepJob = null
-        if (sleepTrackId != null) playback.armSleepBoundary(false)
-        sleepTrackId = null
-        mutableState.update { it.copy(sleepTimer = SleepTimerState()) }
-    }
-
-    private fun finishSleepTimer() {
-        playback.pause()
-        clearSleepTimer()
-        notify("定时睡眠已生效，已暂停播放")
+        if (!playback.sleepAfterCurrent()) notify("请先选择可播放的曲目")
     }
 
     fun selectMusicSource(source: MusicSourceId) {
@@ -1171,7 +1222,7 @@ class MainViewModel(
 
     fun updateSettings(transform: (AppSettingsState) -> AppSettingsState) = operation("保存设置失败") {
         val current = uiState.value.settings
-        val next = transform(current)
+        val next = transform(current).normalizedSettings()
         if (next != current) {
             saveSettings(next)
             if (current.streamQuality != next.streamQuality) {
@@ -1489,7 +1540,6 @@ class MainViewModel(
     override fun onCleared() {
         application.unregisterReceiver(usbReceiver)
         scans.close()
-        clearSleepTimer()
         playback.close()
         super.onCleared()
     }

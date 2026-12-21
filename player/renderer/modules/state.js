@@ -18,7 +18,20 @@ var { inkFor } = window.NckikCore.palette;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
-const audio = new Audio();
+let audio = new Audio();
+let sleepLevel = 1;
+function exclusiveLevel() {
+  return S.settings.volume * (S.settings.volume >= 0.999 && S.settings.rgBypassBitPerfect && S.excl.info?.bitPerfect !== false ? 1 : sleepLevel);
+}
+function setSleepLevel(value) {
+  if (sleepLevel === value) return;
+  sleepLevel = value;
+  if (S.excl.active && S.excl.info?.bitPerfect && S.settings.rgBypassBitPerfect) return;
+  if (S.excl.active) {
+    window.api.exclVolume(exclusiveLevel(), !!S.settings.muted, playbackRg(curTrack(), true).gain,
+      undefined, S.settings.fadeOnPause).catch(() => {});
+  } else if (!fadeRaf) audio.volume = sharedPlaybackVolume();
+}
 audio.preload = 'auto';
 audio.crossOrigin = 'anonymous';
 
@@ -55,7 +68,7 @@ function playbackRg(track, isExclusive) {
 }
 
 function sharedPlaybackVolume(track = curTrack()) {
-  return clamp(S.settings.volume * playbackRg(track, false).gain, 0, 1);
+  return clamp(S.settings.volume * playbackRg(track, false).gain, 0, 1) * sleepLevel;
 }
 
 const peqCore = window.NckikCore.peq;
@@ -101,7 +114,7 @@ function applyPlaybackGain() {
   const rgGain = playbackRg(curTrack(), true).gain;
   const trackId = S.excl.queuedKey;
   const next = trackId ? { trackId, rgGain: playbackRg(qTrack(S.excl.queuedIndex), true).gain } : undefined;
-  window.api.exclVolume(S.settings.volume, !!S.settings.muted, rgGain, next).then(result => {
+  window.api.exclVolume(exclusiveLevel(), !!S.settings.muted, rgGain, next, S.settings.fadeOnPause).then(result => {
     if (result?.ok && info && S.excl.info === info) {
       info.bitPerfect = !!result.bitPerfect;
       info.rgGain = result.rgGain;
@@ -114,6 +127,7 @@ function applyPlaybackGain() {
 }
 
 function pbSeek(sec) {
+  cancelCrossfade();
   const dur = pbDuration();
   const target = dur > 0 ? clamp(Number(sec) || 0, 0, dur) : Math.max(0, Number(sec) || 0);
   if (S.excl && S.excl.active) {

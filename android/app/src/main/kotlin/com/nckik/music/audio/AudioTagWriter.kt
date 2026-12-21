@@ -8,9 +8,14 @@ data class AudioTags(
     val title: String? = null, val artist: String? = null, val album: String? = null,
     val year: String? = null, val trackNumber: String? = null, val lyrics: String? = null,
     val coverBytes: ByteArray? = null, val coverMime: String? = null,
+    val replaygainTrackGain: String? = null, val replaygainTrackPeak: String? = null,
+    val replaygainAlbumGain: String? = null, val replaygainAlbumPeak: String? = null,
 ) {
+    internal fun gains() = listOf(replaygainTrackGain, replaygainTrackPeak, replaygainAlbumGain, replaygainAlbumPeak)
     internal fun fields() = listOf(title, artist, album, year, trackNumber, lyrics)
 }
+
+internal val gainKeys = listOf("replaygain_track_gain", "replaygain_track_peak", "replaygain_album_gain", "replaygain_album_peak")
 
 internal fun String.raw() = toByteArray(Charsets.ISO_8859_1)
 internal fun ByteArray.str(i: Int = 0, n: Int = size - i) = String(this, i, n, Charsets.ISO_8859_1)
@@ -54,10 +59,21 @@ object AudioTagWriter {
             }) { "封面需为 2 MB 内的 JPEG 或 PNG" }
         }
         require(change.fields().all { it == null || ('\u0000' !in it && it.toByteArray().size <= 1048576) })
+        change.gains().forEachIndexed { i, v ->
+            if (!v.isNullOrEmpty()) {
+                val gain = gainKeys[i].endsWith("gain")
+                val pattern = if (gain) Regex("""[+-]?(?:\d+\.?\d*|\.\d+) *dB""", RegexOption.IGNORE_CASE)
+                    else Regex("""(?:\d+\.?\d*|\.\d+)""")
+                require(v.length <= 64 && pattern.matches(v) && (gain || v.toDouble() > 0)) { "ReplayGain 格式无效" }
+            }
+        }
         val old = target.outputStream().buffered().use { process(source, it, change) }
         val check = read(target)
         change.fields().forEachIndexed { i, value ->
             require((value ?: old.fields()[i]).orEmpty() == check.fields()[i].orEmpty()) { "写后标签校验失败" }
+        }
+        change.gains().forEachIndexed { i, v ->
+            require((v ?: old.gains()[i]).orEmpty() == check.gains()[i].orEmpty()) { "写后 ReplayGain 校验失败" }
         }
         val cover = change.coverBytes ?: old.coverBytes
         require(cover?.takeIf { it.isNotEmpty() }.contentEquals(check.coverBytes)) { "写后封面校验失败" }
@@ -83,9 +99,19 @@ object AudioTagWriter {
 internal class TagEditor(val change: AudioTags) {
     val edits = change.fields()
     val values = arrayOfNulls<String>(6)
+    val gainEdits = change.gains()
+    private val gains = arrayOfNulls<String>(gainKeys.size)
+    fun replaceGain(key: String, value: String): Boolean {
+        val index = gainKeys.indexOf(key.lowercase())
+        if (index < 0) return false
+        if (gains[index] == null) gains[index] = value
+        return gainEdits[index] != null
+    }
+
     var image: ByteArray? = null
     var mime: String? = null
-    fun tags() = AudioTags(values[0], values[1], values[2], values[3], values[4], values[5], image, mime)
+    fun tags() = AudioTags(values[0], values[1], values[2], values[3], values[4], values[5], image, mime,
+        gains[0], gains[1], gains[2], gains[3])
 
     private fun picture(bytes: ByteArray): Boolean {
         if (bytes.num(0) != 3) return false
@@ -128,11 +154,15 @@ internal class TagEditor(val change: AudioTags) {
                 if (values[i] == null) values[i] = value
                 if (edits[i] != null) return@repeat
             }
+            if (replaceGain(key, value)) return@repeat
             if (ogg && key == "METADATA_BLOCK_PICTURE" && picture(Base64.getDecoder().decode(value)) &&
                 change.coverBytes != null) return@repeat
             entries.add(raw)
         }
         edits.forEachIndexed { i, v -> if (!v.isNullOrEmpty()) entries.add("${names[i]}=$v".toByteArray()) }
+        gainEdits.forEachIndexed { i, v ->
+            if (!v.isNullOrEmpty()) entries.add(("${gainKeys[i].uppercase()}=$v").raw())
+        }
         if (ogg) newPicture()?.let {
             entries.add(("METADATA_BLOCK_PICTURE=" + Base64.getEncoder().encodeToString(it)).raw())
         }

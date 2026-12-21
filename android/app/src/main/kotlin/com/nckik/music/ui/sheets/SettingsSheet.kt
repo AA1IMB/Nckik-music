@@ -169,6 +169,9 @@ private enum class Category(val label: String, val description: String, val icon
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SettingsSheet(
+    progress: com.nckik.music.audio.LoudnessScanProgress,
+    scanGain: (Boolean) -> Unit,
+    cancelGain: () -> Unit,
     onOpenPeq: () -> Unit,
     peqName: String,
     audioPath: AudioPathSnapshot,
@@ -262,7 +265,7 @@ fun SettingsSheet(
                             ActionRow("电脑局域网串流与遥控", NckikIcons.QrCode, onOpenLanTransfer)
                         }
                         Category.Playback -> {
-                            PlaybackSettings(settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
+                            PlaybackSettings(progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
                             UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
                         }
                         Category.Storage -> {
@@ -733,7 +736,31 @@ private fun UsbSettings(
 }
 
 @Composable
+internal fun DeviceProfileSettings(settings: AppSettingsState, onUpdate: ((AppSettingsState) -> AppSettingsState) -> Unit) {
+    GlassSection("设备音频场景") {
+        SwitchRow("按输出设备记忆音频配置", settings.deviceProfilesEnabled) { enabled ->
+            onUpdate { it.copy(deviceProfilesEnabled = enabled) }
+        }
+        SwitchRow("新接入外接设备安全音量保护", settings.deviceSafeVolumeCap) { enabled ->
+            onUpdate { it.copy(deviceSafeVolumeCap = enabled) }
+        }
+        if (settings.deviceSafeVolumeCap) SettingSlider("安全音量上限", settings.deviceSafeVolumeMax * 100,
+            15f..100f, "%.0f%%", steps = 84) { value -> onUpdate { it.copy(deviceSafeVolumeMax = value / 100) } }
+        GlassButton(onClick = PlaybackService::rememberDevice) { Text("记住当前设备配置") }
+        settings.deviceProfiles.keys.forEach { key ->
+            GlassTextButton({
+                onUpdate { it.copy(deviceProfiles = kotlinx.serialization.json.JsonObject(it.deviceProfiles - key),
+                    peq = it.peq.copy(devicePresets = it.peq.devicePresets - key)) }
+            }) { Text("清除 · $key") }
+        }
+    }
+}
+
+@Composable
 private fun PlaybackSettings(
+    progress: com.nckik.music.audio.LoudnessScanProgress,
+    scanGain: (Boolean) -> Unit,
+    cancelGain: () -> Unit,
     settings: AppSettingsState,
     onOpenPeq: () -> Unit,
     peqName: String,
@@ -741,12 +768,36 @@ private fun PlaybackSettings(
     onToggleDesktopLyrics: () -> Unit,
     onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
 ) {
+    DeviceProfileSettings(settings, onUpdate)
     GlassSection("声音与回放") {
         ActionRow("PEQ 参数均衡 / AutoEQ", NckikIcons.MusicNote, onOpenPeq,
             summary = if (settings.peq.enabled) peqName else "已关闭")
         GlassChoiceRow("ReplayGain", settings.replayGain, listOf("off" to "关闭", "track" to "曲目", "album" to "专辑")) { gain ->
             onUpdate { it.copy(replayGain = gain) }
         }
+        GlassChoiceRow("目标响度", settings.rgTargetLufs, listOf(-18 to "-18 LUFS", -14 to "-14 LUFS")) { target ->
+            onUpdate { it.copy(rgTargetLufs = target) }
+        }
+        if (progress.running) {
+            Text("${progress.done}/${progress.total} · ${progress.currentTitle}", maxLines = 1)
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { progress.done.toFloat() / progress.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+            GlassTextButton(cancelGain) { Text("取消") }
+        } else {
+            Row {
+                GlassTextButton({ scanGain(true) }) { Text("扫描缺失响度") }
+                GlassTextButton({ scanGain(false) }) { Text("重扫全库") }
+            }
+            if (progress.total > 0) Text("写入 ${progress.written} · 跳过写盘 ${progress.skipped} · 失败 ${progress.failed}")
+        }
+        progress.error?.let { Text(it) }
+        SettingSlider("平滑切歌过渡", settings.crossfadeSec.toDouble(), 0f..6f, "%.0f s", steps = 5) { seconds ->
+            onUpdate { it.copy(crossfadeSec = kotlin.math.round(seconds).toInt()) }
+        }
+        SwitchRow("同专辑无间隙优先", settings.crossfadeSameAlbumGapless) { enabled ->
+            onUpdate { it.copy(crossfadeSameAlbumGapless = enabled) }
+        }
+        SwitchRow("暂停与切歌微淡变", settings.fadeOnPause) { enabled -> onUpdate { it.copy(fadeOnPause = enabled) } }
         SettingSlider("前级增益", settings.rgPreamp, -6f..6f, "%+.1f dB") { preamp ->
             onUpdate { it.copy(rgPreamp = preamp) }
         }

@@ -20,10 +20,11 @@ enum class AudioOutputKind(val label: String) {
 
 data class AudioOutputDevice(val label: String, val kind: AudioOutputKind, val active: Boolean)
 
-data class MediaVolumeState(val current: Int, val min: Int, val max: Int) {
+data class MediaVolumeState(val current: Int, val min: Int, val max: Int, val isMuted: Boolean = false) {
     val fraction: Float
-        get() = if (max <= min) 0f else ((current - min).toFloat() / (max - min)).coerceIn(0f, 1f)
+        get() = if (isMuted || max <= min) 0f else ((current - min).toFloat() / (max - min)).coerceIn(0f, 1f)
     val percent: Int get() = (fraction * 100).roundToInt()
+    val effectivelyMuted: Boolean get() = isMuted || current <= min
 }
 
 object AudioOutputHelper {
@@ -43,13 +44,19 @@ object AudioOutputHelper {
         val manager = context.getSystemService(AudioManager::class.java) ?: return
         val state = mediaVolumeState(manager)
         val clamped = volume.coerceIn(state.min, state.max.coerceAtLeast(state.min))
+        if (clamped > state.min && runCatching { manager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)) {
+            runCatching { manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }
+        }
         manager.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, 0)
     }
 
     private fun mediaVolumeState(manager: AudioManager): MediaVolumeState {
         val stream = AudioManager.STREAM_MUSIC
         val min = if (Build.VERSION.SDK_INT >= 28) manager.getStreamMinVolume(stream) else 0
-        return MediaVolumeState(manager.getStreamVolume(stream), min, manager.getStreamMaxVolume(stream))
+        val current = manager.getStreamVolume(stream)
+        val max = manager.getStreamMaxVolume(stream)
+        val muted = runCatching { manager.isStreamMute(stream) }.getOrDefault(false) || current <= min
+        return MediaVolumeState(current, min, max, muted)
     }
 
     fun connectedOutputs(context: Context): List<AudioOutputDevice> {

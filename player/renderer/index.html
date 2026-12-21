@@ -323,7 +323,7 @@
   </div>
 </aside>
 
-<dialog id="tagMenu"><button>编辑标签</button><button data-lyrics>导出 / 写回歌词</button></dialog>
+<dialog id="tagMenu"><button>编辑标签</button><button data-lyrics>导出 / 写回歌词</button><button data-scan>扫描响度</button></dialog>
 <dialog id="tagEditor" aria-labelledby="tagTitle">
   <header><strong id="tagTitle"></strong><button class="x" id="tagClose" aria-label="关闭">×</button></header>
   <section id="tagMeta">
@@ -610,6 +610,23 @@
               <span class="k">独占 100% 音量保持 Bit-Perfect 直通<small>跳过 ReplayGain</small></span>
               <input class="setting-checkbox" type="checkbox" id="setRgBypass" checked>
             </label>
+            <label class="line"><span class="k">目标响度</span><select class="vin" id="rgTargetLufs"><option value="-18">-18 LUFS (标准)</option><option value="-14">-14 LUFS</option></select></label>
+            <div class="line col">
+              <div class="peq-row"><button class="keychip" id="scanMissing">扫描缺失响度</button><button class="keychip" id="scanAll">重扫全库</button></div>
+              <small>扫描会写回 ReplayGain 标签，CUE 分轨仅保存到曲库。</small>
+              <div id="scanStatus" hidden><progress id="scanProgress"></progress><button class="keychip" id="scanCancel">取消</button><div id="scanText" role="status"></div></div>
+            </div>
+          </div>
+          <div class="group" id="fadeSettings">
+            <label class="line"><span class="k">平滑切歌淡入淡出</span><span class="scene-slider"><input id="crossfadeSec" type="range" min="0" max="12" step="1"><output for="crossfadeSec" id="crossfadeSecVal"></output></span></label>
+            <label class="line"><span class="k">同专辑无间隙优先</span><input class="setting-checkbox" type="checkbox" id="crossfadeSameAlbumGapless"></label>
+            <label class="line"><span class="k">暂停与切歌微淡变</span><input class="setting-checkbox" type="checkbox" id="fadeOnPause"></label>
+          </div>
+          <div class="group" id="deviceScenes">
+            <label class="line"><span class="k">按输出设备记忆音频配置</span><input class="setting-checkbox" type="checkbox" id="deviceProfilesEnabled"></label>
+            <label class="line"><span class="k">新接入外接设备安全音量保护</span><input class="setting-checkbox" type="checkbox" id="deviceSafeVolumeCap"></label>
+            <label class="line"><span class="k">安全音量上限</span><span class="scene-slider"><input id="deviceSafeVolumeMax" type="range" min="15" max="100" step="1"><output for="deviceSafeVolumeMax" id="deviceSafeVolumeMaxVal"></output></span></label>
+            <div class="line col"><div class="peq-row"><button class="keychip" id="rememberDevice">记住当前设备配置</button></div><div id="deviceProfiles"></div></div>
           </div>
           <div class="group" id="peqPanel">
             <div class="line">
@@ -707,6 +724,11 @@
                 <button type="button" class="sleep-chip" data-sleep="30">30分</button>
                 <button type="button" class="sleep-chip" data-sleep="45">45分</button>
                 <button type="button" class="sleep-chip" data-sleep="60">60分</button>
+              </div>
+              <div class="sleep-chips scene-minutes">
+                <input type="number" class="vin" id="sleepMinutes" min="1" max="240" step="1" placeholder="1–240" aria-label="自定义分钟数"> 分钟
+                <button class="sleep-chip" id="sleepSet">设定</button>
+                <button class="sleep-chip" id="sleepExtend" hidden>+10 分</button>
               </div>
             </div>
             <div class="line" id="elevRow" hidden><div class="k">权限提醒<small>当前以管理员权限运行，Windows UIPI 可能拦截任务栏缩略图点击，建议普通权限启动</small></div><div class="v err">已提权</div></div>
@@ -1054,6 +1076,9 @@
 <script src="../core/theme.js"></script>
 <script src="../core/cue.js"></script>
 <script src="../core/stats.js"></script>
+<script src="../core/loudness.js"></script>
+<script src="../core/playback-fade.js"></script>
+<script src="../core/device-profiles.js"></script>
 <script src="../core/playlist-codec.js"></script>
 <script src="accpanel.js"></script>
 <script src="settings-m7.js"></script>

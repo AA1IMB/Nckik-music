@@ -296,6 +296,7 @@
       label = '剩余 ' + fmtRemain(P2.sleepEndAt - Date.now());
       activeKey = String(P2.sleepMins || '');
     }
+    el('#sleepExtend').hidden = P2.sleepMode !== 'minutes';
     if (setVal) setVal.textContent = label;
     document.querySelectorAll('#sleepChips .sleep-chip').forEach(b => {
       b.classList.toggle('on', b.dataset.sleep === activeKey);
@@ -303,6 +304,7 @@
   }
 
   function clearSleepTimer() {
+    setSleepLevel(1);
     clearInterval(P2.sleepTimer);
     P2.sleepTimer = 0;
     P2.sleepMode = 'off';
@@ -312,31 +314,25 @@
   }
 
   function triggerSleepStop(msg) {
-    clearSleepTimer();
-    if (S.excl && S.excl.active) {
-      S.excl.playing = false;
-      S.playing = false;
+    cancelCrossfade();
+    cancelAudioFade();
+    if (S.excl.active) {
+      S.excl.playing = S.playing = false;
       syncPlayIcon();
       stopFrame();
       renderFrameOnce();
-      if (window.api && window.api.exclPause) window.api.exclPause().catch(() => {});
-    } else if (!audio.paused) {
-      const targetVol = sharedPlaybackVolume();
-      if (audio.muted || document.hidden || targetVol <= 0.001) {
-        audio.pause();
-      } else {
-        S.playing = false;
-        syncPlayIcon();
-        fadeAudioTo(0, 500, () => {
-          audio.pause();
-          audio.volume = sharedPlaybackVolume();
-        });
-      }
-    }
+      window.api.exclPause().catch(() => {});
+    } else audio.pause();
+    clearSleepTimer();
     toast(msg || '睡眠定时已到，已暂停播放', 3200);
   }
 
   function setSleep(val) {
+    if (val && val !== 'off' && val !== 'track' && (!Number.isInteger(+val) || +val < 1 || +val > 240)) {
+      toast('请输入 1–240 之间的整数分钟');
+      return;
+    }
+    setSleepLevel(1);
     clearInterval(P2.sleepTimer);
     P2.sleepTimer = 0;
     if (!val || val === 'off') {
@@ -345,6 +341,7 @@
       return;
     }
     if (val === 'track') {
+      cancelCrossfade();
       P2.sleepMode = 'track';
       P2.sleepEndAt = 0;
       P2.sleepMins = 0;
@@ -362,12 +359,14 @@
     toast(`睡眠定时：${mins} 分钟后停止播放`);
     P2.sleepTimer = setInterval(() => {
       if (P2.sleepMode !== 'minutes') { clearInterval(P2.sleepTimer); P2.sleepTimer = 0; return; }
-      if (Date.now() >= P2.sleepEndAt) {
+      const remaining = (P2.sleepEndAt - Date.now()) / 1000;
+      setSleepLevel(window.NckikCore.playbackFade.sleepFadeGain(remaining, 15));
+      if (remaining <= 0) {
         triggerSleepStop('睡眠定时已到，已暂停播放');
         return;
       }
       syncSleepUI();
-    }, 1000);
+    }, 100);
   }
 
   /* ---------------- 生命周期与事件接线 ---------------- */
@@ -440,6 +439,14 @@
       }
     });
 
+    el('#sleepSet').onclick = () => setSleep(el('#sleepMinutes').value || ' ');
+    el('#sleepExtend').onclick = () => {
+      if (P2.sleepMode !== 'minutes') return;
+      P2.sleepEndAt += 600000;
+      P2.sleepMins += 10;
+      setSleepLevel(1);
+      syncSleepUI();
+    };
     const sleepChips = el('#sleepChips');
     if (sleepChips) {
       sleepChips.onclick = (e) => {
@@ -575,6 +582,8 @@
     toggleDlyrLock,
     applyDlyrStyle,
     getDlyrState: () => ({ open: P2.dlyrOpen, locked: P2.dlyrLocked, style: getDlyrStyle() }),
+    get sleepMode() { return P2.sleepMode; },
+    get sleepEndAt() { return P2.sleepEndAt; },
     setSleep,
     clearSleepTimer,
     applyLowMotion,

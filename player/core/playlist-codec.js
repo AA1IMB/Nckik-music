@@ -3,13 +3,14 @@
   const api = factory(commonJS ? require('./theme.js') : root.NckikCore.theme,
     commonJS ? require('./cue.js') : root.NckikCore.cue,
     commonJS ? require('./peq.js') : root.NckikCore.peq,
-    commonJS ? require('./stats.js') : root.NckikCore?.stats);
+    commonJS ? require('./stats.js') : root.NckikCore?.stats,
+    commonJS ? require('./device-profiles.js') : root.NckikCore.deviceProfiles);
   if (commonJS) module.exports = api;
   if (root) {
     root.NckikCore = root.NckikCore || {};
     root.NckikCore.playlistCodec = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme, cue, peq, stats) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (theme, cue, peq, stats, deviceProfiles) {
   'use strict';
 
   const PLAYLIST_JSON_EXT = '.nckik-pl.json';
@@ -347,7 +348,9 @@
     'theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
     'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
     'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
-    'rgBypassBitPerfect', 'peq', 'autoSyncDirs', 'autoSourceFallback', 'unplayableAction', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings'
+    'rgBypassBitPerfect', 'peq', 'rgTargetLufs', 'crossfadeSec', 'fadeOnPause', 'crossfadeSameAlbumGapless',
+    'deviceProfilesEnabled', 'deviceSafeVolumeCap', 'deviceSafeVolumeMax', 'deviceProfiles',
+    'autoSyncDirs', 'autoSourceFallback', 'unplayableAction', 'bilAutoLyric', 'bilLyricBindings', 'lyricBindings'
   ]);
 
   const onlineTrackId = /^(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*$/i;
@@ -359,7 +362,8 @@
     unplayableAction: ['fallback', 'skip'],
     replayGain: ['off', 'track', 'album']
   };
-  const backupSettingRanges = { volume: [0, 1], lat: [-89.9, 89.9], lon: [-180, 180], rgPreamp: [-6, 6] };
+  const backupSettingRanges = { volume: [0, 1], lat: [-89.9, 89.9], lon: [-180, 180], rgPreamp: [-6, 6],
+    rgTargetLufs: [-24, -10], deviceSafeVolumeMax: [0, 1] };
   const shortcutModifiers = /^(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|AltGr|Shift|Super|Meta)$/i;
   const shortcutKey = /^(?:[!-~]|F(?:[1-9]|1\d|2[0-4])|Left|Right|Up|Down|Space|Plus|Backspace|Delete|Insert|Enter|Return|Tab|Escape|Esc|Home|End|PageUp|PageDown|Capslock|Numlock|Scrolllock|PrintScreen|Pause|VolumeUp|VolumeDown|VolumeMute|MediaPlayPause|MediaStop|MediaNextTrack|MediaPreviousTrack|num(?:\d|dec|add|sub|mult|div))$/i;
 
@@ -381,6 +385,10 @@
       } else if (Object.hasOwn(backupSettingRanges, key)) {
         const [min, max] = backupSettingRanges[key];
         if (Number.isFinite(value)) settings[key] = Math.max(min, Math.min(max, value));
+      } else if (key === 'crossfadeSec') {
+        if (Number.isFinite(value)) settings[key] = Math.round(Math.max(0, Math.min(12, value)) * 10) / 10;
+      } else if (key === 'deviceProfiles') {
+        if (isRecord(value)) settings[key] = deviceProfiles.normalizeDeviceProfiles(value, settings.peq?.devicePresets);
       } else if (key === 'city') {
         if (typeof value === 'string' && /^[\p{L}\p{M}\p{N} .,'’·()\-]*$/u.test(value)) settings.city = value.slice(0, 80);
       } else if (key === 'lyricOffsets' && isRecord(value)) {
@@ -393,6 +401,9 @@
         settings.lyricBindings = normalizeLyricBindings(value);
       } else if (key === 'peq' && isRecord(value)) {
         settings.peq = peq.normalizePeqConfig(value);
+        if (!Object.hasOwn(raw, 'deviceProfiles') && Object.keys(settings.peq.devicePresets).length) {
+          settings.deviceProfiles = deviceProfiles.normalizeDeviceProfiles({}, settings.peq.devicePresets);
+        }
       } else if (key === 'customTheme' && isRecord(value)) {
         const cleaned = theme.normalizeCustomTheme(value, { stripLocal: true });
         delete cleaned.bgImage;
@@ -402,7 +413,8 @@
         settings.dlyrStyle = normalizeDlyrStyle(value);
       } else if (key === 'keyMap' && isRecord(value)) {
         settings.keyMap = normalizeKeyMap(Object.fromEntries(Object.entries(value).filter(([, accel]) => isBackupAccelerator(accel))));
-      } else if (typeof value === 'boolean' && (key === 'bilAutoLyric' || typeof defaultSettings[key] === 'boolean')) {
+      } else if (typeof value === 'boolean' && (['bilAutoLyric', 'fadeOnPause',
+        'crossfadeSameAlbumGapless', 'deviceProfilesEnabled', 'deviceSafeVolumeCap'].includes(key) || typeof defaultSettings[key] === 'boolean')) {
         settings[key] = value;
       }
     }
@@ -593,6 +605,9 @@
       delete settings.unplayableAction;
     }
     Object.assign(settings, incoming);
+    if (mode === 'merge' && Object.hasOwn(incoming, 'deviceProfiles')) {
+      settings.deviceProfiles = deviceProfiles.mergeDeviceProfiles(current.deviceProfiles, incoming.deviceProfiles);
+    }
     if (mode === 'merge' && Object.hasOwn(incoming, 'customTheme')) {
       const { bgImage, fontFile } = theme.normalizeCustomTheme(current.customTheme);
       settings.customTheme = {

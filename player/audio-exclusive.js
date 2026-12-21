@@ -232,6 +232,7 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
       deviceId: String(opts.deviceId || ''),
       volume: Number.isFinite(Number(opts.volume)) ? Number(opts.volume) : 0.78,
       muted: !!opts.muted,
+      fadeOnPause: opts.fadeOnPause !== false,
       rgGain: Number.isFinite(opts.rgGain) ? opts.rgGain : 1.0,
       autoplay: opts.autoplay !== false,
       seekTo: Number.isFinite(Number(opts.seekTo)) ? Number(opts.seekTo) : 0,
@@ -267,11 +268,12 @@ function createAudioExclusive({ app, baseDir, userDir, send, logCrash }) {
     return request('set_peq', cachedPeq);
   }
 
-  function setVolume(volume, muted, rgGain, next) {
+  function setVolume(volume, muted, rgGain, next, fadeOnPause) {
     if (!isRunning()) return Promise.resolve({ ok: true });
     return request('volume', {
       volume: Number.isFinite(Number(volume)) ? Number(volume) : 0.78,
       muted: !!muted,
+      fadeOnPause,
       rgGain: Number.isFinite(rgGain) ? rgGain : undefined,
       nextTrackId: typeof next?.trackId === 'string' ? next.trackId : undefined,
       nextRgGain: Number.isFinite(next?.rgGain) ? next.rgGain : undefined

@@ -101,30 +101,6 @@ class PeqAudioProcessor : BaseAudioProcessor() {
         output.flip()
     }
 
-    private fun ByteBuffer.readSample(encoding: Int): Double = when (encoding) {
-        C.ENCODING_PCM_16BIT -> short / 32768.0
-        C.ENCODING_PCM_24BIT -> {
-            val low = short.toInt() and 0xffff
-            (low or (get().toInt() shl 16)) / 8388608.0
-        }
-        C.ENCODING_PCM_32BIT -> int / 2147483648.0
-        else -> float.toDouble()
-    }
-
-    private fun ByteBuffer.writeSample(encoding: Int, x: Double) {
-        when (encoding) {
-            C.ENCODING_PCM_16BIT -> putShort((x * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
-            C.ENCODING_PCM_24BIT -> {
-                val value = (x * 8388608.0).roundToInt().coerceIn(-8388608, 8388607)
-                putShort(value.toShort())
-                put((value shr 16).toByte())
-            }
-            // roundToInt 在超出 Int 范围时饱和到相应的边界值。
-            C.ENCODING_PCM_32BIT -> putInt((x * 2147483648.0).roundToInt())
-            else -> putFloat(x.toFloat())
-        }
-    }
-
     private fun clearDelays() {
         z1.fill(0.0)
         z2.fill(0.0)
@@ -133,4 +109,28 @@ class PeqAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() = clearDelays()
 
     override fun onReset() = clearDelays()
+}
+
+internal fun ByteBuffer.readSample(encoding: Int): Double = when (encoding) {
+    C.ENCODING_PCM_16BIT -> short / 32768.0
+    C.ENCODING_PCM_24BIT -> {
+        val low = short.toInt() and 0xffff
+        (low or (get().toInt() shl 16)) / 8388608.0
+    }
+    C.ENCODING_PCM_32BIT -> int / 2147483648.0
+    else -> float.toDouble()
+}
+
+internal fun ByteBuffer.writeSample(encoding: Int, x: Double) {
+    when (encoding) {
+        C.ENCODING_PCM_16BIT -> putShort((x * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+        C.ENCODING_PCM_24BIT -> {
+            val value = (x * 8388608.0).roundToInt().coerceIn(-8388608, 8388607)
+            putShort(value.toShort())
+            put((value shr 16).toByte())
+        }
+        // roundToInt 在超出 Int 范围时饱和到相应的边界值。
+        C.ENCODING_PCM_32BIT -> putInt((x * 2147483648.0).roundToInt())
+        else -> putFloat(x.toFloat())
+    }
 }

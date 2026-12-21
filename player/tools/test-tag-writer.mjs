@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseFile } from 'music-metadata';
 import { sample } from './tag-samples.mjs';
+import replaygain from '../core/replaygain.js';
 import writer from '../main/tag-writer.js';
 
 const cover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -29,10 +30,16 @@ function audio(buf, ext) {
     }
   }
   const pages = [];
+  let packet = 0;
   for (let i = 0; i < buf.length;) {
-    const begin = i + 27 + buf[i + 26], end = begin + buf.subarray(i + 27, begin).reduce((a, b) => a + b, 0);
-    if (buf.readBigInt64LE(i + 6) > 0n) pages.push(buf.subarray(begin, end));
-    i = end;
+    const begin = i + 27 + buf[i + 26];
+    let pos = begin;
+    for (const n of buf.subarray(i + 27, begin)) {
+      if (packet >= 2) pages.push(buf.subarray(pos, pos + n));
+      pos += n;
+      if (n < 255) packet++;
+    }
+    i = pos;
   }
   return Buffer.concat(pages);
 }
@@ -52,6 +59,21 @@ for (const ext of ['wav', 'flac', 'mp3', 'm4a', 'ogg', 'opus']) test(ext + ' 全
   assert.ok(before.common.comment || before.common.replaygain_track_gain);
   assert.deepEqual(c.comment, before.common.comment);
   assert.deepEqual(c.replaygain_track_gain, before.common.replaygain_track_gain);
+  const gain = { replaygainTrackGain: '-6.42 dB', replaygainTrackPeak: '0.984123',
+    replaygainAlbumGain: '+1.23 dB', replaygainAlbumPeak: '1.102345' };
+  await assert.rejects(writer.writeTrackTags(file, { replaygainTrackPeak: '-1' }), /ReplayGain/);
+  const clear = Object.fromEntries(Object.keys(gain).map(k => [k, '']));
+  for (const patch of [gain, { title: '新标题' }, clear, { title: tags.title }]) {
+    await writer.writeTrackTags(file, patch);
+    const meta = await parseFile(file);
+    assert.deepEqual(replaygain.parseReplayGain(meta), patch === clear || patch.title === tags.title ? null :
+      { tg: -6.42, tp: 0.984123, ag: 1.23, ap: 1.102345 });
+    assert.equal(meta.common.title, patch === gain || patch.title === tags.title ? tags.title : '新标题');
+    assert.deepEqual(meta.common.lyrics, c.lyrics);
+    assert.deepEqual(meta.common.comment, c.comment);
+    assert.deepEqual(Buffer.from(meta.common.picture[0].data), cover);
+    assert.deepEqual(audio(await fs.readFile(file), ext), audio(raw, ext));
+  }
   if (['ogg', 'opus'].includes(ext)) await writer.writeTrackTags(file, { lyrics: '声'.repeat(50000) });
   await writer.writeTrackTags(file, { title: undefined, removeCover: true, lyrics: '新歌词' });
   const after = await parseFile(file);
@@ -64,6 +86,28 @@ for (const ext of ['wav', 'flac', 'mp3', 'm4a', 'ogg', 'opus']) test(ext + ' 全
   assert.equal(out.path, path.join(dir, 'song.lrc'));
   assert.equal(await fs.readFile(out.path, 'utf8'), '[00:01.25]等风\n[00:01.25]Wind');
 });
+test('保留无关自定义标签并仅替换指定的增益字段', async () => {
+  for (const ext of ['mp3', 'wav', 'm4a']) {
+    const file = path.join(dir, 'custom.' + ext);
+    await fs.writeFile(file, sample(ext));
+    await writer.writeTrackTags(file, { replaygainTrackGain: '-2.00 dB', replaygainTrackPeak: '0.922222' });
+    const data = await fs.readFile(file);
+    const index = data.indexOf('replaygain_track_gain');
+    assert.ok(index > 0);
+    const custom = 'custom_key_unchanged_';
+    assert.equal(custom.length, 'replaygain_track_gain'.length);
+    data.write(custom, index);
+    await fs.writeFile(file, data);
+    await writer.writeTrackTags(file, { replaygainTrackGain: '-1.25 dB', replaygainTrackPeak: undefined });
+    assert.deepEqual(replaygain.parseReplayGain(await parseFile(file)), { tg: -1.25, tp: 0.922222, ag: null, ap: null });
+    await writer.writeTrackTags(file, { replaygainTrackGain: '' });
+    assert.deepEqual(replaygain.parseReplayGain(await parseFile(file)), { tg: null, tp: 0.922222, ag: null, ap: null });
+    const updated = await fs.readFile(file);
+    assert.ok(updated.includes(custom) && updated.includes('-2.00 dB'));
+    assert.deepEqual(audio(updated, ext), audio(data, ext));
+  }
+});
+
 test('CUE 分轨', async () => {
   const file = path.join(dir, 'album.cue');
   await fs.writeFile(file, 'FILE "song.wav" WAVE\n TRACK 01 AUDIO\n TITLE "海:边"\n INDEX 01 00:00:00\n');

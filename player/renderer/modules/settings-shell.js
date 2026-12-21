@@ -42,7 +42,7 @@ async function loadDevices() {
           saveSettings();
           $('#setDev').textContent = name;
           toast('独占输出目标：' + name);
-          loadDevices();
+          await loadDevices();
           closePops();
           const cur = curTrack();
           if (cur && S.i >= 0 && isExclEligible(cur)) {
@@ -61,6 +61,7 @@ async function loadDevices() {
     const curDev = devs.find(d => d.id === curId) || devs.find(d => d.isDefault);
     S.excl.deviceName = curDev ? curDev.name : '默认音频端点';
     $('#setDev').textContent = S.excl.deviceName;
+    restoreDeviceScene(S.excl.deviceName, curDev?.isUsb);
     syncPeq();
     return;
   }
@@ -76,6 +77,9 @@ async function loadDevices() {
       el.onclick = async () => {
         const id = el.dataset.id;
         try {
+          cancelCrossfade();
+          const output = S.devices.find(d => d.deviceId === id);
+          protectNewOutput(output?.label);
           if (rhythm.context) await rhythm.context.setSinkId(id || '');
           else await audio.setSinkId(id || '');
           S.settings.sinkId = id;
@@ -93,7 +97,13 @@ async function loadDevices() {
   devNote.textContent = S.devices.length ? '' : '系统未暴露输出设备。';
   devNote.hidden = !devNote.textContent;
   const cur = S.devices.find(d => d.deviceId === S.settings.sinkId);
+  if (!cur && S.settings.sinkId && outputs.length) {
+    S.settings.sinkId = '';
+    await (rhythm.context || audio).setSinkId('').catch(() => {});
+    saveSettings();
+  }
   $('#setDev').textContent = cur ? cur.label : '系统默认';
+  restoreDeviceScene(peqDeviceName(false));
   syncPeq();
 }
 
@@ -266,6 +276,8 @@ function openDrawer(el, settingsPane) {
 /* ------------------------------------------------------------------ 设置 */
 /* 读不到设置（磁盘只读 / IPC 异常）时的兜底：界面必须能开，不能因为一份配置白屏 */
 const FALLBACK_SETTINGS = {
+  rgTargetLufs: -18, crossfadeSec: 0, fadeOnPause: true, crossfadeSameAlbumGapless: true,
+  deviceProfilesEnabled: true, deviceSafeVolumeCap: true, deviceSafeVolumeMax: 0.45, deviceProfiles: {},
   theme: 'auto', glassStyle: 'frosted', volume: 0.78, sinkId: '', muted: false,
   lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true, quality: 'exhigh',
   lyricTrans: true, autoCheckUpdate: true, playlist: [], playMode: 'seq', playPos: null,
@@ -892,6 +904,7 @@ function onSharedTrackEnded() {
   stopRhythm();
   finishHistoryPlayback(false, pbTime(), pbDuration());
   if (window.P2 && window.P2.onTrackEnded()) return;
+  if (finishCrossfade()) return;
   if (S.settings.playMode === 'one') {
     pbSeek(0);
     audio.play().catch(() => {});
@@ -1189,20 +1202,20 @@ function bind() {
   // 注意不要把 timeupdate 也塞进来——它只有 4Hz，每来一次就把锚点重置到
   // 它那一步的值，插值刚追上又被拽回去，反而会产生周期性的回跳。
   ['loadedmetadata', 'play', 'pause', 'seeking', 'seeked', 'ratechange', 'ended']
-    .forEach(ev => audio.addEventListener(ev, () => { syncClock(); renderFrameOnce(); }));
-  audio.addEventListener('play', () => {
+    .forEach(ev => onTransport(ev, () => { syncClock(); renderFrameOnce(); }));
+  onTransport('play', () => {
     if (historyPlayback?.position === null && !audio.seeking) setHistoryPosition(false, pbTime());
     S.playing = true; syncPlayIcon(); startFrame();
   });
-  audio.addEventListener('pause', () => {
+  onTransport('pause', () => {
     if (!audio.seeking && !S.excl.active) samplePlaybackHistory(false, pbTime(), pbDuration());
     setHistoryPosition(false, null);
     S.playing = false; syncPlayIcon(); stopFrame(); renderFrameOnce();
   });
-  audio.addEventListener('seeking', () => setHistoryPosition(false, null));
-  audio.addEventListener('seeked', () => setHistoryPosition(false, pbTime()));
-  audio.addEventListener('waiting', () => { clock.stalled = true; });
-  audio.addEventListener('playing', () => {
+  onTransport('seeking', () => setHistoryPosition(false, null));
+  onTransport('seeked', () => setHistoryPosition(false, pbTime()));
+  onTransport('waiting', () => { clock.stalled = true; });
+  onTransport('playing', () => {
     clock.stalled = false;
     errStreak = 0;
     S.playing = true;
@@ -1213,7 +1226,7 @@ function bind() {
     startFrame();
   });
   ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'ratechange']
-    .forEach(event => audio.addEventListener(event, scheduleSharedCueEnd));
+    .forEach(event => onTransport(event, scheduleSharedCueEnd));
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) resetCoverTilt();
     if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
@@ -1335,18 +1348,19 @@ function bind() {
   }
   /* 播完自动续：睡眠定时「播完当前曲」优先停止；单曲循环重播当前；其余交给 stepIndex */
   // 媒体自然结束和分轨到点共用续播与睡眠定时逻辑。
-  audio.addEventListener('ended', () => {
+  onTransport('ended', () => {
     if (!S.excl.active) onSharedTrackEnded();
   });
-  audio.addEventListener('timeupdate', () => {
+  onTransport('timeupdate', () => {
+    void tryCrossfade();
     if (checkSharedCueEnd()) return;
     if (!S.excl.active) sampleCurrentPlaybackHistory();
     persistPos(false);
     prefetchNext();
   });
-  audio.addEventListener('pause', () => persistPos(true));
+  onTransport('pause', () => persistPos(true));
   /* 坏文件不能把整条播放链掐断：跳过去继续放，连续失败 3 次才停 */
-  audio.addEventListener('error', () => {
+  onTransport('error', () => {
     if (!audio.src || switchingStream || S.excl.active) return;
     stopRhythm();
     const k = curTrack();
@@ -1488,6 +1502,7 @@ function bind() {
     swGapless.onclick = () => toggleGapless(!S.settings.gapless);
   }
   bindPeqSettings();
+  bindAudioSettings();
   navigator.mediaDevices?.addEventListener('devicechange', loadDevices);
   function updateReplayGain() {
     renderReplayGainSettings();
@@ -1681,6 +1696,7 @@ function stepVolume(delta) {
 }
 
 function renderReplayGainSettings() {
+  renderAudioSettings();
   const preamp = S.settings.rgPreamp;
   $('#setRgMode').value = S.settings.replayGain;
   $('#setRgPreamp').value = preamp;
@@ -1727,4 +1743,226 @@ function syncToggles() {
           ? '已开启：同采样率曲目原生双缓冲零间隙衔接（跨采样率自动无爆音切频）'
           : '已开启（待生效）：开启「USB 独占」后即可启用原生双缓冲零间隙衔接');
   }
+}
+
+/* 播放设置、设备场景与响度扫描 */
+const scenes = window.NckikCore.deviceProfiles;
+let lastScene = '', sceneSwitching = false;
+const sceneFlags = ['fadeOnPause', 'crossfadeSameAlbumGapless', 'deviceProfilesEnabled', 'deviceSafeVolumeCap'];
+
+function renderAudioSettings() {
+  const s = S.settings;
+  $('#rgTargetLufs').value = s.rgTargetLufs;
+  for (const key of sceneFlags) $('#' + key).checked = s[key];
+  $('#crossfadeSec').value = s.crossfadeSec;
+  $('#crossfadeSecVal').value = s.crossfadeSec ? s.crossfadeSec + ' 秒' : '关闭';
+  $('#deviceSafeVolumeMax').value = Math.round(s.deviceSafeVolumeMax * 100);
+  $('#deviceSafeVolumeMaxVal').value = $('#deviceSafeVolumeMax').value + '%';
+  const list = $('#deviceProfiles');
+  list.replaceChildren();
+  for (const [name, p] of Object.entries(s.deviceProfiles)) {
+    const row = document.createElement('div'), label = document.createElement('span');
+    const volume = Number.isFinite(p.volume) ? Math.round(p.volume * 100) + '%' : '沿用音量';
+    const rg = { track: '单曲', album: '专辑', off: '关闭' }[p.replayGain] || '沿用';
+    const exclusive = { on: '开', off: '关' }[p.exclusive] || '沿用';
+    label.textContent = [name, volume, 'PEQ ' + (p.peqPresetId || '沿用'), 'ReplayGain ' + rg, '独占 ' + exclusive].join(' · ');
+    const remove = document.createElement('button');
+    remove.className = 'keychip';
+    remove.textContent = '删除';
+    remove.onclick = () => {
+      delete s.deviceProfiles[name];
+      delete s.peq.devicePresets[peqCore.deviceName(name)];
+      saveSettings();
+      syncPeq();
+      renderAudioSettings();
+    };
+    row.append(label, remove);
+    list.append(row);
+  }
+}
+
+function syncScenePresets() {
+  const s = S.settings;
+  for (const [name, p] of Object.entries(s.deviceProfiles)) {
+    const id = s.peq.devicePresets[peqCore.deviceName(name)];
+    if (id === p.peqPresetId) continue;
+    if (id) p.peqPresetId = id;
+    else delete p.peqPresetId;
+    if (Object.keys(p).length === 1) delete s.deviceProfiles[name];
+    else p.updatedAt = Date.now();
+  }
+  s.deviceProfiles = scenes.normalizeDeviceProfiles(s.deviceProfiles, s.peq.devicePresets);
+  renderAudioSettings();
+}
+
+function rememberDeviceScene(name = peqDeviceName(peqUsesExclusive())) {
+  const s = S.settings, key = scenes.normalizeDeviceKey(name);
+  const peqPresetId = effectivePeq(peqUsesExclusive()).preset.id;
+  s.deviceProfiles = scenes.mergeDeviceProfiles(s.deviceProfiles, { [key]: {
+    volume: s.volume, peqPresetId, replayGain: s.replayGain,
+    exclusive: s.usbExclusive ? 'on' : 'off', updatedAt: Date.now()
+  } });
+  s.peq.devicePresets[peqCore.deviceName(name)] = peqPresetId;
+  saveSettings();
+  syncPeq();
+  renderAudioSettings();
+  toast('已记住 ' + name);
+}
+
+const physicalName = name => scenes.normalizeDeviceKey(name).replace(/^(默认|default|communications|通信)\s*[-–—]\s*/, '');
+
+function sceneProfile(key) {
+  const s = S.settings;
+  if (!s.deviceProfilesEnabled) return null;
+  if (Object.hasOwn(s.deviceProfiles, key)) return s.deviceProfiles[key];
+  return Object.entries(s.deviceProfiles).find(([name]) => physicalName(name) === physicalName(key))?.[1];
+}
+
+function sceneVolume(key, profile, usb) {
+  const s = S.settings;
+  const deviceKind = usb || /usb|dac|解码器/.test(key) ? 'usb'
+    : /bluetooth|蓝牙|airpods|buds/.test(key) ? 'bluetooth'
+    : /head(phone|set)|耳机|耳麦|wired|有线/.test(key) ? 'wired' : 'other';
+  return scenes.resolveDeviceVolume({ profile, currentVolume: s.volume, deviceKind,
+    safeCapEnabled: s.deviceSafeVolumeCap, safeCapMax: s.deviceSafeVolumeMax });
+}
+
+// 主动切换前先下降到安全电平，避免新端点先以旧音量出声。
+function protectNewOutput(name) {
+  const key = scenes.normalizeDeviceKey(name), s = S.settings;
+  if (!key || key === lastScene) return;
+  const profile = sceneProfile(key);
+  const level = sceneVolume(key, profile, false);
+  if (level >= s.volume) return;
+  s.volume = level;
+  $('#volRange').value = Math.round(level * 100);
+  applyPlaybackGain();
+  if (!Number.isFinite(profile?.volume)) toast('安全音量上限 ' + Math.round(level * 100) + '%');
+}
+
+function restoreDeviceScene(name, usb = false) {
+  const s = S.settings, key = scenes.normalizeDeviceKey(name);
+  if (!key || key === lastScene || sceneSwitching) return;
+  const initial = !lastScene;
+  lastScene = key;
+  const profile = sceneProfile(key);
+  if (initial && !profile && !usb) return;
+  const volume = sceneVolume(key, profile, usb);
+  if (!profile && volume === s.volume) return;
+  if (!Number.isFinite(profile?.volume) && volume < s.volume) toast('已将新设备音量限制为 ' + Math.round(volume * 100) + '%');
+  s.volume = volume;
+  $('#volRange').value = Math.round(volume * 100);
+  if (profile?.peqPresetId) s.peq.devicePresets[peqCore.deviceName(name)] = profile.peqPresetId;
+  if (profile?.replayGain && profile.replayGain !== 'inherit') s.replayGain = profile.replayGain;
+  applyPlaybackGain();
+  renderReplayGainSettings();
+  saveSettings();
+  if (['on','off'].includes(profile?.exclusive) && (profile.exclusive === 'on') !== s.usbExclusive) {
+    sceneSwitching = true;
+    const on = profile.exclusive === 'on';
+    switchSceneBackend(on, key).catch(e => toast('恢复输出设备失败 · ' + e.message))
+      .finally(() => { sceneSwitching = false; });
+  }
+}
+
+async function switchSceneBackend(on, key) {
+  const s = S.settings;
+  const matches = name => physicalName(name) === physicalName(key);
+  if (on) {
+    const endpoints = await window.api.exclDevices();
+    const endpoint = endpoints.devices?.find(d => matches(d.name));
+    if (!endpoint) throw Error('未找到匹配的独占端点');
+    s.exclusiveDeviceId = endpoint.id;
+  } else {
+    const output = S.devices.find(d => matches(d.label));
+    if (!output) throw Error('未找到匹配的混音设备');
+    await (rhythm.context || audio).setSinkId(output.deviceId);
+    s.sinkId = output.deviceId;
+  }
+  await toggleUsbExclusive(on);
+}
+
+const decoding = new Set();
+async function decodeLoudness({ id, bytes, rate, startSec = 0, endSec = Infinity }) {
+  decoding.add(id);
+  let result = null;
+  try {
+    const ctx = new OfflineAudioContext(2, 1, rate >= 8000 && rate <= 96000 ? rate : 48000);
+    const buffer = await ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    const channels = buffer.numberOfChannels;
+    const data = Array.from({ length: channels }, (_, i) => buffer.getChannelData(i));
+    const analyzer = new window.NckikCore.loudness.LoudnessAnalyzer(buffer.sampleRate, channels);
+    const chunk = new Float32Array(channels * 16384);
+    const end = Math.min(buffer.length, Math.round(endSec * buffer.sampleRate));
+    for (let i = Math.round(startSec * buffer.sampleRate); i < end; i += 16384) {
+      if (!decoding.has(id)) return;
+      const frames = Math.min(16384, end - i);
+      for (let j = 0; j < frames; j++) for (let c = 0; c < channels; c++) chunk[j * channels + c] = data[c][i + j];
+      analyzer.processInterleaved(chunk, frames);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    result = analyzer.finish();
+  } catch {} finally {
+    if (decoding.delete(id)) window.api.loudnessDecoded(id, result);
+  }
+}
+
+async function startLoudnessScan(mode, tracks = []) {
+  try {
+    await persistLibrary();
+    await window.api.scanLoudness({ mode, paths: tracks.map(t => t.path), target: S.settings.rgTargetLufs });
+  } catch (e) { toast('扫描失败 · ' + e.message); }
+}
+
+function bindAudioSettings() {
+  renderAudioSettings();
+  $('#rememberDevice').onclick = () => rememberDeviceScene();
+  for (const key of [...sceneFlags, 'crossfadeSec', 'deviceSafeVolumeMax', 'rgTargetLufs']) {
+    const input = $('#' + key);
+    input[input.type === 'range' ? 'oninput' : 'onchange'] = () => {
+      S.settings[key] = input.type === 'checkbox' ? input.checked : Number(input.value) / (key === 'deviceSafeVolumeMax' ? 100 : 1);
+      if (key === 'fadeOnPause') applyPlaybackGain();
+      if (key === 'crossfadeSec' || key === 'crossfadeSameAlbumGapless') cancelCrossfade();
+      if (key === 'deviceProfilesEnabled' && input.checked) { lastScene = ''; loadDevices(); }
+      renderAudioSettings();
+      saveSettings();
+    };
+  }
+  $('#scanMissing').onclick = () => startLoudnessScan('missing');
+  $('#scanAll').onclick = () => startLoudnessScan('all');
+  window.api.onLoudnessDecode(decodeLoudness);
+  window.api.onLoudnessAbort(id => decoding.delete(id));
+  window.api.onLoudnessRetry(async ({ id, file, tags }) => {
+    let ok = false;
+    try {
+      const track = resolveTrack(file);
+      if (!track || isCueTrackPath(file) || track.cueFile) return;
+      if (curTrack()?.path !== file && qTrack(S.excl.queuedIndex)?.path !== file) return;
+      cancelCrossfade();
+      await updateLocalTags(track, tags);
+      ok = true;
+    } catch {} finally { window.api.loudnessRetried(id, ok); }
+  });
+  window.api.onLoudnessUpdate(patch => {
+    const local = S.libIndex.get(patch.path) || S.tracks.find(t => t.path === patch.path);
+    const playing = playbackTrackOf(curTrack());
+    for (const t of [local, S.q[queueIndexOf(patch.path)]?.t, playing]) {
+      if (t?.path === patch.path) Object.assign(t, patch);
+    }
+    detailPrefetch.delete(patch.path);
+    S.libDirty = true;
+    if (playing?.path === patch.path || S.excl.queuedKey === patch.path) applyPlaybackGain();
+  });
+  window.api.onLoudnessProgress(({ jobId, status, done, total, currentTitle, written, skipped, failed }) => {
+    const running = status === 'running';
+    $('#scanStatus').hidden = false;
+    $('#scanAll').disabled = $('#scanMissing').disabled = running;
+    $('#scanCancel').hidden = !running;
+    $('#scanCancel').onclick = () => window.api.cancelLoudness(jobId);
+    $('#scanProgress').max = total || 1;
+    $('#scanProgress').value = done;
+    const label = running ? '扫描中 ' + currentTitle : status === 'cancelled' ? '已取消' : '扫描完成';
+    $('#scanText').textContent = label + ' · ' + done + '/' + total + ' · 写入 ' + written + ' · 跳过 ' + skipped + ' · 失败 ' + failed;
+    if (!running) toast($('#scanText').textContent);
+  });
 }

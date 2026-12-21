@@ -4,6 +4,8 @@
 //       软件高精度音量缩放、精确播放时钟与热插拔安全停播。
 
 #include <windows.h>
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -23,6 +25,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cwchar>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -1321,6 +1324,17 @@ class AudioEngine {
   std::atomic<bool> muted_{false};
   std::atomic<double> rgGain_{1.0};
   double curGain_ = 1.0;
+  std::atomic<bool> fadeOnPause_{true}, fadingOut_{false}, faded_{false}, fadeInPending_{false};
+  double transitionStep_ = 0;
+
+  // 控制线程有限等待，渲染线程只读写原子标志，复用现有逐帧增益转换。
+  void fadeBeforeStop() {
+    if (!playing_ || !fadeOnPause_ || isBitPerfectNow()) return;
+    faded_ = false;
+    fadingOut_ = true;
+    const auto deadline = GetTickCount64() + 180;
+    while (playing_ && !faded_ && GetTickCount64() < deadline) Sleep(1);
+  }
   std::atomic<double> posAnchorSec_{0.0};
   std::atomic<uint64_t> decodedFramesWritten_{0};
   std::atomic<LONGLONG> lastWriteQpc_{0};
@@ -1452,6 +1466,121 @@ class AudioEngine {
     return hasCurSrcFmt_ ? curSrcFmt_.duration : 0.0;
   }
 
+public:
+  // 与 core/loudness.js 同步，保留每声道滤波器和 4 个步长的滚动能量。
+  static int scanLoudness(int argc, wchar_t** argv) {
+    auto fail = [](const std::string& message) {
+      std::printf("{\"ok\":false,\"error\":\"%s\"}\n", jsonEscape(message).c_str());
+      return 1;
+    };
+    if (argc != 3 && argc != 5) return fail("扫描参数错误");
+    std::unique_ptr<AudioDecoder> decoder;
+    std::string error;
+    if (!openDecoderForPath(wideToUtf8(argv[2]), decoder, error)) return fail(error);
+    if (argc == 5) {
+      auto clip = std::make_unique<ClippedDecoder>(std::move(decoder));
+      if (!clip->initialize(std::wcstod(argv[3], nullptr), std::wcstod(argv[4], nullptr))) return fail("分轨范围无效");
+      decoder = std::move(clip);
+    }
+    const auto fmt = decoder->format();
+    const auto rate = fmt.sampleRate;
+    const auto channels = fmt.channels;
+    if (!channels || rate < 8000 || rate > 384000 ||
+        (fmt.isFloat ? fmt.bitsPerSample != 32 :
+         fmt.bitsPerSample != 16 && fmt.bitsPerSample != 24 && fmt.bitsPerSample != 32)) return fail("PCM 格式无效");
+    struct Filter {
+      double b0, b1, b2, a1, a2, s1 = 0, s2 = 0;
+      double process(double x) {
+        const double y = b0*x + s1;
+        s1 = b1*x - a1*y + s2;
+        s2 = b2*x - a2*y;
+        return y;
+      }
+    };
+    auto stage = [rate](double f, double q, bool shelf) {
+      const double k = std::tan(3.141592653589793*f/rate), k2 = k*k, d = 1+k/q+k2;
+      const double h = std::pow(10., 3.999843853973347/20), m = std::pow(h, 0.4996667741545416);
+      return Filter{ shelf ? (h+m*k/q+k2)/d : 1., shelf ? 2*(k2-h)/d : -2.,
+                     shelf ? (h-m*k/q+k2)/d : 1., 2*(k2-1)/d, (1-k/q+k2)/d };
+    };
+    struct Channel {
+      Filter pre, high;
+      double history[12]{};
+      double peak(double x) {
+        static constexpr double quarter[] = {
+    -0.004943543324663, 0.013803063034349, -0.033324330054876, 0.071811327227205,
+    -0.163362581116304, 0.899060898146966, 0.290335879851395, -0.105738568255454,
+    0.049236887150793, -0.021901340288485, 0.008316270725821, -0.003293963096746
+  };
+        static constexpr double half[] = {
+    -0.005555892479313, 0.015240669224847, -0.038412939337363, 0.084198597372779,
+    -0.184239179733936, 0.628768744952986, 0.628768744952986, -0.184239179733936,
+    0.084198597372779, -0.038412939337363, 0.015240669224847, -0.005555892479313
+  };
+        double a = 0, b = 0, c = 0;
+        for (int i = 11; i >= 0; --i) {
+          const double v = history[i] = i ? history[i-1] : x;
+          a += v*quarter[i]; b += v*half[i]; c += v*quarter[11-i];
+        }
+        return std::max({std::abs(a), std::abs(b), std::abs(c)});
+      }
+    };
+    std::vector<Channel> states(channels, Channel{
+      stage(1681.974450955533, 0.7071752369554196, true),
+      stage(38.13547087602444, 0.5003270373238773, false) });
+    const auto sample = fmt.isFloat ? &readSample<SampleFormat::Float32> :
+        fmt.bitsPerSample == 16 ? &readSample<SampleFormat::Pcm16> :
+        fmt.bitsPerSample == 24 ? &readSample<SampleFormat::Pcm24> : &readSample<SampleFormat::Pcm32>;
+    const uint32_t hop = static_cast<uint32_t>(std::round(rate*0.1));
+    const double gate = std::pow(10., (-70+0.691)/10);
+    double parts[4]{}, samplePeak = 0, truePeak = 0;
+    uint64_t frames = 0;
+    std::vector<double> blocks;
+    auto addBlock = [&](double count) {
+      const double z = (parts[0]+parts[1]+parts[2]+parts[3])/count;
+      if (z > gate) blocks.push_back(z);
+    };
+    std::vector<uint8_t> pcm;
+    bool eof = false;
+    while (!eof) {
+      uint32_t got = 0;
+      if (!decoder->readFrames(8192, pcm, got, eof) || (!got && !eof) ||
+          pcm.size() < size_t(got)*channels*(fmt.bitsPerSample/8)) return fail("解码失败");
+      auto ptr = pcm.data();
+      for (uint32_t i = 0; i < got; ++i) {
+        double energy = 0;
+        for (unsigned j = 0; j < channels; ++j) {
+          const double x = static_cast<float>(sample(ptr));
+          if (!std::isfinite(x)) return fail("无效样本");
+          ptr += fmt.bitsPerSample/8;
+          auto& state = states[j];
+          const double y = state.high.process(state.pre.process(x));
+          const double w = channels >= 6 && j == 3 ? 0. : j >= (channels == 4 ? 2u : 3u) ? 1.41 : 1.;
+          energy += w*y*y;
+          samplePeak = std::max(samplePeak, std::abs(x));
+          truePeak = std::max(truePeak, state.peak(x));
+        }
+        auto& part = parts[(frames/hop)%4];
+        if (!(frames%hop)) part = 0;
+        part += energy;
+        if (!(++frames%hop) && frames >= 4*hop) addBlock(4*hop);
+      }
+    }
+    if (!frames) return fail("没有音频帧");
+    if (frames < 4*hop) addBlock(static_cast<double>(frames));
+    for (auto& state : states) for (int i = 0; i < 11; ++i) truePeak = std::max(truePeak, state.peak(0));
+    std::ostringstream out;
+    out.precision(17);
+    out << "{\"ok\":true,\"sampleRate\":" << rate << ",\"channels\":" << channels
+        << ",\"samplePeak\":" << samplePeak << ",\"truePeak\":" << std::max(samplePeak, truePeak)
+        << ",\"blockEnergies\":[";
+    for (size_t i = 0; i < blocks.size(); ++i) out << (i ? "," : "") << blocks[i];
+    out << "]}";
+    std::puts(out.str().c_str());
+    return 0;
+  }
+
+private:
   static bool openDecoderForPath(const std::string& filePath, std::unique_ptr<AudioDecoder>& outDec, std::string& errMsg) {
     outDec.reset();
     std::wstring wpath = utf8ToWide(filePath);
@@ -1834,6 +1963,21 @@ class AudioEngine {
     updateGain();
     double rampStep = 1.0 / std::max(1.0, (double)hwFmt_.sampleRate * 0.015);
 
+    const bool down = fadingOut_.load();
+    const bool up = fadeInPending_.exchange(false) && fadeOnPause_.load() && !down;
+    if (bypass && isBitPerfectFor(decoder_->format(), peq.active)) {
+      curGain_ = 1.;
+      transitionStep_ = 0;
+    } else if (down || up || transitionStep_ > 0) {
+      if (up) { curGain_ = 0; transitionStep_ = 0; }
+      if (down) targetGain = 0;
+      bypass = false;
+      if (!fadeOnPause_) transitionStep_ = 0;
+      else if (transitionStep_ == 0 || (curGain_ == 0 && !down))
+        transitionStep_ = std::abs(targetGain - curGain_) / std::max(1., hwFmt_.sampleRate * 0.08);
+      rampStep = transitionStep_ > 0 ? transitionStep_ : 4.;
+    }
+
     uint32_t writtenTotal = 0;
     while (writtenTotal < framesToWrite) {
       uint32_t gotFrames = 0;
@@ -1847,6 +1991,10 @@ class AudioEngine {
         convertSamples(renderPcmBuf_.data(), fmt,
                        dst + (size_t)writtenTotal * frameBytes,
                        hwFmt_, gotFrames, curGain_, targetGain, rampStep, bypass, peq.active ? &peq : nullptr);
+        if (curGain_ == targetGain) {
+          if (down) faded_ = true;
+          else transitionStep_ = 0;
+        }
         collectRhythm(renderPcmBuf_.data(), gotFrames, fmt);
         writtenTotal += gotFrames;
         decodedFramesWritten_.fetch_add(gotFrames, std::memory_order_relaxed);
@@ -2196,6 +2344,10 @@ public:
 
     std::string filePath = req.getStr("path");
     std::string devId = req.getStr("deviceId");
+    fadeInPending_ = false;
+    fadeOnPause_ = req.getBool("fadeOnPause", true);
+    fadingOut_ = false;
+    transitionStep_ = 0;
     volume_ = std::clamp(req.getNum("volume", 0.78), 0.0, 1.0);
     muted_ = req.getBool("muted", false);
     rgGain_ = readRgGain(req, "rgGain");
@@ -2277,6 +2429,7 @@ public:
     if (!client_) {
       return "{\"id\":" + std::to_string(id) + ",\"ok\":false,\"code\":\"NOT_LOADED\",\"message\":\"未加载音频\"}";
     }
+    if (!playing_ && fadeOnPause_ && !isBitPerfectNow()) fadeInPending_ = true;
     if (endedState_) {
       // 播完后重播自动回到开头
       stopThread_ = true;
@@ -2309,7 +2462,9 @@ public:
     std::lock_guard<std::mutex> lk(ctrlMtx_);
     disableTelemetry();
     if (!client_) return "{\"id\":" + std::to_string(id) + ",\"ok\":true}";
+    fadeBeforeStop();
     playing_ = false;
+    fadingOut_ = false;
     double cur = currentPosLockedUnsafe();
     emitLine("{\"ev\":\"state\",\"playing\":false}");
     char buf[128];
@@ -2331,6 +2486,7 @@ public:
     double target = std::max(0.0, req.getNum("time", 0.0));
 
     bool wasPlaying = playing_.load();
+    fadeBeforeStop();
     stopThread_ = true;
     telemetryRevision_.fetch_add(1);
     if (eventHandle_) SetEvent(eventHandle_);
@@ -2357,6 +2513,8 @@ public:
     preRollDone_ = false;
     endedState_ = false;
     stopThread_ = false;
+    fadingOut_ = false;
+    fadeInPending_ = wasPlaying && fadeOnPause_ && !isBitPerfectNow();
     playing_ = wasPlaying;
     renderThread_ = std::thread(&AudioEngine::renderLoop, this);
 
@@ -2380,6 +2538,7 @@ public:
     const auto nextId = req.getStr("nextTrackId");
     {
       std::lock_guard<std::mutex> nlk(nextMtx_);
+      fadeOnPause_ = req.getBool("fadeOnPause", fadeOnPause_.load());
       volume_ = std::clamp(req.getNum("volume", volume_.load()), 0.0, 1.0);
       muted_ = req.getBool("muted", muted_.load());
       rgGain_ = readRgGain(req, "rgGain", rgGain_.load());
@@ -2501,6 +2660,18 @@ int main() {
 
   HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   MFStartup(MF_VERSION);
+  int argc = 0;
+  auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (argv && argc >= 2 && std::wcscmp(argv[1], L"--scan-loudness") == 0) {
+    int result = 1;
+    try { result = AudioEngine::scanLoudness(argc, argv); }
+    catch (...) { std::puts("{\"ok\":false,\"error\":\"扫描失败\"}"); }
+    LocalFree(argv);
+    MFShutdown();
+    if (SUCCEEDED(comHr)) CoUninitialize();
+    return result;
+  }
+  if (argv) LocalFree(argv);
 
   {
     AudioEngine engine;
@@ -2520,7 +2691,7 @@ int main() {
       int64_t id = req.getInt("id", 0);
       std::string cmd = req.getStr("cmd");
       if (cmd == "ping") {
-        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"2.4.1\"}");
+        emitLine("{\"id\":" + std::to_string(id) + ",\"ok\":true,\"version\":\"2.5.0\"}");
       } else if (cmd == "devices") {
         emitLine(engine.cmdDevices(id));
       } else if (cmd == "load") {

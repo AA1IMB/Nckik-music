@@ -1,9 +1,17 @@
 package com.nckik.music.audio
 
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class UacVersion { UAC1, UAC2 }
+
+data class UacOutputTerminal(
+    val terminalId: Int,
+    val terminalType: Int,
+    val sourceId: Int,
+    val controlInterfaceNumber: Int,
+)
 
 data class UacFeatureUnit(
     val unitId: Int,
@@ -12,6 +20,7 @@ data class UacFeatureUnit(
     val sourceId: Int,
     val controlInterfaceNumber: Int,
     val writableVolumeChannels: List<Int>,
+    val writableMuteChannels: List<Int> = emptyList(),
 )
 
 data class UacStreamingAltSetting(
@@ -42,6 +51,7 @@ data class ParsedUacDevice(
     val featureUnits: List<UacFeatureUnit>,
     val clockIds: List<Int>,
     val streamingAltSettings: List<UacStreamingAltSetting>,
+    val outputTerminals: List<UacOutputTerminal> = emptyList(),
 ) {
     val clockId: Int? get() = clockIds.firstOrNull()
 }
@@ -78,6 +88,7 @@ object UsbUacDescriptorParser {
 
     fun parse(raw: ByteArray): ParsedUacDevice {
         val units = mutableListOf<UacFeatureUnit>()
+        val outputs = mutableListOf<UacOutputTerminal>()
         val clocks = mutableMapOf<Int, MutableList<Int>>()
         val terminalClocks = mutableMapOf<Pair<Int, Int>, Int>()
         val streams = mutableListOf<Stream>()
@@ -125,12 +136,15 @@ object UsbUacDescriptorParser {
                                 clocks.getOrPut(control) { mutableListOf() }.add(u8(3))
                             v2 && subtype == 2 && length >= 8 ->
                                 terminalClocks[control to u8(3)] = u8(7)
+                            subtype == 3 && length >= (if (v2) 12 else 9) && u8(3) != 0 ->
+                                outputs.add(UacOutputTerminal(u8(3), u16(4), u8(7), control))
                             subtype == 6 && length >= 8 && u8(3) != 0 -> {
                                 val start = if (v2) 5 else 6
                                 val step = if (v2) 4 else u8(5)
                                 val size = length - start - 1 // 末字节是 iFeature
                                 if (step > 0 && size >= step && size % step == 0) {
                                     val writable = mutableListOf<Int>()
+                                    val writableMute = mutableListOf<Int>()
                                     var mute = false
                                     var volume = false
                                     repeat(size / step) { channel ->
@@ -138,11 +152,14 @@ object UsbUacDescriptorParser {
                                         // UAC2 每项占两位，01 只读，11 可写。
                                         mute = mute || flags and 1 != 0
                                         volume = volume || flags and (if (v2) 4 else 2) != 0
+                                        if (if (v2) flags and 3 == 3 else flags and 1 != 0) {
+                                            writableMute.add(channel)
+                                        }
                                         if (if (v2) flags and 12 == 12 else flags and 2 != 0) {
                                             writable.add(channel)
                                         }
                                     }
-                                    units.add(UacFeatureUnit(u8(3), volume, mute, u8(4), control, writable))
+                                    units.add(UacFeatureUnit(u8(3), volume, mute, u8(4), control, writable, writableMute))
                                 }
                             }
                         }
@@ -199,9 +216,47 @@ object UsbUacDescriptorParser {
             s.finish(clock)
         }
         return ParsedUacDevice(
-            settings.firstOrNull()?.version ?: version, firstControl, units.toList(), clocks.values.flatten(), settings,
+            settings.firstOrNull()?.version ?: version, firstControl, units.toList(),
+            clocks.values.flatten(), settings, outputs.toList(),
         )
     }
+}
+
+fun findPlaybackFeatureUnit(parsed: ParsedUacDevice, alt: UacStreamingAltSetting): UacFeatureUnit? {
+    val sameIface = parsed.featureUnits.filter {
+        it.controlInterfaceNumber == alt.controlInterfaceNumber &&
+            (it.writableVolumeChannels.isNotEmpty() || it.writableMuteChannels.isNotEmpty())
+    }
+    sameIface.firstOrNull { it.sourceId == alt.terminalLink && it.writableVolumeChannels.isNotEmpty() }?.let { return it }
+    val playbackUnitIds = parsed.outputTerminals
+        .filter { it.controlInterfaceNumber == alt.controlInterfaceNumber && it.terminalType in 0x0300..0x03ff }
+        .map { it.sourceId }
+        .toSet()
+    sameIface.firstOrNull { it.unitId in playbackUnitIds && it.writableVolumeChannels.isNotEmpty() }?.let { return it }
+    sameIface.firstOrNull { it.writableVolumeChannels.isNotEmpty() }?.let { return it }
+    return sameIface.firstOrNull { it.sourceId == alt.terminalLink || it.unitId in playbackUnitIds }
+}
+
+internal fun parseUac2VolumeRange(data: ByteArray, length: Int = data.size): Triple<Int, Int, Int>? {
+    if (length < 8 || length > data.size) return null
+    val subRanges = (data[0].toInt() and 0xff) or ((data[1].toInt() and 0xff) shl 8)
+    if (subRanges <= 0 || length < 2 + subRanges * 6) return null
+    fun s16(pos: Int): Int = ((data[pos].toInt() and 0xff) or (data[pos + 1].toInt() shl 8))
+    var overallMin = Int.MAX_VALUE
+    var overallMax = Int.MIN_VALUE
+    var bestRes = 0
+    for (i in 0 until subRanges) {
+        val base = 2 + i * 6
+        val lo = s16(base)
+        val hi = s16(base + 2)
+        val r = s16(base + 4)
+        if (hi < lo) continue
+        if (lo < overallMin) overallMin = lo
+        if (hi > overallMax) overallMax = hi
+        if (r > 0 && (bestRes == 0 || r < bestRes)) bestRes = r
+    }
+    if (overallMax <= overallMin) return null
+    return Triple(overallMin, overallMax, if (bestRes > 0) bestRes else 1)
 }
 
 fun selectBestUacAltSetting(
@@ -222,14 +277,44 @@ fun selectBestUacAltSetting(
         )
 }
 
+private const val USB_VOLUME_CURVE_EXPONENT = 0.65
+private const val USB_VOLUME_FLOOR_DB = -60.0
+
+fun usbExclusivePercentToLinearGain(percent: Int, muted: Boolean = false): Double {
+    if (muted || percent <= 0) return 0.0
+    if (percent >= 100) return 1.0
+    val db = USB_VOLUME_FLOOR_DB * (1.0 - (percent / 100.0).pow(USB_VOLUME_CURVE_EXPONENT))
+    return 10.0.pow(db / 20.0)
+}
+
+internal fun uacEffectiveVolumeRange(min: Int, max: Int): Pair<Int, Int> {
+    // 防止自带正增益（如 +6/+12 dB）的 USB DAC 在默认满格时过推炸耳。
+    val effMax = if (min < 0 && max > 0) 0 else max
+    val effMin = maxOf(min, effMax - 60 * 256)
+    return effMin to effMax
+}
+
 fun uacVolumeRawToPercent(raw: Int, min: Int, max: Int): Int {
     if (max <= min) return 0
-    return ((raw.coerceIn(min, max) - min.toDouble()) * 100 / (max.toDouble() - min)).roundToInt()
+    val (effMin, effMax) = uacEffectiveVolumeRange(min, max)
+    if (effMax <= effMin || raw <= effMin) return 0
+    if (raw >= effMax) return 100
+    val t = ((raw - effMin).toDouble() / (effMax - effMin)).coerceIn(0.0, 1.0)
+    return (t.pow(1.0 / USB_VOLUME_CURVE_EXPONENT) * 100.0).roundToInt().coerceIn(0, 100)
 }
 
 fun percentToUacVolumeRaw(percent: Int, min: Int, max: Int, res: Int): Int {
     if (max <= min) return min
+    val clamped = percent.coerceIn(0, 100)
+    if (clamped == 0) return min
+    val (effMin, effMax) = uacEffectiveVolumeRange(min, max)
     val step = res.coerceAtLeast(1)
-    val steps = ((max.toDouble() - min) * percent.coerceIn(0, 100) / 100 / step).roundToInt()
-    return (min + steps.toLong() * step).coerceIn(min.toLong(), max.toLong()).toInt()
+    if (clamped >= 100) {
+        val steps = ((effMax.toDouble() - min) / step).roundToInt()
+        return (min + steps.toLong() * step).coerceIn(min.toLong(), effMax.toLong()).toInt()
+    }
+    val t = (clamped / 100.0).pow(USB_VOLUME_CURVE_EXPONENT)
+    val target = effMin + (effMax - effMin).toDouble() * t
+    val steps = ((target - min) / step).roundToInt()
+    return (min + steps.toLong() * step).coerceIn(min.toLong(), effMax.toLong()).toInt()
 }

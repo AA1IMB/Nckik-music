@@ -51,6 +51,7 @@ data class AudioPathSnapshot(
     val replayGainMode: String = "off",
     val replayGainDb: Double? = null,
     val replayGainBypassed: Boolean = false,
+    val fadeLabel: String = "",
     val dspLabel: String = "直通",
     val engineKind: OutputEngineKind = OutputEngineKind.SystemMix,
     val exclusiveActive: Boolean = false,

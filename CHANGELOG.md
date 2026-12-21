@@ -2,6 +2,33 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [2.5.0] - 2026-12-21
+
+### Added（新增）
+
+- **跨端共享 EBU R128 响度核心与第 11 组黄金向量**：新增零外部依赖的 `player/core/{loudness,playback-fade,device-profiles}.js` ↔ `android/core-algo/.../{Loudness,PlaybackFade,DeviceProfiles}.kt` 与 `player/core/fixtures/loudness.json`（34 组跨端用例覆盖 `44.1 / 48 / 96 kHz`、K-Weighting 双线性滤波、400 ms 双门控积分、专辑池化响度与 4× 12-tap 多相 FIR True Peak）；默认目标响度 `-18 LUFS`（支持切换 `-14 LUFS`）；`PlaylistCodec` 同步将 8 项 `v2.5.0` 播放与设备配置字段纳入 `.nckik-backup.json` 跨端脱敏备份白名单。
+- **双端零包体响度扫描与全 6 格式 ReplayGain 原子写回**：
+  - **Windows 端**：原生引擎 `nckik-audio.exe`（`2.5.0`）新增 `--scan-loudness` 高速解码模式（复用 `WavDecoder` / `MfDecoder`，OGG/OPUS 回落渲染进程解码）并新增 `player/main/loudness-scanner.js`；扩展 `tag-writer.js` 原子写回 `REPLAYGAIN_TRACK_GAIN / TRACK_PEAK / ALBUM_GAIN / ALBUM_PEAK`。
+  - **Android 端**：新增基于原生 `MediaExtractor + MediaCodec` 的 `LoudnessScanner.kt` 后台流式扫描器，并扩展 `AudioTagWriter.kt` / `Id3Wave.kt` / `Mp4Tags.kt` / `OggTags.kt` 实现 **FLAC / MP3 / M4A / OGG / OPUS / WAV** 全 6 格式 ReplayGain 原子写回与读取校验（兼容 SAF 与 `MediaStore.createWriteRequest`）。
+  - 双端均支持单曲、专辑池化与曲库批量扫描（实时进度与取消），CUE 虚拟分轨仅更新本地缓存、严禁改写整轨原盘。
+- **平滑切歌过渡 & 样本级无咔哒微淡变（Bit-Perfect 强制零介入旁路）**：
+  - 支持可调切歌过渡时长（Windows 混音双 `<audio>` 等功率交叉淡入淡出 `0–12s`，Android 轻量单管线 `TransitionFadeAudioProcessor` 曲末淡出 + 下首淡入 `0–6s`，默认 `0s`）与暂停/恢复/切歌 100–140 ms 无咔哒微淡变（默认开启）；同专辑相邻曲目开启 Gapless 时默认优先无缝衔接。
+  - Windows WASAPI 非直通模式在 `nckik_audio.cpp` 内置样本级坡道；双端 Bit-Perfect 位完美独占直通在 `100%` 未静音时严格零修改直通并在「音频信号链路」卡片明示状态。
+- **按输出设备智能记忆完整音频场景（`deviceProfiles`）**：升级既有 `devicePresets` 为统一 `deviceProfiles`（向下兼容旧备份），按输出设备（扬声器 / 蓝牙 / 有线 / USB DAC）独立记忆并自动恢复 **音量 + PEQ 预设 + ReplayGain 模式 + 独占偏好**；新增可选「新接入耳机 / USB DAC 安全音量保护上限」（默认 `45%`）防初次接入炸耳。
+- **双端服务层保活睡眠定时强化**：Android 将睡眠定时倒计时与到期前 15 秒对数平滑淡出下沉至前台 `PlaybackService`（界面被杀仍准点停播）；双端统一支持 **自定义 `1–240` 分钟**、运行中 **`+10 分钟` 快捷延长**，以及到期淡出停播后自动恢复原音量（避免下次开播无声）。
+
+### Fixed（修复）
+
+- **彻底修复 Android USB 独占模式下声音过大且静音/0% 仍有声的问题**：
+  - **底层物理零字节静音 + 硬件 Mute 双保险**：在 NDK `nckik_usb_audio.cpp` 新增 `nativeSetMuted`，静音时保持环形缓冲时钟推进并将 USB 等时包全帧清零（`0x00`）；`UsbUacDescriptorParser` 与 `UsbUacEngine` 新增可写 Mute 声道解析、UAC2 多子区间 `RANGE` 支持及通过 Output Terminal 反向追踪播放 Feature Unit，静音同步下发 UAC 硬件 Mute（`0x0100`）与底层零字节静音，对无硬件音量调节的 DAC 自动回退 15 ms 平滑高精度软件衰减。
+  - **Android 14+ 官方位完美直通可控音 & 真静音**：移除 `UsbUserSpaceAudioSink` 对官方直通强锁 `1f` 音量的限制；`0%` 或静音时由 `TransitionFadeAudioProcessor` 与 `AudioTrack` 双层输出绝对静音，`1–99%` 按人耳感知曲线平滑衰减，`100%` 未静音时继续保持逐字节无修改 **Bit-Perfect 位完美直通**。
+  - **人耳感知对数曲线 + 实体音量键实时联动 + 首次接入防炸耳**：改用 `-60 dB .. 0 dB` 对数感知曲线并将自带 `+6/+12 dB` 硬件过推的 DAC 上限自动收敛至 `0 dB`；`PlaybackService` 监听 `VOLUME_CHANGED_ACTION` 与 `STREAM_MUTE_CHANGED_ACTION` 同步手机实体音量键/系统静音与双独占引擎，并在写首帧前先收敛至安全上限（且不覆盖用户随后手动调高音量）。
+- **修复 Windows 端首启常驻耳机误触发安全音量上限**：修正 `restoreDeviceScene` 首次启动基线判定，常驻默认输出设备在无已存配置且非 USB 独占启动时保留持久化音量，仅在切换/热插拔新设备或进入 USB 独占时触发防炸耳上限。
+
+### Changed（变更）
+
+- **全量回归门禁与双端实测验收**：新增 `player/tools/test-v25-loudness.mjs`（并纳入 `.github/workflows/{ci,release}.yml`）、Windows 实窗探针 `player/demo/probe-v25.js` 以及 Android `LoudnessAndAudioV25GoldenTest`、`LoudnessScannerTest`、`TransitionFadeAudioProcessorTest`、`DeviceProfilesPlaybackTest`、`ServiceSleepTimerTest` 并扩展 `UsbUacDescriptorParserTest`；同步更新 WASAPI 原生引擎 `nckik-audio.exe` 与 `:core-algo` 至 `2.5.0`。Windows 全部 17 组纯 Node 测试（含 `test-core` 883 项）与 6 套实窗探针、Android 265 项单测（`:core-algo` 28 项 + `:app` 237 项）与 Release Lint 全部通过，正式签名 `arm64-v8a` Release APK 体积约 **`2.89 MB`**（`3,026,549` 字节）。
+
 ## [2.4.1] - 2026-12-21
 
 ### Changed（变更）

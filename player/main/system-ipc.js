@@ -48,6 +48,8 @@ const DEFAULT_SETTINGS = {
   usbExclusive: false,         // WASAPI USB 独占输出开关（Phase 1+2：本地与在线直通）
   exclusiveDeviceId: '',       // WASAPI 独占输出目标端点 ID（空串=默认输出端点）
   gapless: false,              // Phase 3：原生双解码缓冲无缝播放开关（同采样率零间隙衔接）
+  rgTargetLufs: -18, crossfadeSec: 0, fadeOnPause: true, crossfadeSameAlbumGapless: true,
+  deviceProfilesEnabled: true, deviceSafeVolumeCap: true, deviceSafeVolumeMax: 0.45, deviceProfiles: {},
   replayGain: 'off', rgPreamp: 0, rgBypassBitPerfect: true,
   watchDirs: [], autoSyncDirs: true,
   autoSourceFallback: false,
@@ -108,6 +110,18 @@ async function writeTextFiles(files) {
 
 function normalizeSettings(s) {
   const st = { ...DEFAULT_SETTINGS, ...s };
+  st.peq = peqCore.normalizePeqConfig(st.peq);
+  Object.assign(st, require('../core/playback-fade').normalizeFadeSettings(st));
+  st.crossfadeSec = Math.round(st.crossfadeSec);
+  st.rgTargetLufs = st.rgTargetLufs === -14 ? -14 : -18;
+  st.deviceProfilesEnabled = st.deviceProfilesEnabled !== false;
+  st.deviceSafeVolumeCap = st.deviceSafeVolumeCap !== false;
+  st.deviceSafeVolumeMax = Number.isFinite(st.deviceSafeVolumeMax)
+    ? Math.min(1, Math.max(0.15, st.deviceSafeVolumeMax)) : 0.45;
+  st.deviceProfiles = require('../core/device-profiles').normalizeDeviceProfiles(st.deviceProfiles, st.peq.devicePresets);
+  for (const [name, profile] of Object.entries(st.deviceProfiles)) {
+    if (profile.peqPresetId) st.peq.devicePresets[peqCore.deviceName(name)] = profile.peqPresetId;
+  }
   st.peq = peqCore.normalizePeqConfig(st.peq);
   st.glassStyle = themeCore.normalizeGlassStyle(st.glassStyle);
   st.watchDirs = normalizeWatchDirs(st.watchDirs);
@@ -498,7 +512,11 @@ function createSystemIpc(ctx) {
         const track = await resolveCueTrackInfo(file).catch(() => null);
         if (!track) return { error: 'CUE 分轨或关联音频不可用' };
         const { cover } = await readTrack(track.audioFile, true);
-        return { ...track, path: file, duration: track.endSec - track.startSec, cover };
+        const indexed = readJSON(libraryPath, []).find(t => t.path === file);
+        const valid = indexed?.rg?.tg != null && indexed.mtimeMs === track.mtimeMs
+          && indexed.cueMtimeMs === track.cueMtimeMs && indexed.audioFile === track.audioFile;
+        return { ...track, path: file, duration: track.endSec - track.startSec, cover,
+          rg: valid ? indexed.rg : track.rg };
       }
       return readTrack(file, true);
     });
@@ -602,6 +620,75 @@ function createSystemIpc(ctx) {
       writeJSONAsync(playPosPath, clean, false);
     });
 
+    const send = ctx.windowShell?.send || (() => {});
+    const pendingDecodes = new Map();
+    ipcMain.on?.('loudness:decoded', (event, id, result) => {
+      if (event.sender === ctx.win?.webContents) pendingDecodes.get(id)?.(result);
+    });
+    const lockedWrites = new Map();
+    ipcMain.on?.('loudness:retried', (event, id, ok) => {
+      if (event.sender === ctx.win?.webContents) lockedWrites.get(id)?.(ok === true);
+    });
+    const scanner = require('./loudness-scanner').createScanner({
+      exe: path.join((app?.isPackaged ? process.resourcesPath : baseDir) || path.join(__dirname, '..'), 'bin', 'nckik-audio.exe'),
+      progress: state => {
+        if (state.status === 'running') send('loudness:progress', state);
+      },
+      update: patch => send('loudness:update', patch),
+      // 原生独占播放可能持有文件句柄。仅在重命名被拒时让渲染端释放并恢复播放。
+      retryLocked: (file, tags) => new Promise((resolve, reject) => {
+        const id = randomUUID();
+        const finish = ok => {
+          lockedWrites.delete(id);
+          clearTimeout(timer);
+          if (ok) resolve();
+          else reject(Error('文件被占用'));
+        };
+        const timer = setTimeout(() => finish(false), 30000);
+        lockedWrites.set(id, finish);
+        send('loudness:retry', { id, file, tags });
+      }),
+      fallback: (track, signal) => new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const id = randomUUID();
+        const abort = () => {
+          pendingDecodes.delete(id);
+          send('loudness:abort', id);
+          reject(signal.reason);
+        };
+        pendingDecodes.set(id, result => {
+          signal.removeEventListener('abort', abort);
+          pendingDecodes.delete(id);
+          if (Array.isArray(result?.blockEnergies)) resolve(result);
+          else reject(Error('解码失败'));
+        });
+        signal.addEventListener('abort', abort, { once: true });
+        const file = isCueTrackPath(track.path) ? track.audioFile : track.path;
+        if (!isLocalAudioPath(file)) return pendingDecodes.get(id)(null);
+        fsp.readFile(file, { signal }).then(bytes => {
+          if (!signal.aborted) send('loudness:decode', { id, bytes,
+            startSec: track.startSec, endSec: track.endSec, rate: track.sampleRate });
+        }).catch(() => pendingDecodes.get(id)?.(null));
+      })
+    });
+    ipcMain.handle('loudness:cancel', (_, id) => scanner.cancel(id));
+    ipcMain.handle('loudness:scan', async (_, options = {}) => {
+      const list = readJSON(libraryPath, []);
+      const before = new Map(list.map(t => [t.path, t.rg]));
+      const target = options.target ?? readJSON(settingsPath, {})?.rgTargetLufs;
+      const result = await scanner.scan(list, { ...options, target });
+      const changes = new Map(list.filter(t => before.get(t.path) !== t.rg).map(t => [t.path, t]));
+      if (changes.size) {
+        const latest = readJSON(libraryPath, []);
+        for (const track of latest) {
+          const updated = changes.get(track.path);
+          if (updated) Object.assign(track, { rg: updated.rg, size: updated.size, mtimeMs: updated.mtimeMs });
+        }
+        await writeJSONAsync(libraryPath, latest, false);
+      }
+      send('loudness:progress', result);
+      return result;
+    });
     ipcMain.handle('library:get', () => readJSON(libraryPath, []));
     ipcMain.handle('library:set', async (_e, list) => {
       if (!Array.isArray(list)) return false;
@@ -724,7 +811,7 @@ function createSystemIpc(ctx) {
     ipcMain.handle('excl:pause', () => audioExclusive.pause());
     ipcMain.handle('excl:stop', () => audioExclusive.stop());
     ipcMain.handle('excl:seek', (_e, time) => audioExclusive.seek(time));
-    ipcMain.handle('excl:volume', (_e, arg = {}) => audioExclusive.setVolume(arg?.volume, arg?.muted, arg?.rgGain, arg?.next));
+    ipcMain.handle('excl:volume', (_e, arg = {}) => audioExclusive.setVolume(arg?.volume, arg?.muted, arg?.rgGain, arg?.next, arg?.fadeOnPause));
     ipcMain.handle('excl:peq', (_e, cfg) => audioExclusive.setPeq(cfg));
     ipcMain.handle('excl:queue-next', (_e, arg) => audioExclusive.queueNext(arg || {}));
     ipcMain.handle('excl:clear-next', () => audioExclusive.clearNext());

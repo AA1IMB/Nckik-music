@@ -48,7 +48,7 @@ import com.nckik.music.ui.theme.NckikSpacing
 internal fun LyricMatchSheet(state: LyricMatchSheetState, viewModel: MainViewModel) {
     val tokens = LocalNckikTheme.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    GlassModalSheet(onDismissRequest = viewModel::dismissLyricMatch, sheetState = sheetState) {
+    GlassModalSheet(handleDragOnly = true, onDismissRequest = viewModel::dismissLyricMatch, sheetState = sheetState) {
         val focus = LocalFocusManager.current
         val list = rememberLazyListState()
         val selected = state.selectedCandidate

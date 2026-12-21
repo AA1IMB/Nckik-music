@@ -164,6 +164,7 @@ jobs:
           node tools/test-tag-writer.mjs
           node tools/test-local-views.mjs
           node tools/test-stats.mjs
+          node tools/test-v25-loudness.mjs
 
       - name: 打包 Windows Setup 与 Portable
         env:

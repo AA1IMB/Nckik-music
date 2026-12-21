@@ -3,6 +3,9 @@ package com.nckik.music.data
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.nckik.music.audio.gainKeys
+import com.nckik.music.audio.readMoovTags
+import com.nckik.music.audio.readOggComment
 import com.nckik.music.core.ReplayGain
 import java.io.DataInputStream
 import java.io.EOFException
@@ -17,9 +20,6 @@ object AudioTagReader {
     private const val MAX_TEXT_BYTES = 1024 * 1024
     private const val ID3_TXXX = 0x54585858
     private const val ID3_USLT = 0x55534c54
-    private val gainKeys = setOf(
-        "replaygain_track_gain", "replaygain_album_gain", "replaygain_track_peak", "replaygain_album_peak",
-    )
 
     /** 输入流由调用方关闭。 */
     fun read(input: InputStream): Tags {
@@ -31,7 +31,12 @@ object AudioTagReader {
                 if (!readId3(stream, marker and 0xff, fields)) return Tags()
                 marker = stream.readInt()
             }
-            if (marker == 0x664c6143) readFlac(stream, fields)
+            when (marker) {
+                0x664c6143 -> readFlac(stream, fields)
+                0x4f676753 -> readOggComment(stream, MAX_TAG_BYTES)?.let { readVorbisComments(it, fields) }
+                0x52494646 -> readWave(stream, fields)
+                in 8..MAX_TAG_BYTES -> readMp4(stream, marker, fields)
+            }
         } catch (_: IOException) {
             // 文件截断时仍可使用已经完整读取的标签。
         }
@@ -44,6 +49,51 @@ object AudioTagReader {
     /** 读取完成后关闭传入的描述符。 */
     fun read(descriptor: ParcelFileDescriptor): Tags =
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).buffered().use(::read)
+
+    private fun readWave(input: DataInputStream, fields: MutableMap<String, String>) {
+        var remaining = Integer.reverseBytes(input.readInt()).toUInt().toLong() - 4
+        if (input.readInt() != 0x57415645) return
+        repeat(4096) {
+            if (remaining < 8) return
+            val id = input.readInt()
+            val size = Integer.reverseBytes(input.readInt())
+            if (size < 0 || size > remaining - 8) return
+            if (id == 0x69643320 || id == 0x49443320) {
+                if (size !in 10..MAX_TAG_BYTES) return
+                val bytes = ByteArray(size).also(input::readFully)
+                val tag = DataInputStream(bytes.inputStream())
+                val marker = tag.readInt()
+                if (marker ushr 8 == 0x494433) readId3(tag, marker and 255, fields)
+                return
+            }
+            skipFully(input, size)
+            if (size % 2 == 1) input.readUnsignedByte()
+            remaining -= 8L + size + size % 2
+        }
+    }
+
+    private fun readMp4(input: DataInputStream, firstSize: Int, fields: MutableMap<String, String>) {
+        var size = firstSize
+        repeat(1024) { index ->
+            val type = input.readInt()
+            if (index == 0 && type != 0x66747970 && type != 0x6d6f6f76 && type != 0x66726565) return
+            if (size < 8) return
+            if (type == 0x6d6f6f76) {
+                if (size > MAX_TAG_BYTES) return
+                val bytes = ByteArray(size - 8).also(input::readFully)
+                val tags = try { readMoovTags(bytes) } catch (_: IllegalArgumentException) {
+                    return
+                } catch (_: IndexOutOfBoundsException) {
+                    return
+                }
+                tags.gains().forEachIndexed { i, value -> if (value != null) addField(fields, gainKeys[i], value) }
+                tags.lyrics?.let { addField(fields, "lyrics", it) }
+                return
+            }
+            skipFully(input, size - 8)
+            size = input.readInt()
+        }
+    }
 
     private fun readFlac(input: DataInputStream, fields: MutableMap<String, String>) {
         var remaining = 64 * 1024 * 1024
