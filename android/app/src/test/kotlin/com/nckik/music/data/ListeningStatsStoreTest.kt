@@ -2,6 +2,8 @@ package com.nckik.music.data
 
 import com.nckik.music.core.ListeningStats
 import com.nckik.music.core.PlaylistCodec
+import com.nckik.music.ui.StatsCardExporter
+import com.nckik.music.ui.StatsCardStyle
 import java.nio.file.Files
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
@@ -92,5 +94,22 @@ class ListeningStatsStoreTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun reportCardStylesRestrictedToPureWhiteAndBlack() {
+        assertEquals(listOf("white", "black"), StatsCardStyle.entries.map { it.id })
+        assertEquals(listOf("白色", "黑色"), StatsCardStyle.entries.map { it.label })
+    }
+
+    @Test
+    fun sourceBarWidthAllocationNeverProducesNegativeSegments() {
+        val widths = StatsCardExporter.allocateSourceBarWidths(listOf(0.998, 0.001, 0.001), 864f, 8f)
+        assertEquals(3, widths.size)
+        assertTrue("每段宽度均必须为正且不少于最小宽度: ${widths.toList()}", widths.all { it >= 8f - 1e-3f })
+        assertEquals(864f, widths.sum(), 1e-2f)
+
+        val tangents = StatsCardExporter.computeMonotoneTangents(floatArrayOf(100f, 100f, 20f, 100f), 0f)
+        assertTrue("零间距不能产生 NaN", tangents.all { it.isFinite() && it == 0f })
     }
 }

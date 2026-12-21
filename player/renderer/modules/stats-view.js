@@ -36,7 +36,9 @@ const statsUi = {
   year: new Date().getFullYear(),
   mode: 'dashboard',      // dashboard | card
   rankTab: 'tracks',      // tracks | artists | albums
-  cardStyle: 'frosted',   // frosted | liquid | dark
+  cardStyle: 'white',     // white | black
+  cardStyleInitialized: false,
+  openedOnce: false,
   cardAspect: 'portrait', // portrait (1080x1920) | square (1080x1080)
   hideSourcesInCard: false,
   hideTitlesInCard: false,
@@ -88,7 +90,7 @@ function refreshStatsStorageSummary() {
   if (!el) return;
   const store = currentStatsStore();
   if (!store.events.length) {
-    el.textContent = '尚无有效播放记录 · 单曲收听满 30 秒或 50% 自动记录（100% 本地）';
+    el.textContent = '尚无有效播放记录';
     return;
   }
   const totalSec = store.events.reduce((sum, e) => sum + (Number(e.listenedSec) || 0), 0);
@@ -216,19 +218,22 @@ function finishStatsSession(sync = false) {
 
 /* ---------------- 原生 Canvas 图表渲染（零外部库） ---------------- */
 function readThemePalette() {
-  const style = getComputedStyle(document.documentElement);
+  const body = document.body || document.documentElement;
+  const style = getComputedStyle(body);
   const get = (name, fallback) => (style.getPropertyValue(name) || '').trim() || fallback;
-  const isLight = document.documentElement.dataset.theme === 'light';
-  const glass = document.documentElement.dataset.glass || S.settings?.glassStyle || 'frosted';
+  const tone = body.dataset?.tone || body.dataset?.theme || 'dark';
+  const isLight = tone === 'light';
+  const rawAc = S.accent || get('--ac', '');
+  const rawAcInk = S.accentInk || get('--acInk', '');
+  const chartAccent = isVibrantHex(rawAcInk) ? rawAcInk : (isVibrantHex(rawAc) ? rawAc : '#e62024');
   return {
     isLight,
-    glass,
-    base: get('--base', isLight ? '#f4f4f6' : '#0b0b0d'),
-    panel: get('--panel', isLight ? '#ffffff' : '#16161b'),
-    fg: get('--fg', isLight ? '#18181b' : '#f4f4f6'),
-    ctl: get('--ctl', isLight ? 'rgba(24,24,27,.62)' : 'rgba(244,244,246,.62)'),
-    ac: S.accent || get('--ac', '#69b3ff'),
-    acInk: S.accentInk || get('--acInk', '#8ab4ff')
+    base: get('--base', isLight ? '#f2f2f6' : '#0b0b0e'),
+    panel: get('--panel', isLight ? '#ffffff' : '#18181d'),
+    fg: get('--fg', isLight ? '#141418' : '#f5f5f7'),
+    fg2: get('--fg2', isLight ? 'rgba(20,20,24,.62)' : 'rgba(245,245,247,.62)'),
+    ac: isVibrantHex(rawAc) ? rawAc : '#e62024',
+    acInk: chartAccent
   };
 }
 
@@ -248,6 +253,34 @@ function setupHiDpiCanvas(canvas, cssW, cssH) {
   return ctx;
 }
 
+function traceMonotoneCurve(ctx, pts) {
+  const n = pts.length;
+  if (!n) return;
+  ctx.moveTo(pts[0].x, pts[0].y);
+  if (n === 1) return;
+  const dx = pts[1].x - pts[0].x;
+  if (dx <= 0) {
+    for (let i = 1; i < n; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    return;
+  }
+  const d = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) d[i] = (pts[i + 1].y - pts[i].y) / dx;
+  const m = new Array(n);
+  m[0] = d[0];
+  m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    m[i] = (d[i - 1] * d[i] <= 0) ? 0 : (2 * d[i - 1] * d[i]) / (d[i - 1] + d[i]);
+  }
+  const step = dx / 3;
+  for (let i = 0; i < n - 1; i++) {
+    ctx.bezierCurveTo(
+      pts[i].x + step, pts[i].y + m[i] * step,
+      pts[i + 1].x - step, pts[i + 1].y - m[i + 1] * step,
+      pts[i + 1].x, pts[i + 1].y
+    );
+  }
+}
+
 function drawHourlyChart(canvas, report) {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
@@ -263,7 +296,7 @@ function drawHourlyChart(canvas, report) {
   const maxVal = Math.max(1, ...report.hourly.map(x => x.sec));
 
   // 背景细网格
-  ctx.strokeStyle = pal.isLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.07)';
+  ctx.strokeStyle = pal.isLight ? 'rgba(20,20,24,0.08)' : 'rgba(255,255,255,0.08)';
   ctx.lineWidth = 1;
   for (let i = 0; i <= 3; i++) {
     const y = padT + (ch * i) / 3;
@@ -279,33 +312,21 @@ function drawHourlyChart(canvas, report) {
     bucket
   }));
 
-  // 面积填充
+  // 柔和面积填充（单调三次样条，严格穿过每个采样点与峰值点）
   const grad = ctx.createLinearGradient(0, padT, 0, padT + ch);
-  grad.addColorStop(0, hexToRgba(pal.acInk, pal.isLight ? 0.36 : 0.42));
+  grad.addColorStop(0, hexToRgba(pal.acInk, pal.isLight ? 0.24 : 0.34));
   grad.addColorStop(1, hexToRgba(pal.acInk, 0.02));
   ctx.beginPath();
-  ctx.moveTo(pts[0].x, padT + ch);
-  ctx.lineTo(pts[0].x, pts[0].y);
-  for (let i = 0; i < pts.length - 1; i++) {
-    const midX = (pts[i].x + pts[i + 1].x) / 2;
-    const midY = (pts[i].y + pts[i + 1].y) / 2;
-    ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
-  }
-  ctx.lineTo(pts[23].x, pts[23].y);
+  traceMonotoneCurve(ctx, pts);
   ctx.lineTo(pts[23].x, padT + ch);
+  ctx.lineTo(pts[0].x, padT + ch);
   ctx.closePath();
   ctx.fillStyle = grad;
   ctx.fill();
 
   // 主曲线描边
   ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 0; i < pts.length - 1; i++) {
-    const midX = (pts[i].x + pts[i + 1].x) / 2;
-    const midY = (pts[i].y + pts[i + 1].y) / 2;
-    ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
-  }
-  ctx.lineTo(pts[23].x, pts[23].y);
+  traceMonotoneCurve(ctx, pts);
   ctx.strokeStyle = pal.acInk;
   ctx.lineWidth = 2.2;
   ctx.lineJoin = 'round';
@@ -320,20 +341,21 @@ function drawHourlyChart(canvas, report) {
     ctx.fillStyle = pal.acInk;
     ctx.fill();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = pal.panel;
+    ctx.strokeStyle = pal.isLight ? '#ffffff' : '#18181d';
     ctx.stroke();
 
     const label = `${String(report.peakHour).padStart(2, '0')}:00 峰值`;
     ctx.font = '600 11px system-ui, "Microsoft YaHei UI", sans-serif';
+    ctx.textAlign = 'left';
     const tw = ctx.measureText(label).width;
     const lx = Math.max(padL, Math.min(w - padR - tw, pk.x - tw / 2));
-    ctx.fillStyle = pal.acInk;
+    ctx.fillStyle = pal.isLight ? '#141418' : pal.acInk;
     ctx.fillText(label, lx, Math.max(13, pk.y - 9));
   }
 
   // X 轴刻度
   ctx.font = '11px system-ui, "Microsoft YaHei UI", sans-serif';
-  ctx.fillStyle = pal.ctl;
+  ctx.fillStyle = pal.fg2;
   ctx.textAlign = 'center';
   for (const hr of [0, 4, 8, 12, 16, 20, 23]) {
     const x = padL + (cw * hr) / 23;
@@ -372,11 +394,11 @@ function drawHeatmapChart(canvas, report) {
   const startX = padL + Math.max(0, Math.floor((w - padL - padR - gridW) / 2));
 
   const levels = pal.isLight
-    ? ['rgba(0,0,0,0.06)', hexToRgba(pal.acInk, 0.24), hexToRgba(pal.acInk, 0.48), hexToRgba(pal.acInk, 0.72), pal.acInk]
-    : ['rgba(255,255,255,0.07)', hexToRgba(pal.acInk, 0.26), hexToRgba(pal.acInk, 0.50), hexToRgba(pal.acInk, 0.76), pal.acInk];
+    ? ['rgba(20,20,24,0.08)', hexToRgba(pal.acInk, 0.28), hexToRgba(pal.acInk, 0.52), hexToRgba(pal.acInk, 0.78), pal.acInk]
+    : ['rgba(255,255,255,0.09)', hexToRgba(pal.acInk, 0.28), hexToRgba(pal.acInk, 0.52), hexToRgba(pal.acInk, 0.78), pal.acInk];
 
   ctx.font = '10px system-ui, "Microsoft YaHei UI", sans-serif';
-  ctx.fillStyle = pal.ctl;
+  ctx.fillStyle = pal.fg2;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   const rowLabels = ['一', '', '三', '', '五', '', '日'];
@@ -400,7 +422,7 @@ function drawHeatmapChart(canvas, report) {
   // 图例
   const legendY = padT + rows * (size + gap) + 5;
   ctx.textAlign = 'left';
-  ctx.fillStyle = pal.ctl;
+  ctx.fillStyle = pal.fg2;
   ctx.fillText('近 12 周活跃度', startX, legendY + 4);
   let lx = startX + gridW - (5 * 10 + 4 * 3);
   for (let lv = 0; lv < 5; lv++) {
@@ -410,57 +432,79 @@ function drawHeatmapChart(canvas, report) {
   }
 }
 
-/* ---------------- 高清毛玻璃 / 液态玻璃视觉年报离屏渲染器 ---------------- */
-function fitText(ctx, text, maxWidth) {
-  const s = String(text || '');
-  if (ctx.measureText(s).width <= maxWidth) return s;
-  let end = s.length;
-  while (end > 1 && ctx.measureText(s.slice(0, end) + '…').width > maxWidth) end--;
-  return s.slice(0, end) + '…';
+/* ---------------- 高清纯色极简听歌报告离屏渲染器（宣传片色调） ---------------- */
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+
+function splitGraphemes(str) {
+  if (graphemeSegmenter) return [...graphemeSegmenter.segment(str)].map(seg => seg.segment);
+  return Array.from(str);
 }
 
-function drawGlassPanel(ctx, x, y, w, h, r, style, accent) {
-  ctx.save();
-  roundRectPath(ctx, x, y, w, h, r);
-  if (style === 'liquid') {
-    const bg = ctx.createLinearGradient(x, y, x + w, y + h);
-    bg.addColorStop(0, 'rgba(255,255,255,0.22)');
-    bg.addColorStop(0.42, 'rgba(255,255,255,0.08)');
-    bg.addColorStop(1, hexToRgba(accent, 0.16));
-    ctx.fillStyle = bg;
-    ctx.fill();
-    // 液态玻璃折射斜高光带
-    ctx.save();
-    ctx.clip();
-    const sheen = ctx.createLinearGradient(x, y, x + w * 0.55, y + h * 0.72);
-    sheen.addColorStop(0, 'rgba(255,255,255,0.32)');
-    sheen.addColorStop(0.32, 'rgba(255,255,255,0.06)');
-    sheen.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = sheen;
-    ctx.fillRect(x, y, w, h);
-    ctx.restore();
-    // 外棱镜描边
-    const rim = ctx.createLinearGradient(x, y, x + w, y + h);
-    rim.addColorStop(0, 'rgba(255,255,255,0.68)');
-    rim.addColorStop(0.48, 'rgba(255,255,255,0.16)');
-    rim.addColorStop(1, hexToRgba(accent, 0.55));
-    ctx.strokeStyle = rim;
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-  } else if (style === 'frosted') {
-    ctx.fillStyle = 'rgba(255,255,255,0.10)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = 'rgba(22,22,28,0.84)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+function fitText(ctx, text, maxWidth) {
+  const s = String(text || '');
+  if (maxWidth <= 0 || !s) return '';
+  if (ctx.measureText(s).width <= maxWidth) return s;
+  const units = splitGraphemes(s);
+  if (units.length <= 1) return '…';
+  let lo = 0;
+  let hi = units.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const candidate = units.slice(0, mid).join('') + '…';
+    if (ctx.measureText(candidate).width <= maxWidth) lo = mid;
+    else hi = mid - 1;
   }
-  ctx.restore();
+  return lo <= 0 ? '…' : units.slice(0, lo).join('') + '…';
+}
+
+function allocateSourceBarWidths(ratios, totalWidth, minSegmentWidth = 8) {
+  const n = Array.isArray(ratios) ? ratios.length : 0;
+  if (!n || totalWidth <= 0) return [];
+  const effMin = Math.min(minSegmentWidth, totalWidth / n);
+  const weights = ratios.map(r => Math.max(0, Number(r) || 0));
+  const wSum = weights.reduce((a, b) => a + b, 0);
+  if (wSum <= 0) weights.fill(1);
+  const locked = new Array(n).fill(false);
+  const widths = new Array(n).fill(0);
+  let remaining = totalWidth;
+  while (true) {
+    let freeWeight = 0;
+    let freeCount = 0;
+    for (let i = 0; i < n; i++) {
+      if (!locked[i]) { freeWeight += weights[i]; freeCount++; }
+    }
+    if (freeWeight <= 0) {
+      if (freeCount > 0) {
+        const share = Math.max(0, remaining / freeCount);
+        for (let i = 0; i < n; i++) if (!locked[i]) widths[i] = share;
+      }
+      break;
+    }
+    let newlyLocked = false;
+    for (let i = 0; i < n; i++) {
+      if (!locked[i]) {
+        const share = remaining * (weights[i] / freeWeight);
+        if (share < effMin) {
+          locked[i] = true;
+          widths[i] = effMin;
+          remaining -= effMin;
+          newlyLocked = true;
+        }
+      }
+    }
+    if (!newlyLocked) {
+      for (let i = 0; i < n; i++) {
+        if (!locked[i]) widths[i] = Math.max(0, remaining * (weights[i] / freeWeight));
+      }
+      break;
+    }
+  }
+  let sumBefore = 0;
+  for (let i = 0; i < n - 1; i++) sumBefore += widths[i];
+  widths[n - 1] = Math.max(0, totalWidth - sumBefore);
+  return widths;
 }
 
 function isVibrantHex(hex) {
@@ -472,8 +516,68 @@ function isVibrantHex(hex) {
   return (max - min) >= 36 && max >= 96;
 }
 
+const REPORT_THEMES = Object.freeze({
+  white: {
+    bg: '#f6f4ec',       // 宣传片暖白底色（纯色无渐变）
+    surface: '#ffffff',
+    chip: '#f3f0e6',
+    fg: '#111115',       // 宣传片黑胶墨色
+    muted: '#5d5d67',
+    subtle: '#6e6e78',
+    border: '#e3dfd3',
+    rule: '#111115',
+    accent: '#e62024',   // 宣传片黑胶红
+    chartFill: 'rgba(230, 32, 36, 0.10)'
+  },
+  black: {
+    bg: '#111115',       // 宣传片纯黑胶底色（纯色无渐变）
+    surface: '#19191f',
+    chip: '#121217',
+    fg: '#f6f4ec',       // 宣传片暖白字色
+    muted: '#9c9ca8',
+    subtle: '#8e8e9a',
+    border: '#272731',
+    rule: '#2f2f3c',
+    accent: '#e62024',   // 宣传片黑胶红
+    chartFill: 'rgba(230, 32, 36, 0.14)'
+  }
+});
+
+// 与 promo/render.py 完全一致的几何 N 品牌标
+const N_LOGO_PTS = [
+  [0, 0], [72, 0], [221, 244], [221, 0], [290, 0],
+  [290, 365], [216, 365], [68, 126], [68, 365], [0, 365]
+];
+
+function drawBrandMarkN(ctx, x, y, height, color) {
+  const s = height / 365;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.beginPath();
+  ctx.moveTo(N_LOGO_PTS[0][0], N_LOGO_PTS[0][1]);
+  for (let i = 1; i < N_LOGO_PTS.length; i++) ctx.lineTo(N_LOGO_PTS[i][0], N_LOGO_PTS[i][1]);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+  return 290 * s;
+}
+
+function drawSolidCard(ctx, x, y, w, h, r, theme) {
+  ctx.save();
+  roundRectPath(ctx, x, y, w, h, r);
+  ctx.fillStyle = theme.surface;
+  ctx.fill();
+  ctx.strokeStyle = theme.border;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+}
+
 function renderShareCardCanvas(canvas, report, opts = {}) {
-  const style = ['frosted', 'liquid', 'dark'].includes(opts.style) ? opts.style : 'frosted';
+  const style = opts.style === 'black' ? 'black' : 'white';
+  const theme = REPORT_THEMES[style];
   const aspect = opts.aspect === 'square' ? 'square' : 'portrait';
   const W = 1080;
   const H = aspect === 'square' ? 1080 : 1920;
@@ -482,371 +586,375 @@ function renderShareCardCanvas(canvas, report, opts = {}) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-  const pal = readThemePalette();
-  const vibrant = isVibrantHex(pal.ac);
-  const ac = vibrant ? pal.ac : '#5d9eff';
-  const acInk = isVibrantHex(pal.acInk) ? pal.acInk : '#8ec5ff';
   const fontStack = '"Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif';
+  const displayStack = '"Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
 
-  // 1. 多层极光背景
-  const baseGrad = ctx.createLinearGradient(0, 0, W, H);
-  if (style === 'liquid') {
-    baseGrad.addColorStop(0, '#090d1a');
-    baseGrad.addColorStop(0.48, '#111626');
-    baseGrad.addColorStop(1, '#080b14');
-  } else if (style === 'frosted') {
-    baseGrad.addColorStop(0, '#10121c');
-    baseGrad.addColorStop(0.55, '#171925');
-    baseGrad.addColorStop(1, '#0c0d14');
-  } else {
-    baseGrad.addColorStop(0, '#070709');
-    baseGrad.addColorStop(1, '#0e0e13');
-  }
-  ctx.fillStyle = baseGrad;
+  // 1. 纯色背景（无渐变、无光晕、无玻璃层）
+  ctx.fillStyle = theme.bg;
   ctx.fillRect(0, 0, W, H);
 
-  const drawGlow = (cx, cy, rad, color, alpha) => {
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-    g.addColorStop(0, hexToRgba(color, alpha));
-    g.addColorStop(1, hexToRgba(color, 0));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-  };
-  if (style === 'liquid') {
-    drawGlow(W * 0.16, H * 0.14, W * 0.72, ac, 0.56);
-    drawGlow(W * 0.88, H * 0.34, W * 0.65, acInk, 0.42);
-    drawGlow(W * 0.32, H * 0.82, W * 0.78, '#7c6cff', 0.28);
-    drawGlow(W * 0.85, H * 0.90, W * 0.55, ac, 0.34);
-  } else if (style === 'frosted') {
-    drawGlow(W * 0.22, H * 0.16, W * 0.75, ac, 0.42);
-    drawGlow(W * 0.82, H * 0.78, W * 0.68, acInk, 0.30);
-  } else {
-    drawGlow(W * 0.5, H * 0.12, W * 0.62, ac, 0.20);
-    drawGlow(W * 0.85, H * 0.86, W * 0.48, acInk, 0.12);
-  }
-
-  const pad = 64;
+  const pad = aspect === 'square' ? 64 : 72;
   const contentW = W - pad * 2;
   const rangeTitle = report.range === 'year'
-    ? `${report.year} 年度听歌报告`
+    ? `${report.year} 听歌报告`
     : report.range === 'month' ? '本月听歌报告'
-    : report.range === '7d' ? '近 7 天听歌简报' : '本地听歌档案';
+    : report.range === '7d' ? '近 7 天简报' : '听歌档案';
 
-  // 2. 顶部品牌与标题栏
-  ctx.fillStyle = 'rgba(255,255,255,0.62)';
-  ctx.font = `600 22px ${fontStack}`;
-  ctx.fillText('NCKIK′S MUSIC  ·  LOCAL PRIVACY REPORT', pad, 92);
+  // 2. 顶部极简宣传片风格品牌头
+  const markH = aspect === 'square' ? 28 : 34;
+  const markY = aspect === 'square' ? 56 : 74;
+  const markW = drawBrandMarkN(ctx, pad, markY, markH, theme.accent);
+  ctx.fillStyle = theme.fg;
+  ctx.font = `700 ${aspect === 'square' ? 26 : 30}px ${displayStack}`;
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText("Nckik's music", pad + markW + 14, markY + markH - 3);
 
-  const styleTag = style === 'liquid' ? 'LIQUID GLASS' : style === 'frosted' ? 'FROSTED GLASS' : 'OBSIDIAN DARK';
-  ctx.textAlign = 'right';
-  ctx.fillStyle = hexToRgba(acInk, 0.9);
-  ctx.font = `700 20px ${fontStack}`;
-  ctx.fillText(styleTag, W - pad, 92);
-  ctx.textAlign = 'left';
+  ctx.fillStyle = theme.fg;
+  ctx.font = `800 ${aspect === 'square' ? 48 : 60}px ${fontStack}`;
+  const titleY = aspect === 'square' ? 150 : 188;
+  ctx.fillText(rangeTitle, pad, titleY);
 
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 ${aspect === 'square' ? 52 : 62}px ${fontStack}`;
-  ctx.fillText(rangeTitle, pad, aspect === 'square' ? 160 : 178);
+  const ruleY = titleY + (aspect === 'square' ? 22 : 28);
+  ctx.fillStyle = theme.rule;
+  ctx.fillRect(pad, ruleY, contentW, 2);
 
-  // 3. Hero 核心统计玻璃卡
-  const heroY = aspect === 'square' ? 194 : 220;
-  const heroH = aspect === 'square' ? 256 : 340;
-  drawGlassPanel(ctx, pad, heroY, contentW, heroH, 36, style, acInk);
+  // 3. Hero 卡片（听歌画像 + 4 项核心指标，零冗余小字）
+  const heroY = ruleY + (aspect === 'square' ? 24 : 34);
+  const heroH = aspect === 'square' ? 220 : 300;
+  drawSolidCard(ctx, pad, heroY, contentW, heroH, 24, theme);
 
-  ctx.fillStyle = hexToRgba(acInk, 0.95);
-  ctx.font = `600 24px ${fontStack}`;
-  ctx.fillText('听歌画像', pad + 40, heroY + 54);
+  // 宣传片黑胶红竖标点缀
+  roundRectPath(ctx, pad + 36, heroY + (aspect === 'square' ? 32 : 42), 6, aspect === 'square' ? 38 : 48, 3);
+  ctx.fillStyle = theme.accent;
+  ctx.fill();
 
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 ${aspect === 'square' ? 40 : 48}px ${fontStack}`;
-  ctx.fillText(fitText(ctx, report.persona, contentW - 80), pad + 40, heroY + (aspect === 'square' ? 106 : 118));
+  ctx.fillStyle = theme.fg;
+  ctx.font = `800 ${aspect === 'square' ? 38 : 48}px ${fontStack}`;
+  ctx.fillText(
+    fitText(ctx, report.persona, contentW - 96),
+    pad + 58,
+    heroY + (aspect === 'square' ? 64 : 82)
+  );
 
   const hoursVal = report.totalSec >= 3600
     ? (report.totalSec / 3600).toFixed(1)
     : String(Math.floor(report.totalSec / 60));
-  const hoursUnit = report.totalSec >= 3600 ? '小时累计收听' : '分钟累计收听';
+  const hoursUnit = report.totalSec >= 3600 ? '小时' : '分钟';
 
-  const metricsY = heroY + (aspect === 'square' ? 140 : 172);
+  const metricsY = heroY + (aspect === 'square' ? 104 : 138);
   const metrics = [
-    { val: hoursVal, label: hoursUnit },
-    { val: String(report.totalPlays), label: '有效播放次' },
-    { val: `${report.longestStreak} 天`, label: '最长连续听歌' },
-    { val: `${Math.round(report.hiResRatio * 100)}%`, label: 'Hi-Res 占比' }
+    { val: hoursVal, label: hoursUnit, accent: true },
+    { val: String(report.totalPlays), label: '播放' },
+    { val: `${report.longestStreak} 天`, label: '连听' },
+    { val: `${Math.round(report.hiResRatio * 100)}%`, label: 'Hi-Res' }
   ];
-  const mGap = 18;
-  const mW = (contentW - 80 - mGap * 3) / 4;
+  const mGap = 16;
+  const mW = (contentW - 72 - mGap * 3) / 4;
   const mH = aspect === 'square' ? 88 : 124;
   metrics.forEach((m, i) => {
-    const mx = pad + 40 + i * (mW + mGap);
-    roundRectPath(ctx, mx, metricsY, mW, mH, 20);
-    ctx.fillStyle = 'rgba(255,255,255,0.07)';
+    const mx = pad + 36 + i * (mW + mGap);
+    roundRectPath(ctx, mx, metricsY, mW, mH, 16);
+    ctx.fillStyle = theme.chip;
     ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${aspect === 'square' ? 32 : 40}px ${fontStack}`;
-    ctx.fillText(fitText(ctx, m.val, mW - 24), mx + 18, metricsY + (aspect === 'square' ? 46 : 62));
-    ctx.fillStyle = 'rgba(255,255,255,0.64)';
-    ctx.font = `500 ${aspect === 'square' ? 17 : 20}px ${fontStack}`;
-    ctx.fillText(fitText(ctx, m.label, mW - 24), mx + 18, metricsY + (aspect === 'square' ? 74 : 100));
+    ctx.fillStyle = m.accent ? theme.accent : theme.fg;
+    ctx.font = `800 ${aspect === 'square' ? 32 : 42}px ${displayStack}`;
+    ctx.fillText(fitText(ctx, m.val, mW - 28), mx + 20, metricsY + (aspect === 'square' ? 46 : 64));
+    ctx.fillStyle = theme.muted;
+    ctx.font = `600 ${aspect === 'square' ? 17 : 20}px ${fontStack}`;
+    ctx.fillText(fitText(ctx, m.label, mW - 28), mx + 20, metricsY + (aspect === 'square' ? 74 : 102));
   });
 
   if (aspect === 'portrait') {
-    // 4. 竖版：最爱单曲 Top 5 玻璃卡
-    const tracksY = heroY + heroH + 32;
-    const tracksH = 440;
-    drawGlassPanel(ctx, pad, tracksY, contentW, tracksH, 32, style, acInk);
-    ctx.fillStyle = 'rgba(255,255,255,0.68)';
-    ctx.font = `600 24px ${fontStack}`;
-    ctx.fillText('循环最多 · TOP TRACKS', pad + 40, tracksY + 52);
+    // 4. 竖版：最常聆听 Top 5
+    const tracksY = heroY + heroH + 28;
+    const tracksH = 456;
+    drawSolidCard(ctx, pad, tracksY, contentW, tracksH, 24, theme);
+    ctx.fillStyle = theme.muted;
+    ctx.font = `700 22px ${fontStack}`;
+    ctx.fillText('最常聆听', pad + 36, tracksY + 48);
 
     if (opts.hideTitlesInCard) {
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `600 32px ${fontStack}`;
-      ctx.fillText(`共沉浸聆听 ${report.uniqueTracks} 首曲目 · ${report.uniqueArtists} 位歌手`, pad + 40, tracksY + 210);
-      ctx.fillStyle = 'rgba(255,255,255,0.58)';
-      ctx.font = `500 22px ${fontStack}`;
-      ctx.fillText('已开启隐私模式，隐藏具体曲目名称', pad + 40, tracksY + 260);
+      ctx.fillStyle = theme.fg;
+      ctx.font = `700 32px ${fontStack}`;
+      ctx.fillText(`${report.uniqueTracks} 首曲目 · ${report.uniqueArtists} 位歌手`, pad + 36, tracksY + 236);
     } else if (!report.topTracks.length) {
-      ctx.fillStyle = 'rgba(255,255,255,0.52)';
-      ctx.font = `500 28px ${fontStack}`;
-      ctx.fillText('暂无曲目数据，听几首歌再来生成年报吧', pad + 40, tracksY + 220);
+      ctx.fillStyle = theme.subtle;
+      ctx.font = `500 26px ${fontStack}`;
+      ctx.fillText('暂无曲目记录', pad + 36, tracksY + 236);
     } else {
       const list = report.topTracks.slice(0, 5);
       list.forEach((tr, idx) => {
-        const ry = tracksY + 86 + idx * 68;
-        ctx.fillStyle = idx === 0 ? acInk : 'rgba(255,255,255,0.45)';
-        ctx.font = `700 28px ${fontStack}`;
-        ctx.fillText(`0${idx + 1}`, pad + 40, ry + 34);
+        const ry = tracksY + 76 + idx * 72;
+        if (idx > 0) {
+          ctx.fillStyle = theme.border;
+          ctx.fillRect(pad + 36, ry - 4, contentW - 72, 1);
+        }
+        ctx.font = `700 23px ${displayStack}`;
+        const countStr = `${tr.plays} 次`;
+        const countW = ctx.measureText(countStr).width;
+        const maxTitleW = Math.max(120, (W - pad - 36) - countW - (pad + 96) - 18);
 
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `600 26px ${fontStack}`;
-        ctx.fillText(fitText(ctx, tr.title, contentW - 290), pad + 102, ry + 26);
+        ctx.fillStyle = idx === 0 ? theme.accent : theme.subtle;
+        ctx.font = `800 26px ${displayStack}`;
+        ctx.fillText(`0${idx + 1}`, pad + 36, ry + 38);
 
-        ctx.fillStyle = 'rgba(255,255,255,0.58)';
-        ctx.font = `500 20px ${fontStack}`;
-        ctx.fillText(fitText(ctx, tr.artist || '未知艺人', contentW - 290), pad + 102, ry + 54);
+        ctx.fillStyle = theme.fg;
+        ctx.font = `700 26px ${fontStack}`;
+        ctx.fillText(fitText(ctx, tr.title, maxTitleW), pad + 96, ry + 30);
+
+        ctx.fillStyle = theme.muted;
+        ctx.font = `500 19px ${fontStack}`;
+        ctx.fillText(fitText(ctx, tr.artist || '未知艺人', maxTitleW), pad + 96, ry + 56);
 
         ctx.textAlign = 'right';
-        ctx.fillStyle = hexToRgba(acInk, 0.95);
-        ctx.font = `700 24px ${fontStack}`;
-        ctx.fillText(`${tr.plays} 次`, W - pad - 40, ry + 36);
+        ctx.fillStyle = idx === 0 ? theme.accent : theme.muted;
+        ctx.font = `700 23px ${displayStack}`;
+        ctx.fillText(countStr, W - pad - 36, ry + 40);
         ctx.textAlign = 'left';
       });
     }
 
-    // 5. 竖版：并排双玻璃卡（最爱歌手 + 24h 时段剪影）
-    const midY = tracksY + tracksH + 32;
-    const midH = 340;
-    const colGap = 28;
+    // 5. 竖版：并排双卡（最爱歌手 + 24h 时段分布）
+    const midY = tracksY + tracksH + 28;
+    const midH = 344;
+    const colGap = 24;
     const halfW = (contentW - colGap) / 2;
-    drawGlassPanel(ctx, pad, midY, halfW, midH, 32, style, acInk);
-    drawGlassPanel(ctx, pad + halfW + colGap, midY, halfW, midH, 32, style, acInk);
+    drawSolidCard(ctx, pad, midY, halfW, midH, 24, theme);
+    const rx = pad + halfW + colGap;
+    drawSolidCard(ctx, rx, midY, halfW, midH, 24, theme);
 
-    ctx.fillStyle = 'rgba(255,255,255,0.68)';
-    ctx.font = `600 22px ${fontStack}`;
-    ctx.fillText('最爱歌手', pad + 34, midY + 48);
+    ctx.fillStyle = theme.muted;
+    ctx.font = `700 22px ${fontStack}`;
+    ctx.fillText('最爱歌手', pad + 32, midY + 46);
     const artists = report.topArtists.slice(0, 4);
     if (!artists.length || opts.hideTitlesInCard) {
-      ctx.fillStyle = 'rgba(255,255,255,0.52)';
+      ctx.fillStyle = theme.subtle;
       ctx.font = `500 22px ${fontStack}`;
-      ctx.fillText(opts.hideTitlesInCard ? '隐私模式已隐藏' : '暂无歌手数据', pad + 34, midY + 150);
+      ctx.fillText(opts.hideTitlesInCard ? '已隐藏' : '暂无记录', pad + 32, midY + 178);
     } else {
       artists.forEach((ar, idx) => {
         const ay = midY + 86 + idx * 60;
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `600 25px ${fontStack}`;
-        ctx.fillText(fitText(ctx, `${idx + 1}. ${ar.artist}`, halfW - 150), pad + 34, ay + 24);
+        const durStr = statsCore.formatDurationText(ar.sec);
+        ctx.font = `500 19px ${fontStack}`;
+        const durW = ctx.measureText(durStr).width;
+        const maxNameW = Math.max(80, (pad + halfW - 30) - durW - (pad + 74) - 14);
+        ctx.fillStyle = idx === 0 ? theme.accent : theme.subtle;
+        ctx.font = `800 22px ${displayStack}`;
+        ctx.fillText(`0${idx + 1}`, pad + 32, ay + 24);
+        ctx.fillStyle = theme.fg;
+        ctx.font = `700 24px ${fontStack}`;
+        ctx.fillText(fitText(ctx, ar.artist, maxNameW), pad + 74, ay + 24);
         ctx.textAlign = 'right';
-        ctx.fillStyle = 'rgba(255,255,255,0.62)';
-        ctx.font = `500 20px ${fontStack}`;
-        ctx.fillText(statsCore.formatDurationText(ar.sec), pad + halfW - 30, ay + 24);
+        ctx.fillStyle = theme.muted;
+        ctx.font = `500 19px ${fontStack}`;
+        ctx.fillText(durStr, pad + halfW - 30, ay + 24);
         ctx.textAlign = 'left';
       });
     }
 
-    // 右卡：24h 曲线
-    const rx = pad + halfW + colGap;
-    ctx.fillStyle = 'rgba(255,255,255,0.68)';
-    ctx.font = `600 22px ${fontStack}`;
-    const pkTxt = report.peakHour >= 0 ? `峰值 ${String(report.peakHour).padStart(2, '0')}:00` : '24h 分布';
-    ctx.fillText(`24h 节律 · ${pkTxt}`, rx + 34, midY + 48);
+    // 右卡：24h 时段分布（纯色面积 + 宣传片红主曲线）
+    ctx.fillStyle = theme.muted;
+    ctx.font = `700 22px ${fontStack}`;
+    ctx.fillText('时段分布', rx + 32, midY + 46);
+    if (report.peakHour >= 0 && report.totalPlays > 0) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = theme.accent;
+      ctx.font = `700 22px ${displayStack}`;
+      ctx.fillText(`${String(report.peakHour).padStart(2, '0')}:00`, rx + halfW - 32, midY + 46);
+      ctx.textAlign = 'left';
+    }
 
-    const chartX = rx + 34, chartY = midY + 90, chartW = halfW - 68, chartH = 185;
+    const chartX = rx + 32, chartY = midY + 88, chartW = halfW - 64, chartH = 188;
     const maxSec = Math.max(1, ...report.hourly.map(b => b.sec));
     const hPts = report.hourly.map((b, i) => ({
       x: chartX + (chartW * i) / 23,
-      y: chartY + chartH - (b.sec / maxSec) * chartH * 0.9
+      y: chartY + chartH - (b.sec / maxSec) * chartH * 0.88
     }));
-    const cGrad = ctx.createLinearGradient(0, chartY, 0, chartY + chartH);
-    cGrad.addColorStop(0, hexToRgba(acInk, 0.52));
-    cGrad.addColorStop(1, hexToRgba(acInk, 0.02));
     ctx.beginPath();
-    ctx.moveTo(hPts[0].x, chartY + chartH);
-    ctx.lineTo(hPts[0].x, hPts[0].y);
-    for (let i = 0; i < 23; i++) {
-      ctx.quadraticCurveTo(hPts[i].x, hPts[i].y, (hPts[i].x + hPts[i + 1].x) / 2, (hPts[i].y + hPts[i + 1].y) / 2);
-    }
-    ctx.lineTo(hPts[23].x, hPts[23].y);
+    traceMonotoneCurve(ctx, hPts);
     ctx.lineTo(hPts[23].x, chartY + chartH);
+    ctx.lineTo(hPts[0].x, chartY + chartH);
     ctx.closePath();
-    ctx.fillStyle = cGrad;
+    ctx.fillStyle = theme.chartFill;
     ctx.fill();
+
     ctx.beginPath();
-    ctx.moveTo(hPts[0].x, hPts[0].y);
-    for (let i = 0; i < 23; i++) {
-      ctx.quadraticCurveTo(hPts[i].x, hPts[i].y, (hPts[i].x + hPts[i + 1].x) / 2, (hPts[i].y + hPts[i + 1].y) / 2);
-    }
-    ctx.lineTo(hPts[23].x, hPts[23].y);
-    ctx.strokeStyle = acInk;
+    traceMonotoneCurve(ctx, hPts);
+    ctx.strokeStyle = theme.accent;
     ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(255,255,255,0.48)';
-    ctx.font = `500 18px ${fontStack}`;
-    ctx.fillText('00h', chartX, chartY + chartH + 28);
+    if (report.peakHour >= 0 && report.totalPlays > 0) {
+      const pk = hPts[report.peakHour];
+      ctx.beginPath();
+      ctx.arc(pk.x, pk.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = theme.accent;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = theme.surface;
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = theme.subtle;
+    ctx.font = `600 18px ${displayStack}`;
+    ctx.fillText('00', chartX, chartY + chartH + 30);
     ctx.textAlign = 'center';
-    ctx.fillText('12h', chartX + chartW / 2, chartY + chartH + 28);
+    ctx.fillText('12', chartX + chartW / 2, chartY + chartH + 30);
     ctx.textAlign = 'right';
-    ctx.fillText('23h', chartX + chartW, chartY + chartH + 28);
+    ctx.fillText('23', chartX + chartW, chartY + chartH + 30);
     ctx.textAlign = 'left';
 
-    // 6. 竖版底部：音源分布 + 听歌徽章玻璃卡
-    const botY = midY + midH + 32;
-    const botH = 340;
-    drawGlassPanel(ctx, pad, botY, contentW, botH, 32, style, acInk);
-    ctx.fillStyle = 'rgba(255,255,255,0.68)';
-    ctx.font = `600 22px ${fontStack}`;
-    ctx.fillText(opts.hideSourcesInCard ? '听歌印记 · BADGES' : '音源足迹与听歌印记', pad + 40, botY + 48);
+    // 6. 竖版底部：音源分布与徽章
+    const botY = midY + midH + 28;
+    const botH = 320;
+    drawSolidCard(ctx, pad, botY, contentW, botH, 24, theme);
+    ctx.fillStyle = theme.muted;
+    ctx.font = `700 22px ${fontStack}`;
+    ctx.fillText(opts.hideSourcesInCard ? '听歌印记' : '音源与印记', pad + 36, botY + 46);
 
-    let badgeStartY = botY + 86;
+    let badgeStartY = botY + 84;
     if (!opts.hideSourcesInCard && report.sources.length) {
-      const barX = pad + 40, barY = botY + 78, barW = contentW - 80, barH = 26;
+      const barX = pad + 36, barY = botY + 76, barW = contentW - 72, barH = 22;
       ctx.save();
-      roundRectPath(ctx, barX, barY, barW, barH, 13);
+      roundRectPath(ctx, barX, barY, barW, barH, 11);
       ctx.clip();
+      const segWidths = allocateSourceBarWidths(report.sources.map(s => s.ratio), barW, 8);
       let curX = barX;
       report.sources.forEach((s, idx) => {
-        const segW = idx === report.sources.length - 1 ? (barX + barW - curX) : Math.max(8, barW * s.ratio);
-        ctx.fillStyle = STATS_SOURCE_COLORS[s.source] || acInk;
-        ctx.fillRect(curX, barY, segW, barH);
-        curX += segW;
+        const segW = segWidths[idx] || 0;
+        if (segW > 0) {
+          ctx.fillStyle = STATS_SOURCE_COLORS[s.source] || theme.accent;
+          ctx.fillRect(curX, barY, segW, barH);
+          curX += segW;
+        }
       });
       ctx.restore();
 
       let legX = barX;
-      ctx.font = `500 20px ${fontStack}`;
+      ctx.font = `600 20px ${fontStack}`;
       report.sources.slice(0, 5).forEach(s => {
         const txt = `${STATS_SOURCE_LABELS[s.source] || s.source} ${Math.round(s.ratio * 100)}%`;
         const wText = ctx.measureText(txt).width;
         if (legX + wText + 28 > barX + barW) return;
         ctx.beginPath();
-        ctx.arc(legX + 7, barY + 52, 6, 0, Math.PI * 2);
-        ctx.fillStyle = STATS_SOURCE_COLORS[s.source] || acInk;
+        ctx.arc(legX + 7, barY + 48, 6, 0, Math.PI * 2);
+        ctx.fillStyle = STATS_SOURCE_COLORS[s.source] || theme.accent;
         ctx.fill();
-        ctx.fillStyle = 'rgba(255,255,255,0.78)';
-        ctx.fillText(txt, legX + 20, barY + 59);
-        legX += wText + 42;
+        ctx.fillStyle = theme.fg;
+        ctx.fillText(txt, legX + 20, barY + 55);
+        legX += wText + 40;
       });
-      badgeStartY = botY + 174;
+      badgeStartY = botY + 162;
     }
 
-    const badges = report.badges.length ? report.badges : [{ title: '本地隐私守护', subtitle: '数据仅留存在本机' }];
-    const bCols = Math.min(2, badges.length);
-    const bW = (contentW - 80 - (bCols - 1) * 20) / bCols;
-    badges.slice(0, 4).forEach((b, i) => {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      const bx = pad + 40 + col * (bW + 20);
-      const by = badgeStartY + row * 74;
-      if (by + 62 > botY + botH - 16) return;
-      roundRectPath(ctx, bx, by, bW, 62, 18);
-      ctx.fillStyle = 'rgba(255,255,255,0.08)';
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `600 22px ${fontStack}`;
-      ctx.fillText(fitText(ctx, b.title, bW - 30), bx + 18, by + 28);
-      ctx.fillStyle = 'rgba(255,255,255,0.58)';
-      ctx.font = `500 17px ${fontStack}`;
-      ctx.fillText(fitText(ctx, b.subtitle, bW - 30), bx + 18, by + 51);
-    });
+    if (report.badges.length) {
+      const bCols = Math.min(2, report.badges.length);
+      const bW = (contentW - 72 - (bCols - 1) * 18) / bCols;
+      report.badges.slice(0, 4).forEach((b, i) => {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const bx = pad + 36 + col * (bW + 18);
+        const by = badgeStartY + row * 66;
+        if (by + 52 > botY + botH - 16) return;
+        roundRectPath(ctx, bx, by, bW, 52, 14);
+        ctx.fillStyle = theme.chip;
+        ctx.fill();
+        ctx.fillStyle = theme.fg;
+        ctx.font = `700 22px ${fontStack}`;
+        ctx.fillText(fitText(ctx, b.title, bW - 36), bx + 20, by + 34);
+      });
+    }
   } else {
-    // 方形卡片 1080x1080 紧凑排版
-    const bodyY = heroY + heroH + 26;
-    const bodyH = 496;
-    const colGap = 24;
-    const leftW = Math.round(contentW * 0.56);
+    // 方形卡片 1080×1080 紧凑双栏排版
+    const bodyY = heroY + heroH + 24;
+    const bodyH = 516;
+    const colGap = 22;
+    const leftW = Math.round(contentW * 0.57);
     const rightW = contentW - leftW - colGap;
-    drawGlassPanel(ctx, pad, bodyY, leftW, bodyH, 30, style, acInk);
-    drawGlassPanel(ctx, pad + leftW + colGap, bodyY, rightW, bodyH, 30, style, acInk);
+    drawSolidCard(ctx, pad, bodyY, leftW, bodyH, 24, theme);
+    const rx = pad + leftW + colGap;
+    drawSolidCard(ctx, rx, bodyY, rightW, bodyH, 24, theme);
 
-    ctx.fillStyle = 'rgba(255,255,255,0.68)';
-    ctx.font = `600 22px ${fontStack}`;
-    ctx.fillText('TOP TRACKS', pad + 34, bodyY + 46);
+    ctx.fillStyle = theme.muted;
+    ctx.font = `700 21px ${fontStack}`;
+    ctx.fillText('最常聆听', pad + 32, bodyY + 46);
     if (opts.hideTitlesInCard) {
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `600 26px ${fontStack}`;
-      ctx.fillText(`聆听 ${report.uniqueTracks} 首曲目`, pad + 34, bodyY + 180);
-      ctx.fillStyle = 'rgba(255,255,255,0.58)';
-      ctx.font = `500 20px ${fontStack}`;
-      ctx.fillText('隐私模式已隐藏曲名', pad + 34, bodyY + 224);
+      ctx.fillStyle = theme.fg;
+      ctx.font = `700 28px ${fontStack}`;
+      ctx.fillText(`${report.uniqueTracks} 首曲目 · ${report.uniqueArtists} 位歌手`, pad + 32, bodyY + 250);
     } else if (!report.topTracks.length) {
-      ctx.fillStyle = 'rgba(255,255,255,0.52)';
+      ctx.fillStyle = theme.subtle;
       ctx.font = `500 24px ${fontStack}`;
-      ctx.fillText('暂无曲目数据', pad + 34, bodyY + 180);
+      ctx.fillText('暂无曲目记录', pad + 32, bodyY + 250);
     } else {
       report.topTracks.slice(0, 5).forEach((tr, idx) => {
-        const ry = bodyY + 80 + idx * 78;
-        ctx.fillStyle = idx === 0 ? acInk : 'rgba(255,255,255,0.45)';
+        const ry = bodyY + 74 + idx * 84;
+        if (idx > 0) {
+          ctx.fillStyle = theme.border;
+          ctx.fillRect(pad + 32, ry - 6, leftW - 64, 1);
+        }
+        const countStr = `${tr.plays} 次`;
+        ctx.font = `700 22px ${displayStack}`;
+        const countW = ctx.measureText(countStr).width;
+        const maxTitleW = Math.max(100, (pad + leftW - 28) - countW - (pad + 82) - 14);
+        ctx.fillStyle = idx === 0 ? theme.accent : theme.subtle;
+        ctx.font = `800 24px ${displayStack}`;
+        ctx.fillText(`0${idx + 1}`, pad + 32, ry + 34);
+        ctx.fillStyle = theme.fg;
         ctx.font = `700 24px ${fontStack}`;
-        ctx.fillText(`0${idx + 1}`, pad + 34, ry + 28);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `600 23px ${fontStack}`;
-        ctx.fillText(fitText(ctx, tr.title, leftW - 190), pad + 84, ry + 24);
-        ctx.fillStyle = 'rgba(255,255,255,0.58)';
+        ctx.fillText(fitText(ctx, tr.title, maxTitleW), pad + 82, ry + 28);
+        ctx.fillStyle = theme.muted;
         ctx.font = `500 18px ${fontStack}`;
-        ctx.fillText(fitText(ctx, tr.artist || '未知艺人', leftW - 190), pad + 84, ry + 50);
+        ctx.fillText(fitText(ctx, tr.artist || '未知艺人', maxTitleW), pad + 82, ry + 54);
         ctx.textAlign = 'right';
-        ctx.fillStyle = hexToRgba(acInk, 0.95);
-        ctx.font = `700 22px ${fontStack}`;
-        ctx.fillText(`${tr.plays}次`, pad + leftW - 28, ry + 32);
+        ctx.fillStyle = idx === 0 ? theme.accent : theme.muted;
+        ctx.font = `700 22px ${displayStack}`;
+        ctx.fillText(countStr, pad + leftW - 28, ry + 36);
         ctx.textAlign = 'left';
       });
     }
 
-    const rx = pad + leftW + colGap;
-    ctx.fillStyle = 'rgba(255,255,255,0.68)';
-    ctx.font = `600 22px ${fontStack}`;
-    ctx.fillText('最爱歌手与徽章', rx + 30, bodyY + 46);
-    if (!opts.hideTitlesInCard && report.topArtists.length) {
+    ctx.fillStyle = theme.muted;
+    ctx.font = `700 21px ${fontStack}`;
+    ctx.fillText('最爱歌手', rx + 30, bodyY + 46);
+    if (opts.hideTitlesInCard || !report.topArtists.length) {
+      ctx.fillStyle = theme.subtle;
+      ctx.font = `500 21px ${fontStack}`;
+      ctx.fillText(opts.hideTitlesInCard ? '已隐藏' : '暂无记录', rx + 30, bodyY + 136);
+    } else {
       report.topArtists.slice(0, 3).forEach((ar, idx) => {
-        const ay = bodyY + 82 + idx * 54;
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `600 23px ${fontStack}`;
-        ctx.fillText(fitText(ctx, `${idx + 1}. ${ar.artist}`, rightW - 60), rx + 30, ay + 24);
+        const ay = bodyY + 84 + idx * 58;
+        ctx.fillStyle = idx === 0 ? theme.accent : theme.subtle;
+        ctx.font = `800 21px ${displayStack}`;
+        ctx.fillText(`0${idx + 1}`, rx + 30, ay + 24);
+        ctx.fillStyle = theme.fg;
+        ctx.font = `700 23px ${fontStack}`;
+        ctx.fillText(fitText(ctx, ar.artist, rightW - 104), rx + 70, ay + 24);
       });
     }
-    const badges = report.badges.length ? report.badges : [{ title: '本地隐私守护', subtitle: '零云端上报' }];
-    badges.slice(0, 3).forEach((b, idx) => {
-      const by = bodyY + 266 + idx * 70;
-      roundRectPath(ctx, rx + 28, by, rightW - 56, 58, 16);
-      ctx.fillStyle = 'rgba(255,255,255,0.08)';
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `600 20px ${fontStack}`;
-      ctx.fillText(fitText(ctx, b.title, rightW - 88), rx + 44, by + 26);
-      ctx.fillStyle = 'rgba(255,255,255,0.58)';
-      ctx.font = `500 16px ${fontStack}`;
-      ctx.fillText(fitText(ctx, b.subtitle, rightW - 88), rx + 44, by + 48);
-    });
+    if (report.badges.length) {
+      report.badges.slice(0, 3).forEach((b, idx) => {
+        const by = bodyY + 292 + idx * 64;
+        if (by + 50 > bodyY + bodyH - 16) return;
+        roundRectPath(ctx, rx + 28, by, rightW - 56, 50, 14);
+        ctx.fillStyle = theme.chip;
+        ctx.fill();
+        ctx.fillStyle = theme.fg;
+        ctx.font = `700 21px ${fontStack}`;
+        ctx.fillText(fitText(ctx, b.title, rightW - 88), rx + 46, by + 33);
+      });
+    }
   }
 
-  // 7. 底部隐私页脚
+  // 7. 极简右下角日期落款（彻底移除左下角隐私小字）
   const today = new Date();
   const stamp = `${today.getFullYear()}.${String(today.getMonth() + 1).padStart(2, '0')}.${String(today.getDate()).padStart(2, '0')}`;
-  ctx.fillStyle = 'rgba(255,255,255,0.48)';
-  ctx.font = `500 20px ${fontStack}`;
-  ctx.fillText('100% 本地离线生成 · 零云端上报', pad, H - 48);
   ctx.textAlign = 'right';
-  ctx.fillText(`Nckik′s music · ${stamp}`, W - pad, H - 48);
+  ctx.fillStyle = theme.subtle;
+  ctx.font = `600 20px ${displayStack}`;
+  ctx.fillText(`Nckik's music · ${stamp}`, W - pad, H - (aspect === 'square' ? 38 : 54));
   ctx.textAlign = 'left';
 }
 
@@ -910,8 +1018,8 @@ function renderPrivacyPanel() {
   const info = $('#statsPrivacyHint');
   if (info) {
     info.textContent = statsUi.hiddenTracks.size
-      ? `已临时隐藏 ${statsUi.hiddenTracks.size} 首曲目、${statsUi.hiddenSources.size} 个音源（仅影响看板与导出图，不删除原始记录）`
-      : '点选音源或下方榜单右侧隐藏按钮，可在预览和年报分享图中隐藏敏感记录（不删除原数据）';
+      ? `已临时隐藏 ${statsUi.hiddenTracks.size} 首曲目、${statsUi.hiddenSources.size} 个音源（仅影响看板与报告，不删除原记录）`
+      : '点选音源或下方榜单隐藏按钮，可在看板和报告中隐藏敏感记录';
   }
   const resetBtn = $('#btnStatsPrivacyReset');
   if (resetBtn) resetBtn.hidden = statsUi.hiddenTracks.size === 0 && statsUi.hiddenSources.size === 0;
@@ -921,21 +1029,23 @@ function renderDashboardPane(report) {
   $('#statsPersona').textContent = report.persona;
   $('#statsRangeSummary').textContent = report.totalPlays
     ? `${STATS_RANGES_LABEL[report.range]}${report.range === 'year' ? ' ' + report.year : ''} · 活跃 ${report.activeDays} 天 · 跨 ${report.sources.length} 个音源`
-    : '单曲收听满 30 秒或 50% 后自动累计，100% 存储在本机';
+    : '播放曲目后自动累计';
 
   $('#stTotalTime').textContent = statsCore.formatDurationText(report.totalSec);
   $('#stTotalPlays').textContent = `${report.totalPlays} 次`;
   $('#stTotalSub').textContent = `${report.uniqueTracks} 首曲目 · ${report.uniqueArtists} 位歌手`;
+  const playsSub = $('#stPlaysSub');
+  if (playsSub) playsSub.textContent = `活跃 ${report.activeDays} 天`;
   $('#stStreak').textContent = `${report.currentStreak} 天`;
-  $('#stStreakSub').textContent = `最长连续 ${report.longestStreak} 天`;
+  $('#stStreakSub').textContent = `最长 ${report.longestStreak} 天`;
   $('#stHiRes').textContent = `${Math.round(report.hiResRatio * 100)}%`;
-  $('#stHiResSub').textContent = `无损占比 ${Math.round(report.losslessRatio * 100)}%`;
+  $('#stHiResSub').textContent = `无损 ${Math.round(report.losslessRatio * 100)}%`;
 
   const badgesEl = $('#statsBadges');
   if (badgesEl) {
     badgesEl.innerHTML = report.badges.length
       ? report.badges.map(b => `<div class="stats-badge"><strong>${esc(b.title)}</strong><span>${esc(b.subtitle)}</span></div>`).join('')
-      : '<div class="stats-badge dim"><strong>100% 本地隐私</strong><span>零云端上报 · 离线生成</span></div>';
+      : '';
   }
 
   // 音源分布
@@ -975,7 +1085,7 @@ function renderDashboardPane(report) {
               <div class="stats-rank-s">${esc(tr.artist || '未知艺人')} · ${esc(STATS_SOURCE_LABELS[tr.source] || tr.source)}</div>
             </div>
             <span class="stats-rank-v">${tr.plays} 次 · ${esc(statsCore.formatDurationText(tr.sec))}</span>
-            <button type="button" class="ghost mini stats-hide-btn" data-hide-track="${esc(tr.trackKey)}" title="在统计与年报中隐藏此曲">隐藏</button>
+            <button type="button" class="ghost mini stats-hide-btn" data-hide-track="${esc(tr.trackKey)}" title="在统计与报告中隐藏此曲">隐藏</button>
           </div>`).join('')
         : '<div class="stats-empty">暂无曲目榜单</div>';
     } else if (statsUi.rankTab === 'artists') {
@@ -1020,6 +1130,8 @@ function renderCardPane(report) {
     btn.classList.toggle('on', on);
     btn.setAttribute('aria-pressed', String(on));
   }
+  const lblSrc = $('#lblCardHideSources');
+  if (lblSrc) lblSrc.hidden = statsUi.cardAspect !== 'portrait';
   const chkSrc = $('#chkCardHideSources');
   const chkTitle = $('#chkCardHideTitles');
   if (chkSrc) chkSrc.checked = statsUi.hideSourcesInCard;
@@ -1042,13 +1154,18 @@ async function openStatsModal(initialMode = 'dashboard') {
   if (!modal) return;
   closePops();
   statsUi.mode = initialMode;
-  if (initialMode === 'card' && !statsUi.loaded) statsUi.range = 'year';
-  // 首次打开若当前玻璃材质是 liquid，默认年报也对齐液态玻璃！
-  if (!statsUi.loaded) {
-    statsUi.cardStyle = (S.settings?.glassStyle === 'liquid') ? 'liquid' : 'frosted';
+  if (initialMode === 'card' && !statsUi.openedOnce) statsUi.range = 'year';
+  // 首次打开按当前明暗色调默认选白色或黑色纯色报告（独立于启动时后台 loadListeningStats）
+  if (!statsUi.cardStyleInitialized) {
+    statsUi.cardStyle = readThemePalette().isLight ? 'white' : 'black';
+    statsUi.cardStyleInitialized = true;
   }
+  statsUi.openedOnce = true;
   await loadListeningStats();
-  if (!modal.open) modal.showModal();
+  if (!modal.open) {
+    modal.showModal();
+    modal.focus({ preventScroll: true });
+  }
   renderStatsModal();
 }
 
@@ -1081,7 +1198,11 @@ function bindStatsUi() {
     btn.onclick = () => { statsUi.rankTab = btn.dataset.rank; renderStatsModal(); };
   }
   for (const btn of $$('#statsCardStyleSeg button')) {
-    btn.onclick = () => { statsUi.cardStyle = btn.dataset.style; renderStatsModal(); };
+    btn.onclick = () => {
+      statsUi.cardStyle = btn.dataset.style;
+      statsUi.cardStyleInitialized = true;
+      renderStatsModal();
+    };
   }
   for (const btn of $$('#statsCardAspectSeg button')) {
     btn.onclick = () => { statsUi.cardAspect = btn.dataset.aspect; renderStatsModal(); };
@@ -1104,7 +1225,7 @@ function bindStatsUi() {
     const key = e.target.closest('[data-hide-track]')?.dataset.hideTrack;
     if (!key) return;
     statsUi.hiddenTracks.add(key);
-    toast('已在看板与年报中隐藏该曲目');
+    toast('已在统计与报告中隐藏该曲目');
     renderStatsModal();
   };
 
@@ -1143,8 +1264,8 @@ function bindStatsUi() {
     const res = await window.api.saveStatsImage({ dataUrl: canvas.toDataURL('image/png'), fileName });
     if (res?.canceled) return;
     if (res?.ok) {
-      $('#statsCardStatus').textContent = '已保存高清分享图：' + res.filePath.split(/[\\/]/).pop();
-      toast('年报分享图已保存');
+      $('#statsCardStatus').textContent = '已保存高清报告：' + res.filePath.split(/[\\/]/).pop();
+      toast('听歌报告已保存');
     } else {
       $('#statsCardStatus').textContent = '保存失败：' + (res?.error || '未知错误');
     }
@@ -1198,6 +1319,7 @@ function bindStatsUi() {
 window.__statsApi = {
   buildStatsReport,
   renderShareCardCanvas,
+  allocateSourceBarWidths,
   openStatsModal,
   loadListeningStats,
   startStatsSession,

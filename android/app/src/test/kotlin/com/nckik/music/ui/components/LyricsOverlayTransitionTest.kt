@@ -68,4 +68,21 @@ class LyricsOverlayTransitionTest {
         assertEquals(rendered, wipe.drawProgress(null, 1.0), 0f)
         assertEquals(1.6f, wipe.drawProgress(.2, 1.0), 1e-5f)
     }
+
+    @Test
+    fun inactiveLyricRowsReceiveProgressiveBlurIncludingNextLine() {
+        // 激活句、手动浏览态、低动效与模糊倍率 0 时均为零模糊
+        assertEquals(0f, lyricRowBlurDp(selected = true, browsing = false, lowMotion = false, distance = 0, blurScale = 1f), 1e-5f)
+        assertEquals(0f, lyricRowBlurDp(selected = false, browsing = true, lowMotion = false, distance = 1, blurScale = 1f), 1e-5f)
+        assertEquals(0f, lyricRowBlurDp(selected = false, browsing = false, lowMotion = true, distance = 1, blurScale = 1f), 1e-5f)
+        assertEquals(0f, lyricRowBlurDp(selected = false, browsing = false, lowMotion = false, distance = 1, blurScale = 0f), 1e-5f)
+
+        // 紧邻下一句（distance = 1）在默认倍率下具备清晰可见的柔和景深模糊，且随距离递增
+        val nextLine = lyricRowBlurDp(selected = false, browsing = false, lowMotion = false, distance = 1, blurScale = 1f)
+        val secondLine = lyricRowBlurDp(selected = false, browsing = false, lowMotion = false, distance = 2, blurScale = 1f)
+        val farLine = lyricRowBlurDp(selected = false, browsing = false, lowMotion = false, distance = 4, blurScale = 1f)
+        assertTrue("下一句应有可见模糊: $nextLine", nextLine >= 0.8f)
+        assertTrue("模糊应随距离递增: $nextLine < $secondLine < $farLine", nextLine < secondLine && secondLine < farLine)
+        assertTrue("高倍率下不应超过上限 4.5dp", lyricRowBlurDp(false, false, false, 4, 1.5f) <= 4.5f)
+    }
 }

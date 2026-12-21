@@ -53,7 +53,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -86,7 +85,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class StatsSheetTab(val label: String) { Dashboard("数据看板"), Card("视觉年报") }
+private enum class StatsSheetTab(val label: String) { Dashboard("数据看板"), Card("听歌报告") }
 private enum class StatsRankTab(val id: String, val label: String) {
     Tracks("tracks", "曲目"), Artists("artists", "歌手"), Albums("albums", "专辑"),
 }
@@ -114,7 +113,7 @@ fun StatsReportSheet(
     var hiddenSources by remember { mutableStateOf(emptySet<String>()) }
 
     var cardStyleId by rememberSaveable {
-        mutableStateOf(if (tokens.isLiquidGlass) StatsCardStyle.Liquid.id else StatsCardStyle.Frosted.id)
+        mutableStateOf(if (tokens.isDark) StatsCardStyle.Black.id else StatsCardStyle.White.id)
     }
     var cardAspectId by rememberSaveable { mutableStateOf(StatsCardAspect.Portrait.id) }
     var hideSourcesInCard by rememberSaveable { mutableStateOf(false) }
@@ -149,14 +148,14 @@ fun StatsReportSheet(
         )
     }
 
-    val cardStyle = StatsCardStyle.entries.firstOrNull { it.id == cardStyleId } ?: StatsCardStyle.Frosted
+    val cardStyle = StatsCardStyle.entries.firstOrNull { it.id == cardStyleId } ?: StatsCardStyle.White
     val cardAspect = StatsCardAspect.entries.firstOrNull { it.id == cardAspectId } ?: StatsCardAspect.Portrait
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     DisposableEffect(Unit) {
         onDispose { previewBitmap?.recycle() }
     }
-    LaunchedEffect(tab, report, cardStyle, cardAspect, hideSourcesInCard, hideTitlesInCard, tokens.ac, tokens.acInk, customTypeface) {
+    LaunchedEffect(tab, report, cardStyle, cardAspect, hideSourcesInCard, hideTitlesInCard, customTypeface) {
         if (tab != StatsSheetTab.Card) return@LaunchedEffect
         val rendered = withContext(Dispatchers.Default) {
             StatsCardExporter.renderBitmap(
@@ -166,8 +165,6 @@ fun StatsReportSheet(
                     aspect = cardAspect,
                     hideSources = hideSourcesInCard,
                     hideTitles = hideTitlesInCard,
-                    accentArgb = tokens.ac.toArgb(),
-                    accentInkArgb = tokens.acInk.toArgb(),
                     typeface = customTypeface,
                 ),
             )
@@ -196,10 +193,9 @@ fun StatsReportSheet(
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GlassBadge("100% 本地离线 · 零云端上报", tinted = true)
                     val hiddenTotal = hiddenTracks.size + hiddenSources.size
                     GlassTextButton(onClick = { privacyExpanded = !privacyExpanded }) {
                         Text(if (hiddenTotal > 0) "隐私筛选 ($hiddenTotal)" else "隐私筛选")
@@ -271,7 +267,7 @@ fun StatsReportSheet(
                         onRankTab = { rankTab = it },
                         onHideTrack = { key ->
                             hiddenTracks = hiddenTracks + key
-                            onNotify("已在统计与年报中隐藏该曲目")
+                            onNotify("已在统计与报告中隐藏该曲目")
                         },
                         onSwitchToCard = { tab = StatsSheetTab.Card },
                     )
@@ -301,8 +297,6 @@ fun StatsReportSheet(
                                                 aspect = cardAspect,
                                                 hideSources = hideSourcesInCard,
                                                 hideTitles = hideTitlesInCard,
-                                                accentArgb = tokens.ac.toArgb(),
-                                                accentInkArgb = tokens.acInk.toArgb(),
                                                 typeface = customTypeface,
                                             ),
                                         )
@@ -317,7 +311,7 @@ fun StatsReportSheet(
                                     if (shareAfter) {
                                         StatsCardExporter.shareImage(context, uri)
                                     } else {
-                                        onNotify("高清年报已保存到相册 Pictures/NckikMusic")
+                                        onNotify("高清听歌报告已保存到相册 Pictures/NckikMusic")
                                     }
                                 } catch (e: Exception) {
                                     onNotify("导出失败：${e.message ?: "请检查存储空间"}")
@@ -369,7 +363,7 @@ private fun DashboardContent(
             }
             GlassButton(onClick = onSwitchToCard, modifier = Modifier.padding(top = 4.dp)) {
                 Icon(NckikIcons.Share, null, Modifier.size(16.dp))
-                Text("  生成毛玻璃 / 液态玻璃视觉年报")
+                Text("  生成听歌报告图")
             }
         }
     }
@@ -378,24 +372,24 @@ private fun DashboardContent(
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
         KpiCard("累计时长", ListeningStats.formatDurationText(report.totalSec),
             "${report.uniqueTracks} 曲 · ${report.uniqueArtists} 歌手", Modifier.weight(1f))
-        KpiCard("有效播放", "${report.totalPlays} 次", "≥ 30 秒或 ≥ 50%", Modifier.weight(1f))
+        KpiCard("有效播放", "${report.totalPlays} 次", "活跃 ${report.activeDays} 天", Modifier.weight(1f))
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
-        KpiCard("连续听歌", "${report.currentStreak} 天", "最长连续 ${report.longestStreak} 天", Modifier.weight(1f))
+        KpiCard("连续听歌", "${report.currentStreak} 天", "最长 ${report.longestStreak} 天", Modifier.weight(1f))
         KpiCard("Hi-Res 占比", "${(report.hiResRatio * 100.0).roundToInt()}%",
-            "无损占比 ${(report.losslessRatio * 100.0).roundToInt()}%", Modifier.weight(1f))
+            "无损 ${(report.losslessRatio * 100.0).roundToInt()}%", Modifier.weight(1f))
     }
 
     // 24 小时时段分布曲线（Compose 原生 Canvas）
     GlassSection(
         "24 小时听歌节律",
-        if (report.peakHour >= 0) "峰值时段 ${report.peakHour.toString().padStart(2, '0')}:00" else "暂无分布",
+        if (report.peakHour >= 0) "峰值 ${report.peakHour.toString().padStart(2, '0')}:00" else null,
     ) {
         HourlyCurveCanvas(report, Modifier.fillMaxWidth().height(132.dp))
     }
 
     // 12 周听歌热力图（Compose 原生 Canvas）
-    GlassSection("近 12 周活跃热力图", "颜色越深表示当日收听时长越长") {
+    GlassSection("近 12 周活跃热力图") {
         HeatmapGridCanvas(report, Modifier.fillMaxWidth().height(126.dp))
     }
 
@@ -531,35 +525,38 @@ private fun HourlyCurveCanvas(report: ListeningStats.StatsReport, modifier: Modi
             val padB = 6.dp.toPx()
             val cw = size.width - padH * 2f
             val ch = size.height - padT - padB
+            if (cw <= 0f || ch <= 0f || report.hourly.size < 2) return@Canvas
             val maxSec = max(1L, report.hourly.maxOfOrNull { it.sec } ?: 1L)
 
             for (i in 0..3) {
                 val y = padT + ch * i / 3f
                 drawLine(gridColor, Offset(padH, y), Offset(size.width - padH, y), strokeWidth = 1f)
             }
+            val n = report.hourly.size
             val pts = report.hourly.mapIndexed { i, b ->
-                Offset(padH + cw * i / 23f, padT + ch - (b.sec.toFloat() / maxSec) * ch * 0.9f)
+                Offset(padH + cw * i / (n - 1).toFloat(), padT + ch - (b.sec.toFloat() / maxSec) * ch * 0.9f)
+            }
+            val dx = pts[1].x - pts[0].x
+            val ys = FloatArray(n) { pts[it].y }
+            val m = StatsCardExporter.computeMonotoneTangents(ys, dx)
+            val step = dx / 3f
+            val stroke = Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 0 until n - 1) {
+                    cubicTo(
+                        pts[i].x + step, pts[i].y + m[i] * step,
+                        pts[i + 1].x - step, pts[i + 1].y - m[i + 1] * step,
+                        pts[i + 1].x, pts[i + 1].y,
+                    )
+                }
             }
             val area = Path().apply {
-                moveTo(pts[0].x, padT + ch)
-                lineTo(pts[0].x, pts[0].y)
-                for (i in 0 until 23) {
-                    val mid = Offset((pts[i].x + pts[i + 1].x) / 2f, (pts[i].y + pts[i + 1].y) / 2f)
-                    quadraticTo(pts[i].x, pts[i].y, mid.x, mid.y)
-                }
-                lineTo(pts[23].x, pts[23].y)
-                lineTo(pts[23].x, padT + ch)
+                addPath(stroke)
+                lineTo(pts.last().x, padT + ch)
+                lineTo(pts.first().x, padT + ch)
                 close()
             }
             drawPath(area, Brush.verticalGradient(listOf(accent.copy(alpha = .42f), accent.copy(alpha = .02f)), padT, padT + ch))
-            val stroke = Path().apply {
-                moveTo(pts[0].x, pts[0].y)
-                for (i in 0 until 23) {
-                    val mid = Offset((pts[i].x + pts[i + 1].x) / 2f, (pts[i].y + pts[i + 1].y) / 2f)
-                    quadraticTo(pts[i].x, pts[i].y, mid.x, mid.y)
-                }
-                lineTo(pts[23].x, pts[23].y)
-            }
             drawPath(stroke, accent, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             if (report.peakHour in 0..23 && report.totalPlays > 0) {
                 val pk = pts[report.peakHour]
@@ -631,10 +628,10 @@ private fun ShareCardContent(
     val tokens = LocalNckikTheme.current
     GlassSection("风格与画幅") {
         GlassChoiceRow(
-            title = "视觉风格",
+            title = "报告风格",
             current = style.id,
             options = StatsCardStyle.entries.map { it.id to it.label },
-            columns = 3,
+            columns = 2,
         ) { picked -> onStyle(StatsCardStyle.entries.first { it.id == picked }) }
         GlassChoiceRow(
             title = "画幅尺寸",
@@ -642,8 +639,10 @@ private fun ShareCardContent(
             options = StatsCardAspect.entries.map { it.id to it.label },
             columns = 2,
         ) { picked -> onAspect(StatsCardAspect.entries.first { it.id == picked }) }
-        SwitchRow("隐藏音源分布条", hideSources, onHideSources)
-        SwitchRow("隐藏具体曲名与歌手名", hideTitles, onHideTitles)
+        if (aspect == StatsCardAspect.Portrait) {
+            SwitchRow("隐藏音源分布", hideSources, onHideSources)
+        }
+        SwitchRow("隐藏曲名与歌手", hideTitles, onHideTitles)
     }
 
     Box(
@@ -656,12 +655,12 @@ private fun ShareCardContent(
         if (preview != null) {
             Image(
                 bitmap = preview.asImageBitmap(),
-                contentDescription = "视觉年报预览",
+                contentDescription = "听歌报告预览",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth(if (aspect == StatsCardAspect.Portrait) 0.72f else 0.92f)
                     .aspectRatio(aspect.width.toFloat() / aspect.height.toFloat())
-                    .clip(RoundedCornerShape(14.dp)),
+                    .clip(RoundedCornerShape(10.dp)),
             )
         } else {
             Box(Modifier.height(260.dp), contentAlignment = Alignment.Center) {
@@ -681,9 +680,4 @@ private fun ShareCardContent(
             enabled = !exporting,
         ) { Text("保存并分享") }
     }
-    Text(
-        "100% 本地离线渲染 ${aspect.width}×${aspect.height} 高清 PNG，绝不上传任何图片或记录。",
-        style = MaterialTheme.typography.bodySmall,
-        color = tokens.ctl,
-    )
 }

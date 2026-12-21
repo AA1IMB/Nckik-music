@@ -53,9 +53,11 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
@@ -126,6 +128,33 @@ internal fun lyricUnsungAlpha(highlight: Float, rowOpacity: Float): Float {
     if (h == 0f) return 1f
     // 已唱与未唱的屏幕亮度差为 0.44 * h。直接跟随实际行透明度，距离变化时无需重算退场终点。
     return 1f - .44f * h / maxOf(h, rowOpacity)
+}
+
+internal fun lyricRowBlurDp(
+    selected: Boolean,
+    browsing: Boolean,
+    lowMotion: Boolean,
+    distance: Int,
+    blurScale: Float,
+): Float {
+    if (selected || browsing || lowMotion || blurScale <= 0f || distance <= 0) return 0f
+    // 与设置页预览及桌面端非激活行景深一致：紧邻句清晰柔和虚化，远处渐进加深。
+    return ((0.85f + (distance - 1).coerceAtLeast(0) * 0.55f) * blurScale).coerceIn(0f, 4.5f)
+}
+
+// 按 0.25px 步进复用 BlurEffect，在 graphicsLayer 绘制阶段按需取用，避免动画期间触发重组或反复分配。
+private class RowBlurEffectCache {
+    private val cache = HashMap<Int, BlurEffect>(32)
+
+    fun effectFor(radiusPx: Float): BlurEffect? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val quarterPx = (radiusPx * 4f).roundToInt()
+        if (quarterPx < 2) return null
+        return cache.getOrPut(quarterPx) {
+            val px = quarterPx / 4f
+            BlurEffect(px, px, TileMode.Decal)
+        }
+    }
 }
 
 private val interludeEnter = expandVertically(
@@ -253,6 +282,7 @@ fun LyricsStream(
         }
         val useEdgeShader = Build.VERSION.SDK_INT >= 33 && !lowMotion
         val edgeCache = if (useEdgeShader) remember { ProgressiveEdgeEffectCache() } else null
+        val rowBlurCache = if (Build.VERSION.SDK_INT >= 31 && !lowMotion) remember { RowBlurEffectCache() } else null
         val density = LocalDensity.current
         val edgeFadePx = with(density) { 40.dp.toPx() }
         val edgeBlurPx = with(density) { 5.dp.toPx() } * tokens.blurScale
@@ -339,6 +369,10 @@ fun LyricsStream(
                 val highlight = if (lowMotion) rememberUpdatedState(targetHighlight) else animateFloatAsState(
                     targetHighlight, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "逐字高亮透明度",
                 )
+                val targetBlurDp = lyricRowBlurDp(selected, browsing, lowMotion, distance, tokens.blurScale)
+                val blurDp = if (lowMotion) rememberUpdatedState(0f) else animateFloatAsState(
+                    targetBlurDp, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing), label = "歌词行模糊",
+                )
                 val nextTime = lines.getOrNull(index + 1)?.t ?: (clipStartSec + durationSec)
                 val rowLayout = remember { LyricCoordinates() }
                 val seekToLine by rememberUpdatedState {
@@ -367,7 +401,6 @@ fun LyricsStream(
                                 true
                             }
                         }
-                        .padding(vertical = NckikSpacing.sm)
                         .graphicsLayer {
                             transformOrigin = TransformOrigin(0f, .5f)
                             val factor = scale?.value ?: 1f
@@ -376,11 +409,16 @@ fun LyricsStream(
                             alpha = opacity.value
                             val h = highlight.value
                             translationY = if (lowMotion) 0f else (-2).dp.toPx() * h
-                            // 复用行图层隔离文字遮罩。模糊只在列表边缘应用，避免逐行更换嵌套的渲染效果。
+                            clip = false
+                            // 绘制阶段读取并复用量化的 BlurEffect，零重组同时保留逐字遮罩行图层连续性。
+                            val rowBlur = rowBlurCache?.effectFor(blurDp.value.dp.toPx())
+                            renderEffect = rowBlur
                             compositingStrategy = if (!lowMotion && (selected || h > HighlightThreshold)) {
                                 CompositingStrategy.Offscreen
                             } else CompositingStrategy.ModulateAlpha
-                        },
+                        }
+                        // 将垂直留白留在模糊图层内部，避免离屏 BlurEffect 裁剪大字号或译文上下边缘。
+                        .padding(vertical = NckikSpacing.sm),
                     verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
                 ) {
                     LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, lyricStyle, highlight, opacity)

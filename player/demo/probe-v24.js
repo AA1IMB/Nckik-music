@@ -105,26 +105,84 @@ async function run() {
   check('一键恢复全部隐私筛选', await js("$('#stTotalPlays').textContent.includes('7')"));
   await click('#btnStatsPrivacy');
 
-  // 4. 切换视觉年报（液态玻璃 1080x1920 + 方形 1080x1080 + 导出高清 PNG）
+  // 4. 切换听歌报告（深色启动首次打开默认黑色，仅保留白色与黑色两种纯色风格）
   await click('#statsModeSeg [data-mode="card"]');
-  await click('#statsCardStyleSeg [data-style="liquid"]');
+  check('深色主题启动后首次打开报告默认选中黑色', await js(`
+    $('#statsCardStyleSeg [data-style="black"]').classList.contains('on')
+  `));
+  check('报告风格仅保留白色与黑色两种选项', await js(`
+    [...$$('#statsCardStyleSeg button')].map(b => b.dataset.style).join(',') === 'white,black'
+  `));
+  check('极端音源比例 [0.998, 0.001, 0.001] 分布条无负宽且总宽精确', await js(`(() => {
+    const w = window.__statsApi.allocateSourceBarWidths([0.998, 0.001, 0.001], 864, 8);
+    const sum = w.reduce((a, b) => a + b, 0);
+    return w.length === 3 && w.every(x => x >= 7.99) && Math.abs(sum - 864) < 0.05;
+  })()`));
+  await click('#statsCardStyleSeg [data-style="white"]');
   await click('#statsCardAspectSeg [data-aspect="portrait"]');
   await sleep(200);
-  check('竖版液态玻璃年报离屏画布分辨率 1080×1920', await js("$('#statsShareCanvas').width === 1080 && $('#statsShareCanvas').height === 1920"));
-  await capture('win-v24-card-liquid.png');
+  check('竖版白色纯色报告分辨率 1080×1920 且四角底色为纯色 #f6f4ec', await js(`(() => {
+    const c = $('#statsShareCanvas');
+    if (c.width !== 1080 || c.height !== 1920) return false;
+    const ctx = c.getContext('2d');
+    const corners = [[4,4],[1075,4],[4,1915],[1075,1915]].map(([x,y]) => [...ctx.getImageData(x,y,1,1).data].slice(0,3).join(','));
+    return corners.every(px => px === '246,244,236');
+  })()`));
+  await capture('win-v24-card-white.png');
 
   const pngOut = path.join(root, 'annual-report.png');
   const saveRes = await js(`window.api.saveStatsImage({ dataUrl: $('#statsShareCanvas').toDataURL('image/png'), filePath: ${JSON.stringify(pngOut)} })`);
-  check('高清 PNG 年报导出成功且非空', saveRes?.ok === true && fs.existsSync(pngOut) && fs.statSync(pngOut).size > 20000, saveRes);
+  check('高清 PNG 报告导出成功且非空', saveRes?.ok === true && fs.existsSync(pngOut) && fs.statSync(pngOut).size > 20000, saveRes);
 
   await click('#statsCardAspectSeg [data-aspect="square"]');
-  await click('#statsCardStyleSeg [data-style="frosted"]');
+  await click('#statsCardStyleSeg [data-style="black"]');
   await sleep(150);
-  check('方形毛玻璃年报离屏画布分辨率 1080×1080', await js("$('#statsShareCanvas').width === 1080 && $('#statsShareCanvas').height === 1080"));
-  await capture('win-v24-card-square.png');
+  check('方形报告自动隐藏无效的音源分布开关', await js("$('#lblCardHideSources').hidden === true && getComputedStyle($('#lblCardHideSources')).display === 'none'"));
+  check('方形黑色纯色报告分辨率 1080×1080 且四角底色为纯色 #111115', await js(`(() => {
+    const c = $('#statsShareCanvas');
+    if (c.width !== 1080 || c.height !== 1080) return false;
+    const ctx = c.getContext('2d');
+    const corners = [[4,4],[1075,4],[4,1075],[1075,1075]].map(([x,y]) => [...ctx.getImageData(x,y,1,1).data].slice(0,3).join(','));
+    return corners.every(px => px === '17,17,21');
+  })()`));
+  await capture('win-v24-card-black-square.png');
+
+  await click('#statsModeSeg [data-mode="dashboard"]');
+  await js("S.settings.theme = 'light'; applyTheme();");
+  await sleep(220);
+  check('浅色主题下听歌统计弹层背景清晰不透明且无冗余隐私角标', await js(`(() => {
+    const bg = getComputedStyle($('#statsModal')).backgroundColor;
+    const probe = document.createElement('canvas');
+    probe.width = 1; probe.height = 1;
+    const pctx = probe.getContext('2d');
+    pctx.fillStyle = bg;
+    pctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = pctx.getImageData(0, 0, 1, 1).data;
+    return r > 220 && g > 220 && b > 220 && a >= 215 && !document.querySelector('.stats-privacy-pill');
+  })()`));
+  await capture('win-v24-dashboard-light.png');
 
   await click('#btnStatsClose');
   await wait('统计窗口已关闭', "!$('#statsModal').open");
+
+  // 4b. 验证浅色模式下 PEQ 开关按钮无多余边框且几何准确
+  await click('#btnSet');
+  await js("showSettingsPane('secPlay')");
+  await sleep(420);
+  const swPeqInfo = await js(`(() => {
+    const sw = $('#swPeq');
+    const cs = getComputedStyle(sw);
+    const r = sw.getBoundingClientRect();
+    return { borderTop: cs.borderTopWidth, paddingLeft: cs.paddingLeft, w: Math.round(r.width), h: Math.round(r.height) };
+  })()`);
+  check('PEQ 开关按钮无默认浏览器边框且尺寸精确',
+    swPeqInfo.borderTop === '0px' && swPeqInfo.paddingLeft === '0px' && swPeqInfo.w === 40 && swPeqInfo.h === 23,
+    swPeqInfo);
+  await js("$('#swPeq').scrollIntoView({ block: 'center' })");
+  await sleep(120);
+  await capture('win-v24-peq-switch-light.png');
+  await js("closeDrawers(); S.settings.theme = 'dark'; applyTheme();");
+  await sleep(150);
 
   // 5. 校验备份导出包含听歌统计且合并幂等，以及设置存储页清空流程
   const backupFile = path.join(root, 'export.nckik-backup.json');

@@ -1,71 +1,88 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""生成应用图标：白色背景 + 正红色大写 N，字形居中、四边留白均衡。
+"""生成应用图标：纯白背景（#FFFFFF）+ 正红色（#E31E24）粗马克笔手写风格大写 N。
 
 输出：
-  player/build/icon.png        512×512（窗口图标 / 预览）
-  player/build/icon.ico        含 16/32/48/256 四种尺寸（安装包与 exe 图标）
+  player/build/icon.png          512×512（窗口图标 / 托盘 / 预览）
+  player/build/icon.ico          含 16/32/48/256 四种尺寸（安装包与 exe 图标）
   player/build/icon-preview.png  多尺寸拼版预览（自检用）
 
-只依赖 Pillow。字体优先用系统里的粗体无衬线（Arial Bold / Segoe UI Bold）。
+只依赖 Pillow，采用与 Android 启动图标一致的闭合三次贝塞尔矢量路径（4× 超采样抗锯齿），
+不依赖系统字体，跨机器生成结果完全一致。
 """
 import os
 import sys
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', 'build'))
 os.makedirs(OUT, exist_ok=True)
 
 RED = (227, 30, 36)          # 正红（#E31E24）
-WHITE = (255, 255, 255)
-CANVAS = 1024                # 内部渲染尺寸，最后按需缩小
-MARGIN = 0.14                # 左右留白占画布比例（上下按字形实际包围盒再配平）
+WHITE = (255, 255, 255)      # 纯白（#FFFFFF）
+CANVAS = 1024                # 主渲染尺寸
+SUPERSAMPLE = 4              # 4× 超采样抗锯齿
+MARGIN = 0.14                # 四边安全留白比例（字高占画布 72%）
 
-FONT_CANDIDATES = [
-    r'C:\Windows\Fonts\arialbd.ttf',
-    r'C:\Windows\Fonts\segoeuib.ttf',
-    r'C:\Windows\Fonts\seguisb.ttf',
-    r'C:\Windows\Fonts\arial.ttf',
-]
+# 归一化手写 N 闭合三次贝塞尔轮廓（以视觉重心 (0, 0) 为原点，总高 = 1.0）
+# 与 android/app/src/main/res/drawable/ic_launcher_foreground.xml 共用同一套矢量定义
+HANDWRITTEN_N_CUBICS = (
+    ((0.14680, 0.14017), (0.15998, 0.04977), (0.17157, -0.04096), (0.18417, -0.13146)),
+    ((0.18417, -0.13146), (0.19307, -0.19536), (0.20195, -0.25926), (0.21111, -0.32313)),
+    ((0.21111, -0.32313), (0.21655, -0.36101), (0.21952, -0.40621), (0.23245, -0.44203)),
+    ((0.23245, -0.44203), (0.23696, -0.45454), (0.24324, -0.46698), (0.25239, -0.47677)),
+    ((0.25239, -0.47677), (0.28527, -0.51189), (0.35183, -0.50898), (0.38272, -0.47259)),
+    ((0.38272, -0.47259), (0.39734, -0.45536), (0.40149, -0.43425), (0.40050, -0.41224)),
+    ((0.40050, -0.41224), (0.39918, -0.38327), (0.39239, -0.35315), (0.38734, -0.32456)),
+    ((0.38734, -0.32456), (0.37893, -0.27689), (0.37120, -0.22916), (0.36399, -0.18130)),
+    ((0.36399, -0.18130), (0.33955, -0.01915), (0.32046, 0.14387), (0.29557, 0.30586)),
+    ((0.29557, 0.30586), (0.28694, 0.36201), (0.28415, 0.42448), (0.22284, 0.44774)),
+    ((0.22284, 0.44774), (0.21271, 0.45159), (0.20222, 0.45362), (0.19143, 0.45454)),
+    ((0.19143, 0.45454), (0.17788, 0.45570), (0.16458, 0.45508), (0.15153, 0.45100)),
+    ((0.15153, 0.45100), (0.10303, 0.43585), (0.07493, 0.37069), (0.05158, 0.32937)),
+    ((0.05158, 0.32937), (0.00156, 0.24085), (-0.04226, 0.14739), (-0.08549, 0.05537)),
+    ((-0.08549, 0.05537), (-0.10716, 0.00923), (-0.12822, -0.03752), (-0.15115, -0.08304)),
+    ((-0.15115, -0.08304), (-0.15379, -0.08620), (-0.15642, -0.08937), (-0.15905, -0.09253)),
+    ((-0.15905, -0.09253), (-0.17381, -0.00506), (-0.18461, 0.08305), (-0.19585, 0.17102)),
+    ((-0.19585, 0.17102), (-0.20370, 0.23238), (-0.21016, 0.29384), (-0.21764, 0.35523)),
+    ((-0.21764, 0.35523), (-0.22192, 0.39036), (-0.22493, 0.44275), (-0.24826, 0.47076)),
+    ((-0.24826, 0.47076), (-0.28045, 0.50942), (-0.35428, 0.50760), (-0.38340, 0.46606)),
+    ((-0.38340, 0.46606), (-0.39895, 0.44388), (-0.39990, 0.41431), (-0.39751, 0.38833)),
+    ((-0.39751, 0.38833), (-0.37722, 0.16734), (-0.33741, -0.05493), (-0.30529, -0.27462)),
+    ((-0.30529, -0.27462), (-0.29730, -0.32931), (-0.29543, -0.41366), (-0.23215, -0.43299)),
+    ((-0.23215, -0.43299), (-0.21918, -0.43696), (-0.20567, -0.43743), (-0.19222, -0.43678)),
+    ((-0.19222, -0.43678), (-0.17639, -0.43602), (-0.15975, -0.43301), (-0.14510, -0.42683)),
+    ((-0.14510, -0.42683), (-0.13238, -0.42147), (-0.12152, -0.41425), (-0.11286, -0.40339)),
+    ((-0.11286, -0.40339), (-0.09035, -0.37516), (-0.07300, -0.32909), (-0.05807, -0.29575)),
+    ((-0.05807, -0.29575), (-0.01304, -0.19515), (0.03051, -0.09400), (0.07722, 0.00586)),
+    ((0.07722, 0.00586), (0.09810, 0.05051), (0.11937, 0.09990), (0.14680, 0.14017)),
+)
 
 
-def load_font(size):
-    for p in FONT_CANDIDATES:
-        if os.path.exists(p):
-            return ImageFont.truetype(p, size)
-    raise SystemExit('找不到可用的字体（试过 %s）' % ', '.join(FONT_CANDIDATES))
+def sample_cubic(p0, p1, p2, p3, steps=40):
+    pts = []
+    for i in range(steps):
+        u = i / steps
+        t = 1.0 - u
+        x = (t ** 3) * p0[0] + 3 * (t ** 2) * u * p1[0] + 3 * t * (u ** 2) * p2[0] + (u ** 3) * p3[0]
+        y = (t ** 3) * p0[1] + 3 * (t ** 2) * u * p1[1] + 3 * t * (u ** 2) * p2[1] + (u ** 3) * p3[1]
+        pts.append((x, y))
+    return pts
 
 
 def draw_n():
-    img = Image.new('RGB', (CANVAS, CANVAS), WHITE)
+    hi = CANVAS * SUPERSAMPLE
+    scale = hi * (1.0 - 2.0 * MARGIN)
+    cx = cy = hi / 2.0
+    poly = []
+    for seg in HANDWRITTEN_N_CUBICS:
+        for nx, ny in sample_cubic(*seg, steps=48):
+            poly.append((cx + nx * scale, cy + ny * scale))
+
+    img = Image.new('RGB', (hi, hi), WHITE)
     d = ImageDraw.Draw(img)
-
-    # 先按画布找一个足够大的字号，再按字形实际包围盒重新居中
-    size = int(CANVAS * 0.78)
-    font = load_font(size)
-    # 用 bbox 量真实墨迹，避免字体自身的上下行距把视觉重心拉偏
-    while True:
-        l, t, r, b = d.textbbox((0, 0), 'N', font=font)
-        w, h = r - l, b - t
-        target = CANVAS * (1 - 2 * MARGIN)
-        if w >= target * 0.98 or size > CANVAS:
-            break
-        size += 8
-        font = load_font(size)
-
-    l, t, r, b = d.textbbox((0, 0), 'N', font=font)
-    w, h = r - l, b - t
-    x = (CANVAS - w) / 2 - l
-    y = (CANVAS - h) / 2 - t
-    d.text((x, y), 'N', font=font, fill=RED)
-
-    # 再裁一次包围盒做「四边等留白」校正：把字块整体缩放到画布中央的方形安全区
-    ink = img.crop((int(x + l), int(y + t), int(x + r), int(y + b)))
-    side = int(max(ink.width, ink.height) / (1 - 2 * MARGIN))
-    canvas = Image.new('RGB', (side, side), WHITE)
-    canvas.paste(ink, ((side - ink.width) // 2, (side - ink.height) // 2))
-    return canvas.resize((CANVAS, CANVAS), Image.LANCZOS)
+    d.polygon(poly, fill=RED)
+    return img.resize((CANVAS, CANVAS), Image.LANCZOS)
 
 
 def main():
@@ -74,10 +91,12 @@ def main():
     png512.save(os.path.join(OUT, 'icon.png'))
 
     sizes = [16, 32, 48, 256]
-    # Pillow 写多尺寸 ICO：sizes 参数会按给定尺寸逐级缩小写进同一个 ico
-    big.resize((256, 256), Image.LANCZOS).save(
+    # Pillow 写多尺寸 ICO：以 256px 为主图并附带其余各档直接由 1024px 高清缩放的图层
+    ico256 = big.resize((256, 256), Image.LANCZOS)
+    ico256.save(
         os.path.join(OUT, 'icon.ico'), format='ICO',
-        sizes=[(s, s) for s in sizes]
+        sizes=[(s, s) for s in sizes],
+        append_images=[big.resize((s, s), Image.LANCZOS) for s in sizes if s != 256],
     )
 
     # 自检拼版：白底上把四个尺寸并排画出来，肉眼确认 16px 仍可辨认

@@ -124,6 +124,7 @@ function applyTheme() {
   $('#sunTxt').textContent = rise === null || set === null
     ? '极昼 / 极夜'
     : formatSunHour(rise) + ' · ' + formatSunHour(set);
+  if (typeof renderStatsModal === 'function' && $('#statsModal')?.open) renderStatsModal();
 }
 
 const themeSegments = { segThemePreset: 'preset', segAccentMode: 'accentMode', segRhythmBarsMode: 'barsMode' };

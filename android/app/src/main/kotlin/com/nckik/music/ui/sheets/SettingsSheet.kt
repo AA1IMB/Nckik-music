@@ -867,11 +867,11 @@ private fun StatsStorageSection(
     val tokens = LocalNckikTheme.current
     var confirmingClear by rememberSaveable { mutableStateOf(false) }
     val totalSec = remember(stats.events) { stats.events.sumOf { it.listenedSec.toLong() } }
-    val summary = if (stats.events.isEmpty()) "尚无记录 · 单曲收听满 30 秒或 50% 自动记录"
+    val summary = if (stats.events.isEmpty()) "尚无有效播放记录"
     else "已记录 ${stats.events.size} 次有效播放 · 累计 ${ListeningStats.formatDurationText(totalSec)}"
-    GlassSection("本地隐私听歌统计", "100% 本地存储 · 零云端上报") {
+    GlassSection("听歌统计") {
         Text(summary, style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
-        ActionRow("查看听歌统计与视觉年报", NckikIcons.BarChart, onOpenStats)
+        ActionRow("查看听歌统计与报告", NckikIcons.BarChart, onOpenStats)
         SwitchRow("备份与局域网互传包含统计", includeInBackup, onToggleIncludeInBackup)
         if (confirmingClear) {
             Text("确定清空全部本地听歌统计？不影响红心收藏与歌单。", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
