@@ -243,7 +243,7 @@ class UsbUserSpaceAudioSink(
                     val startMuted = target <= 0
                     exclusivePercent = target
                     exclusiveMuted = startMuted
-                    uacEngine.setOutputVolume(target, startMuted)
+                    uacEngine.setOutputVolume(target, startMuted, immediate = true)
                     if (playing) uacEngine.play()
                     val hasHw = uacEngine.hasHardwareVolume
                     val intact = encoding != C.ENCODING_PCM_FLOAT && alt.bitResolution >= depth

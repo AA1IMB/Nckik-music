@@ -2,6 +2,28 @@
 
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构记录值得关注的变更。
 
+## [2.5.1] - 2026-12-23
+
+### Fixed（修复）
+
+- **彻底修复 Android 端 `v2.5.0` 无法播放歌曲及 USB 独占/淡变线程与边界隐患**：
+  - **修复 `TransitionFadeAudioProcessor` 空缓冲崩溃**：在 `queueInput` 守卫 `inputBuffer.remaining() == 0` 直接返回并校验有效声道/采样率/帧字节数，避免 Media3 传入 `EMPTY_BUFFER` 触发 `IllegalArgumentException: The source buffer is this buffer` 导致无法播放；补充 `onReset()` 清理残留淡变请求、将曲目淡变计划封装为不可变 `@Volatile` 对象，并强化官方位完美独占模式 `0%` 零字节静音与 `100%` 逐字节直通瞬时切换。
+  - **修复 `PlaybackService` 跨线程与边界隐患**：`setDacHardwareVolume` 保留阻塞 USB I/O 在后台线程执行后切回主线程访问 `ExoPlayer`；修复单曲循环空队列越界风险。
+  - **消除 UAC 软件控音 DAC 开播 15 ms 满音量瞬态**：为 `UsbUacEngine.setOutputVolume` / `UsbPcmConverter.setGain` 新增 `immediate` 立即生效参数，`UsbUserSpaceAudioSink.configure()` 在起播前立即锁定目标安全增益。
+- **彻底修复 Android 播放/暂停键在平滑微淡变期间回闪一次**：
+  - 新增 `ManualFadeIntent` 并在 `PlaybackService` 的 `ForwardingPlayer`（`controls`）覆写 `getPlayWhenReady()`、`isPlaying()` 与监听器注册；在 `controls.pause()` 启动 `90ms` 微淡出及 `controls.play()` 预置淡入起始音量前，立即向已注册的 `Player.Listener` 同步最新播放意图，消除 Media3 `MediaSession` 缓存 `PlayerInfo` 在 `onVolumeChanged` 时回推旧状态造成的图标闪烁；同时加固淡变协程生命周期与淡出中途快速反转播放衔接。
+
+### Changed（变更）
+
+- **Android 播放界面歌曲名称与专辑封面严格对齐 & 超长歌名跑马灯滚动动画**：
+  - 移动播放页标题栏（`TrackHeader`），使其在竖屏、横屏、平板与 RTL 下与专辑封面左缘单像素严格对齐（横屏统一采用整数像素几何 `edgePx` / `coverLeftPx` + `IntOffset` 消除分数密度取整误差），并补偿右侧圆形按钮 `4dp` 触控留白使 `...` 视觉圆右缘与封面右缘齐平；极端矮横屏自动向外回退起始边防止标题被按钮挤没。
+  - 新增自适应边缘渐隐跑马灯组件 `MarqueeText`：短标题零开销静态绘制且无左渐隐；超长标题在起始位置停顿 `1.6s` 后以 `36dp/s` 平滑无缝循环滚动并自适应淡入/淡出起始边缘渐变，回正零跳变；支持低动态模式回退省略号、TalkBack 副本语义屏蔽、Unicode 首强字符双向滚动方向与窄视窗间距封顶；轻拖歌词页取消或打开菜单弹窗时就地暂停并匀速续播，后台零空跑。
+- **Android 全系抽屉与迷你播放器/播放页滑动防误触强化**：
+  - `GlassModalSheet` 默认开启 `handleDragOnly = true` 覆盖全部 13 类抽屉弹窗，将 `nestedScroll` 与触控斜率/多指接替保护挂载至外层容器并收窄顶部拖动手柄热区为居中 `160dp × 48dp` 严格向下方向锁，彻底杜绝滑块、横滑列表、角落与底部导航栏安全区误关抽屉。
+  - 强化 `FloatingMiniPlayer`（`PointerEventPass.Initial` 避免短横滑误触点击展开）与 `PlayerStageScreen`（精确测量播控区与横屏 `wideControls` 矩形排除下拉误收起）。
+- **双端视觉年报替换为最新手写风格 `N` 应用图标**：Windows（`stats-view.js`）与 Android（`StatsCardExporter.kt`）视觉听歌年报统一采用与最新版应用图标完全一致的 29 段闭合三次贝塞尔手写红 `N`（纯白圆角底块）。
+- **全量回归与版本同步**：同步更新 `nckik-audio.exe` 与 `:core-algo` 至 `2.5.1`，新增 `PlayerHeaderAndMarqueeTest`、`PlayPauseIntentTest` 并扩展 `TransitionFadeAudioProcessorTest`、`UsbUacDescriptorParserTest`、`SheetGestureTest`（Android 共 282 项单测全部通过）。
+
 ## [2.5.0] - 2026-12-21
 
 ### Added（新增）

@@ -32,9 +32,9 @@ internal class TransitionFadeAudioProcessor : BaseAudioProcessor() {
     @Volatile var sleepGain = 1.0
     private var activeExclusiveGain = 1.0
     private class Ramp(val incoming: Boolean, val ms: Int)
+    private data class TrackFadePlan(val durationUs: Long, val halfUs: Long)
     @Volatile private var request: Ramp? = null
-    @Volatile private var durationUs = 0L
-    @Volatile private var halfUs = 0L
+    @Volatile private var trackPlan = TrackFadePlan(0L, 0L)
     private var seen: Ramp? = null
     private var start = 1.0
     private var level = 1.0
@@ -55,8 +55,7 @@ internal class TransitionFadeAudioProcessor : BaseAudioProcessor() {
     }
 
     fun plan(durationMs: Long, halfMs: Int) {
-        durationUs = durationMs.coerceAtLeast(0) * 1000
-        halfUs = halfMs * 1000L
+        trackPlan = TrackFadePlan(durationMs.coerceAtLeast(0) * 1000L, halfMs.coerceAtLeast(0) * 1000L)
     }
 
     // 用渲染线程的流偏移定位曲界，避免提前缓冲时依赖界面时钟。
@@ -71,18 +70,44 @@ internal class TransitionFadeAudioProcessor : BaseAudioProcessor() {
         positionUs = nextUs
     }
 
-    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat = when (inputAudioFormat.encoding) {
-        C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> inputAudioFormat
-        else -> AudioFormat.NOT_SET
+    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        if (inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount <= 0 || inputAudioFormat.bytesPerFrame <= 0) {
+            return AudioFormat.NOT_SET
+        }
+        return when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> inputAudioFormat
+            else -> AudioFormat.NOT_SET
+        }
     }
 
     override fun onFlush() {
         activeExclusiveGain = exclusiveGain.coerceIn(0.0, 1.0)
     }
 
+    override fun onReset() {
+        request = null
+        seen = null
+        start = 1.0
+        level = 1.0
+        target = 1.0
+        frames = 0
+        index = 0
+        positionUs = 0L
+        incomingUs = 0L
+        outgoingUs = 0L
+        offset = C.TIME_UNSET
+        activeExclusiveGain = exclusiveGain.coerceIn(0.0, 1.0)
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
+        val size = inputBuffer.remaining()
+        if (size == 0) return
         val f = inputAudioFormat
-        val out = replaceOutputBuffer(inputBuffer.remaining()).order(ByteOrder.LITTLE_ENDIAN)
+        val out = replaceOutputBuffer(size).order(ByteOrder.LITTLE_ENDIAN)
+        if (f.bytesPerFrame <= 0 || f.sampleRate <= 0) {
+            out.put(inputBuffer).flip()
+            return
+        }
         val cmd = request
         if (exclusive) {
             seen = null
@@ -91,12 +116,12 @@ internal class TransitionFadeAudioProcessor : BaseAudioProcessor() {
             incomingUs = 0
             outgoingUs = 0
             val goal = exclusiveGain.coerceIn(0.0, 1.0)
-            if (goal >= 0.999999 && activeExclusiveGain >= 0.999999) {
+            if (goal >= 0.999999) {
                 activeExclusiveGain = 1.0
                 out.put(inputBuffer).flip()
                 return
             }
-            if (goal <= 0.000001 && activeExclusiveGain <= 0.000001) {
+            if (goal <= 0.000001) {
                 activeExclusiveGain = 0.0
                 val n = inputBuffer.remaining()
                 inputBuffer.position(inputBuffer.limit())
@@ -119,7 +144,8 @@ internal class TransitionFadeAudioProcessor : BaseAudioProcessor() {
                 }
             }
             inputBuffer.order(order)
-            out.put(inputBuffer).flip()
+            if (inputBuffer.hasRemaining()) out.put(inputBuffer)
+            out.flip()
             return
         }
         if (seen !== cmd) {
@@ -137,8 +163,9 @@ internal class TransitionFadeAudioProcessor : BaseAudioProcessor() {
             }
         }
         val sleep = sleepGain
-        val end = durationUs
-        val half = halfUs
+        val currentPlan = trackPlan
+        val end = currentPlan.durationUs
+        val half = currentPlan.halfUs
         val limitUs = positionUs + inputBuffer.remaining().toLong() / f.bytesPerFrame * 1000000L / f.sampleRate
         if (sleep == 1.0 && level == 1.0 && index >= frames && positionUs >= incomingUs &&
             (half == 0L || end == 0L || limitUs <= end - half)) {
@@ -168,6 +195,7 @@ internal class TransitionFadeAudioProcessor : BaseAudioProcessor() {
         }
         positionUs += n * 1000000L / f.sampleRate
         inputBuffer.order(order)
-        out.put(inputBuffer).flip()
+        if (inputBuffer.hasRemaining()) out.put(inputBuffer)
+        out.flip()
     }
 }

@@ -83,6 +83,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -641,6 +642,22 @@ class PlaybackService : MediaSessionService() {
     }
 
     private var manualJob: Job? = null
+    private val fadeIntent = ManualFadeIntent()
+    private val controlListeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
+
+    private fun notifyControlPlayState(playWhenReady: Boolean, isPlaying: Boolean) {
+        val events = Player.Events(
+            androidx.media3.common.FlagSet.Builder()
+                .add(Player.EVENT_PLAY_WHEN_READY_CHANGED)
+                .add(Player.EVENT_IS_PLAYING_CHANGED)
+                .build(),
+        )
+        for (listener in controlListeners) {
+            listener.onPlayWhenReadyChanged(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            listener.onIsPlayingChanged(isPlaying)
+            listener.onEvents(controls, events)
+        }
+    }
 
     // 已进入系统输出缓冲区的帧无法重写，用播放器音量同步衔接这段缓冲。
     private suspend fun rampOutput(to: Double, duration: Int) {
@@ -655,51 +672,117 @@ class PlaybackService : MediaSessionService() {
         } while (true)
     }
 
-    private fun resetManual() {
+    private fun launchManualJob(clearPendingPauseOnFinish: Boolean = false, block: suspend () -> Unit) {
+        manualJob?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            try {
+                block()
+            } finally {
+                if (manualJob === self) {
+                    if (clearPendingPauseOnFinish) fadeIntent.clearIfPause()
+                    manualJob = null
+                }
+            }
+        }
+        manualJob = job
+        job.start()
+    }
+
+    private fun resetManual(apply: Boolean = true, clearPending: Boolean = true) {
+        val wasPendingPause = clearPending && fadeIntent.isPendingPause
         manualJob?.cancel()
         manualJob = null
+        if (clearPending) fadeIntent.clear()
         fade.resetRamp()
         manualGain = 1.0
-        applyVolume()
+        if (apply) applyVolume()
+        if (wasPendingPause && player.playWhenReady) {
+            notifyControlPlayState(player.playWhenReady, player.isPlaying)
+        }
     }
 
     private fun manual(pause: Boolean = false, action: () -> Unit) {
         val plan = transitionPlan(settings, "", "", manual = true)
         if (!player.isPlaying || usbSink.isExclusiveActive() || plan.fadeOutMs == 0) {
-            resetManual()
+            if (pause) {
+                fadeIntent.beginPause()
+                notifyControlPlayState(playWhenReady = false, isPlaying = false)
+            }
+            try {
+                resetManual(clearPending = !pause)
+            } finally {
+                if (pause) fadeIntent.clearIfPause()
+            }
             action()
             return
         }
-        manualJob?.cancel()
-        manualJob = scope.launch {
+        if (pause) {
+            fadeIntent.beginPause()
+            // 立刻同步 MediaSession 缓存的 PlayerInfo，防止 90ms 淡出期间 onVolumeChanged 回推旧的 playWhenReady=true 导致按钮闪烁。
+            notifyControlPlayState(playWhenReady = false, isPlaying = false)
+        } else {
+            val wasPendingPause = fadeIntent.isPendingPause
+            fadeIntent.clear()
+            if (wasPendingPause && player.playWhenReady) {
+                notifyControlPlayState(player.playWhenReady, player.isPlaying)
+            }
+        }
+        launchManualJob(clearPendingPauseOnFinish = pause) {
             fade.ramp(false, plan.fadeOutMs)
             rampOutput(0.0, plan.fadeOutMs)
+            if (pause) fadeIntent.clearIfPause()
             action()
             if (!pause && !usbSink.isExclusiveActive()) fade.ramp(true, plan.fadeInMs)
             else fade.resetRamp()
             manualGain = 1.0
             applyVolume()
-            manualJob = null
         }
     }
 
     private val controls by lazy {
         object : androidx.media3.common.ForwardingPlayer(player) {
+            override fun addListener(listener: Player.Listener) {
+                controlListeners.add(listener)
+                super.addListener(listener)
+            }
+            override fun removeListener(listener: Player.Listener) {
+                controlListeners.remove(listener)
+                super.removeListener(listener)
+            }
+            override fun getPlayWhenReady(): Boolean = fadeIntent.effectivePlayWhenReady(super.getPlayWhenReady())
+            override fun isPlaying(): Boolean = fadeIntent.effectiveIsPlaying(super.isPlaying())
             override fun pause() = manual(true) { player.pause() }
             override fun setPlayWhenReady(ready: Boolean) {
                 if (ready) play() else pause()
             }
             override fun play() {
-                if (!player.playWhenReady || manualJob?.isActive == true) {
-                    resetManual()
-                    if (settings.fadeOnPause && !usbSink.isExclusiveActive()) {
-                        manualGain = 0.0
+                val reversingFadeOut = fadeIntent.isPendingPause && manualJob?.isActive == true
+                val needFadeIn = (!player.playWhenReady || reversingFadeOut || manualJob?.isActive == true) &&
+                    settings.fadeOnPause && !usbSink.isExclusiveActive()
+                val savedGain = manualGain
+                // 在 player.play() 之前调整音量会同步触发 onVolumeChanged，先同步播放意图避免 MediaSession 回推旧的暂停态。
+                fadeIntent.beginPlay()
+                notifyControlPlayState(playWhenReady = true, isPlaying = player.isPlaying)
+                try {
+                    resetManual(apply = !needFadeIn, clearPending = false)
+                    if (needFadeIn) {
+                        manualGain = if (reversingFadeOut && player.isPlaying) savedGain else 0.0
                         applyVolume()
                         fade.ramp(true, 90)
-                        manualJob = scope.launch { rampOutput(1.0, 90) }
                     }
+                } finally {
+                    fadeIntent.clear()
                 }
                 player.play()
+                if (!player.playWhenReady) {
+                    fade.resetRamp()
+                    manualGain = 1.0
+                    applyVolume()
+                    notifyControlPlayState(playWhenReady = false, isPlaying = false)
+                } else if (needFadeIn) {
+                    launchManualJob { rampOutput(1.0, 90) }
+                }
             }
             override fun seekTo(positionMs: Long) = manual { player.seekTo(positionMs) }
             override fun seekTo(mediaItemIndex: Int, positionMs: Long) = manual {
@@ -719,7 +802,7 @@ class PlaybackService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (parseWidgetCommand(intent?.action)) {
             WidgetCommand.Previous -> controls.seekToPrevious()
-            WidgetCommand.TogglePlayPause -> if (player.playWhenReady) controls.pause() else controls.play()
+            WidgetCommand.TogglePlayPause -> if (controls.playWhenReady) controls.pause() else controls.play()
             WidgetCommand.Next -> controls.seekToNext()
             null -> return super.onStartCommand(intent, flags, startId)
         }
@@ -1071,7 +1154,7 @@ class PlaybackService : MediaSessionService() {
         )
         val peq = updateEffectivePeq()
         val nextIndex = if (player.repeatMode == Player.REPEAT_MODE_ONE) player.currentMediaItemIndex else player.nextMediaItemIndex
-        val next = if (nextIndex >= 0) player.getMediaItemAt(nextIndex).localConfiguration?.tag as? LocalTrack else null
+        val next = if (nextIndex in 0 until player.mediaItemCount) player.getMediaItemAt(nextIndex).localConfiguration?.tag as? LocalTrack else null
         val plan = transitionPlan(settings, track?.album.orEmpty(), next?.album.orEmpty())
         val half = if (next == null || sleepBoundaryArmed || path.exclusiveActive) 0 else plan.crossfadeMs / 2
         fade.plan(player.duration.takeIf { it > 0 } ?: ((track?.durationSec ?: 0.0) * 1000).toLong(), half)
@@ -1236,7 +1319,11 @@ class PlaybackService : MediaSessionService() {
             val key = service.scene?.key
             val old = service.settings
             if (key != null && key in old.deviceProfiles && key !in next.deviceProfiles) service.forgotten = true
-            if (old.fadeOnPause && !next.fadeOnPause) service.resetManual()
+            if (old.fadeOnPause && !next.fadeOnPause) {
+                val finishPause = service.fadeIntent.isPendingPause
+                service.resetManual()
+                if (finishPause) service.player.pause()
+            }
             service.settings = next
             sceneSettings.value = null
             if (!old.deviceProfilesEnabled && next.deviceProfilesEnabled) {
@@ -1343,11 +1430,15 @@ class PlaybackService : MediaSessionService() {
             val clamped = percent.coerceIn(0, 100)
             val ok = service.usbSink.setExclusiveOutputVolume(clamped, clamped <= 0)
             if (ok) {
-                service.exclusiveMutedState = clamped <= 0
-                service.lastVolume = clamped / 100.0
-                service.setSystemVolumeSilently(clamped)
-                service.applyVolume()
-                service.publishAudioPath()
+                // USB 硬件控制传输在后台 IO 线程执行，ExoPlayer 与音频路径状态更新必须切回主线程。
+                service.scope.launch {
+                    if (activeService !== service || !service.scope.isActive) return@launch
+                    service.exclusiveMutedState = clamped <= 0
+                    service.lastVolume = clamped / 100.0
+                    service.setSystemVolumeSilently(clamped)
+                    service.applyVolume()
+                    service.publishAudioPath()
+                }
             }
             return ok
         }
@@ -1629,4 +1720,38 @@ private class TrackArtworkLoader(
                 .apply { if (track.tagRevision != 0L) appendQueryParameter("rev", track.tagRevision.toString()) }.build()
         }
     }
+}
+
+/**
+ * 同步微淡入/微淡出过渡期间的播放意图：
+ * - `play()` 在调用 `player.play()` 前预置淡入起始音量会同步触发 `EVENT_VOLUME_CHANGED`，
+ *   此时对外返回 `playWhenReady = true`，避免 MediaSession 回推旧的暂停态造成按钮闪烁。
+ * - `pause()` 在 90ms 淡出完成前对外返回 `playWhenReady = false` 且 `isPlaying = false`，
+ *   避免淡出音量步进期间回推旧的播放态造成按钮闪烁。
+ */
+internal class ManualFadeIntent {
+    private var pendingPlayWhenReady: Boolean? = null
+
+    val isPendingPause: Boolean
+        get() = pendingPlayWhenReady == false
+
+    fun beginPlay() {
+        pendingPlayWhenReady = true
+    }
+
+    fun beginPause() {
+        pendingPlayWhenReady = false
+    }
+
+    fun clear() {
+        pendingPlayWhenReady = null
+    }
+
+    fun clearIfPause() {
+        if (pendingPlayWhenReady == false) pendingPlayWhenReady = null
+    }
+
+    fun effectivePlayWhenReady(actual: Boolean): Boolean = pendingPlayWhenReady ?: actual
+
+    fun effectiveIsPlaying(actual: Boolean): Boolean = if (pendingPlayWhenReady == false) false else actual
 }

@@ -237,13 +237,24 @@ class UsbUacDescriptorParserTest {
         val mutedBytes = ByteArray(muted.remaining()).also { muted.duplicate().get(it) }
         assertTrue(mutedBytes.all { it == 0.toByte() })
 
-        // 3. 软件衰减 45%：目标电平显著下降且无爆音
+        // 3. 首次初始化立即衰减（immediate = true）：第 1 个样本即处于安全音量，无 15ms 满幅尖峰
         val g45 = usbExclusivePercentToLinearGain(45, false)
+        val freshConv = UsbPcmConverter(
+            encoding = androidx.media3.common.C.ENCODING_PCM_16BIT,
+            channels = 2, bytes = 2, bits = 16, sampleRate = 48_000,
+        )
+        freshConv.setGain(g45, immediate = true)
+        val immediateFirst = freshConv.prepare(src).duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).short.toInt()
+        assertTrue("immediate first sample=$immediateFirst should already be attenuated", immediateFirst in 900..1500)
+
+        // 4. 动态调节软件衰减 45%：越过 15ms 斜坡后稳态一致，且切回 100% 立即位完美透传
         conv.setGain(g45)
-        // 跑几个缓冲越过 15ms 斜坡后检查稳态电平
         repeat(6) { conv.prepare(src) }
         val att = conv.prepare(src).duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val lastSample = att.getShort(att.limit() - 2).toInt()
         assertTrue("attenuated sample=$lastSample", lastSample in 900..1500)
+        conv.setGain(1.0)
+        val backToBp = conv.prepare(src)
+        assertEquals(20000.toShort(), backToBp.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).short)
     }
 }

@@ -319,16 +319,16 @@ class UsbUacEngine(context: Context) : AutoCloseable {
     }.getOrDefault(false)
 
     @Synchronized
-    fun setOutputVolume(percent: Int, muted: Boolean = percent <= 0): Boolean {
+    fun setOutputVolume(percent: Int, muted: Boolean = percent <= 0, immediate: Boolean = false): Boolean {
         val clamped = percent.coerceIn(0, 100)
         val isMuted = muted || clamped <= 0
         if (handle != 0L) UsbUacNative.nativeSetMuted(handle, isMuted)
         if (volume != null && setDacHardwareVolume(clamped, isMuted)) {
-            converter?.setGain(1.0)
+            converter?.setGain(1.0, immediate = true)
             return true
         }
         val gain = usbExclusivePercentToLinearGain(clamped, isMuted)
-        converter?.setGain(gain)
+        converter?.setGain(gain, immediate = immediate)
         if (volume != null && !isMuted) {
             // 硬件写音量被拒时降级为软件音量控制，如实更新状态。
             volume = null
@@ -423,24 +423,22 @@ internal class UsbPcmConverter(
     private var currentGain = 1.0
     private val stepPerFrame = 1.0 / (sampleRate.coerceAtLeast(8_000) * 0.015).coerceAtLeast(1.0)
 
-    fun setGain(gain: Double) {
+    fun setGain(gain: Double, immediate: Boolean = false) {
         val clamped = gain.coerceIn(0.0, 1.0)
         targetGain = clamped
-        if (clamped == 0.0) currentGain = 0.0
+        if (immediate || clamped <= 0.000001 || clamped >= 0.999999) currentGain = clamped
     }
 
     fun prepare(input: ByteBuffer): ByteBuffer {
         val goal = targetGain
-        val passthrough = goal >= 0.999999 && currentGain >= 0.999999
-        if (passthrough && input.isDirect && encoding != C.ENCODING_PCM_FLOAT && inputBytes == bytes && bits == bytes * 8) {
+        if (goal >= 0.999999 && input.isDirect && encoding != C.ENCODING_PCM_FLOAT && inputBytes == bytes && bits == bytes * 8) {
             currentGain = 1.0
             return input
         }
         val out = scratch
         out.clear()
         val frames = minOf(input.remaining() / inputBytes, out.capacity() / bytes) / channels
-        val silent = goal <= 0.000001 && currentGain <= 0.000001
-        if (silent) {
+        if (goal <= 0.000001) {
             currentGain = 0.0
             val total = frames * channels * bytes
             repeat(total) { out.put(0) }

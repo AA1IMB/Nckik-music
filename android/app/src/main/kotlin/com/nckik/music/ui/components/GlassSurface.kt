@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -111,7 +111,6 @@ import com.nckik.music.ui.theme.NckikIcons
 import com.nckik.music.ui.theme.NckikMotion
 import com.nckik.music.ui.theme.NckikSpacing
 import com.nckik.music.ui.theme.NckikUiTokens
-import kotlin.math.abs
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -293,7 +292,7 @@ internal fun ApplyDialogWindowBlur(blurRadiusPx: Int) {
 internal fun GlassModalSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState,
-    handleDragOnly: Boolean = false,
+    handleDragOnly: Boolean = true,
     onHandleDismiss: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -305,7 +304,8 @@ internal fun GlassModalSheet(
     var dragging by remember { mutableStateOf(false) }
     var dismissing by remember { mutableStateOf(false) }
     val handleDismiss by rememberUpdatedState(onHandleDismiss ?: onDismissRequest)
-    val handle = if (!handleDragOnly) Modifier else Modifier.fillMaxWidth().height(48.dp)
+    // 仅在顶部居中手柄热区（160dp × 48dp）识别明确向下的拖曳，避开左右角按钮与横向/向上误触。
+    val handle = if (!handleDragOnly) Modifier else Modifier.width(160.dp).height(48.dp)
         .pointerInput(tokens.lowMotion) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -330,11 +330,10 @@ internal fun GlassModalSheet(
                             break
                         }
                         if (!dragging) {
-                            if (distance.getDistance() <= viewConfiguration.touchSlop) continue
-                            if (abs(distance.x) > abs(distance.y)) {
-                                change.consume()
+                            if (shouldCancelSheetHandleDrag(distance.x, distance.y, viewConfiguration.touchSlop)) {
                                 break
                             }
+                            if (!shouldStartSheetHandleDrag(distance.x, distance.y, viewConfiguration.touchSlop)) continue
                             dragging = true
                             position = offset.value + distance.y
                         } else position += delta.y
@@ -376,6 +375,42 @@ internal fun GlassModalSheet(
                 Velocity(0f, available.y)
         }
     }
+    // 覆盖整张抽屉（含底部导航栏安全区、滑块/横滑外溢及顶部两侧角落），在超过 touchSlop 后
+    // 吸收所有未被子控件消费的拖拽事件，彻底阻断 Material3 ModalBottomSheet 自带的整页下拉误关，
+    // 同时不影响小于 touchSlop 的正常点击。
+    val blockSheetDrag = if (!handleDragOnly) Modifier else Modifier
+        .nestedScroll(blockSheetScroll)
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                var dragged = false
+                var multiTouch = false
+                var activeId = down.id
+                var total = Offset.Zero
+                val slop = viewConfiguration.touchSlop
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    if (event.changes.none { it.pressed }) break
+                    if (event.changes.size > 1) multiTouch = true
+                    val primary = event.changes.firstOrNull { it.id == activeId && it.pressed }
+                    if (primary == null) {
+                        // 首指抬起后若仍有其他手指停留，锁定为多指接替并阻断后续整页拖曳。
+                        multiTouch = true
+                        event.changes.firstOrNull { it.pressed }?.let { activeId = it.id }
+                    } else if (!dragged) {
+                        total += primary.positionChange()
+                        if (total.getDistance() > slop) dragged = true
+                    }
+                    if (dragged || multiTouch) {
+                        event.changes.forEach { change ->
+                            if (change.pressed && !change.isConsumed && change.positionChange() != Offset.Zero) {
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
+        }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
@@ -392,37 +427,30 @@ internal fun GlassModalSheet(
             Modifier.fillMaxWidth().then(
                 if (handleDragOnly) Modifier.onSizeChanged { height = it.height }
                     .graphicsLayer { translationY = offset.value } else Modifier,
-            ).glassSurface(shape, level = GlassLevel.Sheet, backdrop = null)
+            ).then(blockSheetDrag)
+                .glassSurface(shape, level = GlassLevel.Sheet, backdrop = null)
                 .windowInsetsPadding(BottomSheetDefaults.windowInsets),
         ) {
-            Box(
-                Modifier.align(Alignment.CenterHorizontally).then(handle),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(
-                    Modifier.height(48.dp).clickable(enabled = !dragging && !dismissing, onClickLabel = "收起面板") {
-                        scope.launch {
-                            sheetState.hide()
-                            if (!sheetState.isVisible) handleDismiss()
-                        }
-                    }.padding(horizontal = if (handleDragOnly) NckikSpacing.xs else NckikSpacing.page),
+                    Modifier.then(handle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Spacer(Modifier.size(36.dp, 4.dp).graphicsLayer { scaleX = if (dragging) 1.17f else 1f }
-                        .background(tokens.fg.copy(alpha = if (dragging) .44f else .26f), CircleShape))
+                    Box(
+                        Modifier.height(48.dp).clickable(enabled = !dragging && !dismissing, onClickLabel = "收起面板") {
+                            scope.launch {
+                                sheetState.hide()
+                                if (!sheetState.isVisible) handleDismiss()
+                            }
+                        }.padding(horizontal = if (handleDragOnly) NckikSpacing.xs else NckikSpacing.page),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Spacer(Modifier.size(36.dp, 4.dp).graphicsLayer { scaleX = if (dragging) 1.17f else 1f }
+                            .background(tokens.fg.copy(alpha = if (dragging) .44f else .26f), CircleShape))
+                    }
                 }
             }
-            if (handleDragOnly) {
-                // 拦截内容区的剩余嵌套滚动与非滚动区域垂直拖曳，使整页下滑关闭仅在顶部小灰条区域生效。
-                Column(
-                    Modifier.fillMaxWidth()
-                        .nestedScroll(blockSheetScroll)
-                        .pointerInput(Unit) { detectVerticalDragGestures { _, _ -> } },
-                    content = content,
-                )
-            } else {
-                content()
-            }
+            content()
         }
     }
 }

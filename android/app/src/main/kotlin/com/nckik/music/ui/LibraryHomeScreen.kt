@@ -19,7 +19,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,7 +86,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -113,6 +116,7 @@ import com.nckik.music.ui.components.GlassLevel
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.LiquidBackdrop
 import com.nckik.music.ui.components.RemoteCoverThumbnail
+import com.nckik.music.ui.components.shouldExpandMiniPlayer
 import com.nckik.music.ui.components.ScrollEdgeBlur
 import com.nckik.music.ui.components.glassSurface
 import com.nckik.music.ui.components.interactiveGlass
@@ -796,23 +800,51 @@ private fun FloatingMiniPlayer(
             .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
             .libraryGlassInk()
             .pointerInput(Unit) {
-                val distanceThreshold = 36.dp.toPx()
-                val flingThreshold = 680.dp.toPx()
-                val flingDistance = 8.dp.toPx()
-                val velocity = VelocityTracker()
-                var distance = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { distance = 0f; velocity.resetTracking() },
-                    onVerticalDrag = { change, drag ->
-                        distance += drag
-                        velocity.addPosition(change.uptimeMillis, change.position)
-                    },
-                    onDragEnd = {
-                        if (distance < -distanceThreshold ||
-                            (distance < -flingDistance && velocity.calculateVelocity().y < -flingThreshold)
-                        ) expand()
-                    },
-                )
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val velocity = VelocityTracker()
+                    velocity.addPosition(down.uptimeMillis, Offset.Zero)
+                    val slop = viewConfiguration.touchSlop
+                    var total = Offset.Zero
+                    var intercepted = false
+                    var multiTouch = false
+                    var released = false
+                    while (true) {
+                        // 在 Initial 阶段监听：位移未超过 touchSlop 时完全放行点击和按钮；
+                        // 一旦超过 touchSlop 或多指触控则消费移动与抬手，彻底阻止 clickable 误触发打开播放页。
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.size > 1) {
+                            multiTouch = true
+                            intercepted = true
+                        }
+                        if (event.changes.none { it.pressed }) {
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (intercepted) event.changes.forEach { it.consume() }
+                            if (change != null && !multiTouch) released = true
+                            break
+                        }
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null) {
+                            multiTouch = true
+                            intercepted = true
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+                        if (change.isConsumed) return@awaitEachGesture
+                        val delta = change.positionChange()
+                        total += delta
+                        velocity.addPosition(change.uptimeMillis, total)
+                        if (!intercepted && total.getDistance() > slop) {
+                            intercepted = true
+                        }
+                        if (intercepted) {
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                    if (released && intercepted && !multiTouch &&
+                        shouldExpandMiniPlayer(total.x, total.y, velocity.calculateVelocity().y, density)
+                    ) expand()
+                }
             }
             .clickable(source, indication = null, role = Role.Button, onClickLabel = "打开播放页", onClick = onExpand),
     ) {

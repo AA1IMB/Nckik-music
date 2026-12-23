@@ -16,7 +16,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +74,8 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -84,9 +87,14 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -96,6 +104,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -113,11 +122,13 @@ import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.AccountAvatar
 import com.nckik.music.ui.components.GlassButton
 import com.nckik.music.ui.components.GlassCircleButton
+import com.nckik.music.ui.components.shouldCollapsePlayerStage
 import com.nckik.music.ui.components.GlassDropdownMenu
 import com.nckik.music.ui.components.GlassDropdownMenuItem
 import com.nckik.music.ui.components.GlassOutlinedButton
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.LyricsStream
+import com.nckik.music.ui.components.MarqueeText
 import com.nckik.music.ui.components.PlayerBackdrop
 import com.nckik.music.ui.components.PlayerTimeline
 import com.nckik.music.ui.components.RhythmCoverHalo
@@ -217,12 +228,18 @@ fun PlayerStageScreen(
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
     val playlistDetail by viewModel.playlistDetail.collectAsState()
     val lyricMatch by viewModel.lyricMatch.collectAsState()
+    val editingTags by viewModel.editingTags.collectAsState()
+    var trackMenuOpen by remember { mutableStateOf(false) }
     val overlayVisible = overlay != null || lyricMatch != null
+    val anyPopupVisible = overlayVisible || trackMenuOpen || addingTrack != null ||
+        editingTags != null || playlistDetail != null || loginSource != null || state.importPreview != null
     val playerProgress = animateFloatAsState(
         targetValue = if (playerExpanded) 1f else 0f,
         animationSpec = if (lowMotion) snap() else NckikMotion.StageExpandSpring,
         label = "曲库与播放舞台切换",
     )
+    val stageSettled by remember { derivedStateOf { playerProgress.value >= .99f } }
+    val stageHidden by remember { derivedStateOf { playerProgress.value <= .01f } }
     val outputs = rememberAudioOutputs(overlay == StageOverlay.Output)
     val inLyricsMode by remember(pager) { derivedStateOf { pager.lyricsProgress >= .85f } }
     val canReturnToPlayer by remember(pager) { derivedStateOf { pager.lyricsProgress >= .05f } }
@@ -315,6 +332,8 @@ fun PlayerStageScreen(
                 darkBackdrop = darkBackdrop,
                 rhythmFrame = rhythmFrame,
                 favorite = favorite,
+                stageActive = stageSettled && !anyPopupVisible,
+                stageHidden = stageHidden,
                 controlsAlpha = controlsAlpha,
                 readLyricPositionSec = viewModel::readLyricPositionSec,
                 externalAudioConnected = outputs.any {
@@ -350,7 +369,16 @@ fun PlayerStageScreen(
                 onCollapse = { playerExpanded = false },
                 onQueue = { openQueue(false) },
                 moreMenu = {
-                    TrackMenu(track, state.settings, ink, viewModel, toggleDesktopLyrics, openSettings) { addingTrack = it }
+                    TrackMenu(
+                        track = track,
+                        settings = state.settings,
+                        ink = ink,
+                        viewModel = viewModel,
+                        onToggleDesktopLyrics = toggleDesktopLyrics,
+                        onSettings = openSettings,
+                        onExpandedChange = { trackMenuOpen = it },
+                        onAddToPlaylist = { addingTrack = it },
+                    )
                 },
                 onLibrary = { openQueue(true) },
                 onScan = settingsActions.onScan,
@@ -541,7 +569,7 @@ fun PlayerStageScreen(
     addingTrack?.let { selected ->
         AddToPlaylistDialog(selected, viewModel, openLogin, onDismiss = { addingTrack = null })
     }
-    viewModel.editingTags.collectAsState().value?.let {
+    editingTags?.let {
         com.nckik.music.ui.sheets.TrackTagEditorSheet(it, viewModel)
     }
     when (val source = loginSource) {
@@ -598,6 +626,8 @@ private fun MorphingStage(
     darkBackdrop: Boolean,
     rhythmFrame: () -> RhythmFrame,
     favorite: Boolean,
+    stageActive: Boolean,
+    stageHidden: Boolean,
     controlsAlpha: Float,
     readLyricPositionSec: (String, Long) -> Double?,
     externalAudioConnected: Boolean,
@@ -647,23 +677,45 @@ private fun MorphingStage(
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     var dockHeight by remember { mutableStateOf(126.dp) }
 
+    var stageOrigin by remember { mutableStateOf(Offset.Zero) }
+    var dockBounds by remember { mutableStateOf(Rect.Zero) }
+    val currentStageOrigin by rememberUpdatedState(stageOrigin)
+    val currentDockBounds by rememberUpdatedState(dockBounds)
+
     BoxWithConstraints(
-        Modifier.fillMaxSize().clipToBounds().pointerInput(pager, collapseEnabled) {
-            if (!collapseEnabled) return@pointerInput
-            val threshold = 48.dp.toPx()
-            var distance = 0f
-            var startedOnPlayer = false
-            detectVerticalDragGestures(
-                onDragStart = {
-                    startedOnPlayer = pager.currentPage == 0 && pager.lyricsProgress < .05f
-                    distance = 0f
-                },
-                onDragEnd = {
-                    if (startedOnPlayer && pager.lyricsProgress < .05f && distance >= threshold) collapse()
-                },
-                onVerticalDrag = { _, delta -> distance += delta },
-            )
-        }.pointerInput(onInteraction) {
+        Modifier.fillMaxSize().clipToBounds()
+            .onGloballyPositioned { stageOrigin = it.positionInRoot() }
+            .pointerInput(pager, collapseEnabled) {
+                if (!collapseEnabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (pager.currentPage != 0 || pager.lyricsProgress >= .05f) return@awaitEachGesture
+                    // 精确排除实际播控区与底部工具栏矩形（同时覆盖竖屏 dockBottom 与横屏 wideControls）。
+                    if (!currentDockBounds.isEmpty && currentDockBounds.contains(currentStageOrigin + down.position)) {
+                        return@awaitEachGesture
+                    }
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, Offset.Zero)
+                    var total = Offset.Zero
+                    var released = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.singleOrNull() ?: break
+                        if (change.id != down.id) break
+                        if (change.isConsumed) return@awaitEachGesture
+                        val delta = change.positionChange()
+                        total += delta
+                        tracker.addPosition(change.uptimeMillis, total)
+                        if (!change.pressed) {
+                            released = true
+                            break
+                        }
+                    }
+                    if (released && pager.currentPage == 0 && pager.lyricsProgress < .05f &&
+                        shouldCollapsePlayerStage(total.x, total.y, tracker.calculateVelocity().y, density.density)
+                    ) collapse()
+                }
+            }.pointerInput(onInteraction) {
             awaitPointerEventScope {
                 while (true) {
                     awaitPointerEvent(PointerEventPass.Initial)
@@ -678,6 +730,8 @@ private fun MorphingStage(
         val safeBottom = insets.calculateBottomPadding()
         val safeWidth = (maxWidth - safeLeft - safeRight).coerceAtLeast(0.dp)
         val safeHeight = (maxHeight - safeTop - safeBottom).coerceAtLeast(0.dp)
+        val isRtl = layoutDirection == LayoutDirection.Rtl
+        val buttonVisualInset = (48.dp - NckikSpacing.hero) / 2
         if (safeWidth > safeHeight * 1.15f) {
             val sidePadding = (safeWidth * .035f).coerceIn(12.dp, 32.dp)
             val verticalPadding = (safeHeight * .03f).coerceIn(6.dp, 16.dp)
@@ -701,36 +755,69 @@ private fun MorphingStage(
                     .padding(horizontal = sidePadding, vertical = verticalPadding),
                 horizontalArrangement = Arrangement.spacedBy(NckikSpacing.md),
             ) {
-                Column(
-                    Modifier.weight(.44f).fillMaxHeight(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(columnGap),
-                ) {
-                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        val edge = minOf(maxWidth * .86f, maxHeight * .94f, 480.dp)
-                        StageCover(
-                            cover = cover,
-                            edge = edge,
-                            radius = tokens.coverRadiusDp,
-                            haloAlpha = 1f,
-                            ambientAccent = ambientAccent,
-                            darkBackdrop = darkBackdrop,
-                            playback = playback,
-                            rhythmFrame = rhythmFrame,
-                            lowMotion = lowMotion,
-                            onClick = null,
-                            modifier = Modifier,
+                BoxWithConstraints(Modifier.weight(.44f).fillMaxHeight()) {
+                    val colWidthPx = constraints.maxWidth
+                    val colHeightPx = constraints.maxHeight
+                    val headerHeightPx = with(density) { headerHeight.roundToPx() }
+                    val utilityHeightPx = with(density) { utilityHeight.roundToPx() }
+                    val columnGapPx = with(density) { columnGap.roundToPx() }
+                    val coverBoxHeightPx = (colHeightPx - headerHeightPx - utilityHeightPx - columnGapPx * 2)
+                        .coerceAtLeast(0)
+                    val maxCoverPx = with(density) { 480.dp.roundToPx() }
+                    val edgePx = minOf(
+                        (colWidthPx * .86f).roundToInt(),
+                        (coverBoxHeightPx * .94f).roundToInt(),
+                        maxCoverPx,
+                    ).coerceAtLeast(1)
+                    val coverLeftPx = ((colWidthPx - edgePx) / 2f).roundToInt()
+                    val headerBoundsPx = computeCoverAlignedHeaderBoundsPx(
+                        containerWidthPx = colWidthPx,
+                        coverLeftPx = coverLeftPx,
+                        coverSizePx = edgePx,
+                        fallbackEndMarginPx = 0,
+                        trailingVisualInsetPx = with(density) { buttonVisualInset.roundToPx() },
+                        minWidthPx = with(density) { 240.dp.roundToPx() },
+                        isRtl = isRtl,
+                    )
+                    Column(
+                        Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(columnGap),
+                    ) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            StageCover(
+                                cover = cover,
+                                edge = with(density) { edgePx.toDp() },
+                                radius = tokens.coverRadiusDp,
+                                haloAlpha = 1f,
+                                ambientAccent = ambientAccent,
+                                darkBackdrop = darkBackdrop,
+                                playback = playback,
+                                rhythmFrame = rhythmFrame,
+                                lowMotion = lowMotion,
+                                onClick = null,
+                                modifier = Modifier.align(AbsoluteAlignment.CenterLeft)
+                                    .absoluteOffset { IntOffset(coverLeftPx, 0) },
+                            )
+                        }
+                        Box(Modifier.fillMaxWidth().height(headerHeight)) {
+                            TrackHeader(
+                                track, ink, favorite, onFavorite, moreMenu, 1f,
+                                marqueeEnabled = !lowMotion,
+                                marqueeRunning = stageActive,
+                                marqueeResetToStart = stageHidden,
+                                modifier = Modifier.align(AbsoluteAlignment.CenterLeft)
+                                    .absoluteOffset { IntOffset(headerBoundsPx.leftPx, 0) }
+                                    .width(with(density) { headerBoundsPx.widthPx.toDp() })
+                                    .fillMaxHeight(),
+                            )
+                        }
+                        BottomUtilityBar(
+                            state.accounts, state.sleepTimer, externalAudioConnected, ink, tokens.ac,
+                            Modifier.widthIn(max = 420.dp).fillMaxWidth().height(utilityHeight),
+                            onOutput, onSourceAccount, onSleepTimer,
                         )
                     }
-                    TrackHeader(
-                        track, ink, favorite, onFavorite, moreMenu, 1f,
-                        Modifier.widthIn(max = 420.dp).fillMaxWidth().height(headerHeight),
-                    )
-                    BottomUtilityBar(
-                        state.accounts, state.sleepTimer, externalAudioConnected, ink, tokens.ac,
-                        Modifier.widthIn(max = 420.dp).fillMaxWidth().height(utilityHeight),
-                        onOutput, onSourceAccount, onSleepTimer,
-                    )
                 }
                 Column(
                     Modifier.weight(.56f).fillMaxHeight(),
@@ -763,7 +850,10 @@ private fun MorphingStage(
                             )
                         }
                         stageState.SaveableStateProvider("wideControls") {
-                            Column(Modifier.widthIn(max = 600.dp).fillMaxWidth()) {
+                            Column(
+                                Modifier.widthIn(max = 600.dp).fillMaxWidth()
+                                    .onGloballyPositioned { dockBounds = it.boundsInRoot() },
+                            ) {
                                 playback.error?.let { message ->
                                     PlaybackErrorPill(message, ink, onRetry)
                                 }
@@ -908,15 +998,35 @@ private fun MorphingStage(
                 Box(Modifier.size(36.dp, 4.dp).background(ink.copy(alpha = .35f), CircleShape))
             }
         }
-        val headerLeft = lerp(gutter, miniLeft + miniSize + NckikSpacing.sm, eased)
+        val mainHeaderBounds = computeCoverAlignedHeaderBounds(
+            containerWidthDp = safeWidth.value,
+            coverLeftDp = mainLeft.value,
+            coverSizeDp = mainSize.value,
+            fallbackEndMarginDp = gutter.value,
+            trailingVisualInsetDp = buttonVisualInset.value,
+            isRtl = isRtl,
+        )
+        val miniHeaderLeft = miniLeft + miniSize + NckikSpacing.sm
+        val miniHeaderWidth = (safeWidth - miniHeaderLeft - gutter).coerceAtLeast(0.dp)
+        val headerLeft = lerp(mainHeaderBounds.leftDp.dp, miniHeaderLeft, eased)
+        val headerWidth = lerp(mainHeaderBounds.widthDp.dp, miniHeaderWidth, eased)
+        val pagerSettled by remember(pager) {
+            derivedStateOf {
+                val p = pager.lyricsProgress
+                p <= .01f || p >= .99f
+            }
+        }
         // 大封面先收拢，标题再向上贴合缩略图，避免文字横穿封面。
         val headerRise = eased * eased * eased * eased
         TrackHeader(
             track, ink, favorite, onFavorite, moreMenu, eased,
-            Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
+            marqueeEnabled = !lowMotion,
+            marqueeRunning = stageActive && pagerSettled,
+            marqueeResetToStart = stageHidden,
+            modifier = Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
                 x = safeLeft + headerLeft,
                 y = safeTop + lerp(coverTop + mainSize + titleGap * gapScale, miniTop, headerRise),
-            ).width((safeWidth - headerLeft - gutter).coerceAtLeast(0.dp))
+            ).width(headerWidth.coerceAtLeast(0.dp))
                 .heightIn(min = lerp(mainHeaderHeight, miniHeaderHeight, eased)),
         )
 
@@ -928,6 +1038,7 @@ private fun MorphingStage(
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .onGloballyPositioned { dockBounds = it.boundsInRoot() }
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(start = gutter, end = gutter, bottom = dockBottom),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1090,6 +1201,101 @@ private fun CoverArt(cover: ImageBitmap?, noteSize: Dp, modifier: Modifier) {
     }
 }
 
+internal data class AlignedHeaderBounds(val leftDp: Float, val widthDp: Float)
+internal data class AlignedHeaderBoundsPx(val leftPx: Int, val widthPx: Int)
+
+/**
+ * 计算与专辑封面严格对齐的标题栏水平几何范围：
+ * - LTR 下标题左边缘严格等于封面左边缘 [coverLeftDp]，右侧视觉按钮外缘与封面右边缘对齐；
+ * - RTL 下标题右边缘严格等于封面右边缘；
+ * - 窄封面下先向末尾方向放宽；仅当极端矮横屏/分屏下起始边缘仍压缩导致无法满足 [minWidthDp] 时，
+ *   再允许起始边缘向外适度回退，确保歌名不会被操作按钮挤没。
+ */
+internal fun computeCoverAlignedHeaderBounds(
+    containerWidthDp: Float,
+    coverLeftDp: Float,
+    coverSizeDp: Float,
+    fallbackEndMarginDp: Float,
+    trailingVisualInsetDp: Float = 4f,
+    minWidthDp: Float = 240f,
+    isRtl: Boolean = false,
+): AlignedHeaderBounds {
+    val safeContainer = containerWidthDp.coerceAtLeast(0f)
+    val safeCoverLeft = coverLeftDp.coerceIn(0f, safeContainer)
+    val safeCoverSize = coverSizeDp.coerceIn(0f, safeContainer - safeCoverLeft)
+    val coverRightMargin = (safeContainer - safeCoverLeft - safeCoverSize).coerceAtLeast(0f)
+    val endFallback = fallbackEndMarginDp.coerceAtLeast(0f)
+    val maxFromStart = if (!isRtl) {
+        (safeContainer - safeCoverLeft).coerceAtLeast(0f)
+    } else {
+        (safeContainer - coverRightMargin).coerceAtLeast(0f)
+    }
+    val fallbackMax = (maxFromStart - endFallback).coerceAtLeast(0f)
+    val idealWidth = safeCoverSize + trailingVisualInsetDp.coerceAtLeast(0f)
+    val alignedWidth = maxOf(idealWidth, minOf(fallbackMax, minWidthDp)).coerceAtMost(maxFromStart)
+    val maxUsableWidth = (safeContainer - endFallback * 2f).coerceAtLeast(0f)
+    val requiredWidth = minOf(minWidthDp, maxUsableWidth)
+    if (alignedWidth < requiredWidth) {
+        val expandedWidth = requiredWidth.coerceAtMost(safeContainer)
+        val left = if (!isRtl) {
+            (safeContainer - endFallback - expandedWidth).coerceIn(0f, safeCoverLeft)
+        } else {
+            endFallback.coerceIn(0f, (safeContainer - expandedWidth).coerceAtLeast(0f))
+        }
+        return AlignedHeaderBounds(leftDp = left, widthDp = expandedWidth)
+    }
+    val left = if (!isRtl) {
+        safeCoverLeft
+    } else {
+        (safeContainer - coverRightMargin - alignedWidth).coerceAtLeast(0f)
+    }
+    return AlignedHeaderBounds(leftDp = left, widthDp = alignedWidth)
+}
+
+/**
+ * 整数像素版对齐计算：供横屏封面与标题栏共享同一套整数像素几何，避免独立浮点取整引入 1px 偏差。
+ */
+internal fun computeCoverAlignedHeaderBoundsPx(
+    containerWidthPx: Int,
+    coverLeftPx: Int,
+    coverSizePx: Int,
+    fallbackEndMarginPx: Int,
+    trailingVisualInsetPx: Int,
+    minWidthPx: Int,
+    isRtl: Boolean = false,
+): AlignedHeaderBoundsPx {
+    val safeContainer = containerWidthPx.coerceAtLeast(0)
+    val safeCoverLeft = coverLeftPx.coerceIn(0, safeContainer)
+    val safeCoverSize = coverSizePx.coerceIn(0, safeContainer - safeCoverLeft)
+    val coverRightMargin = (safeContainer - safeCoverLeft - safeCoverSize).coerceAtLeast(0)
+    val endFallback = fallbackEndMarginPx.coerceAtLeast(0)
+    val maxFromStart = if (!isRtl) {
+        (safeContainer - safeCoverLeft).coerceAtLeast(0)
+    } else {
+        (safeContainer - coverRightMargin).coerceAtLeast(0)
+    }
+    val fallbackMax = (maxFromStart - endFallback).coerceAtLeast(0)
+    val idealWidth = safeCoverSize + trailingVisualInsetPx.coerceAtLeast(0)
+    val alignedWidth = maxOf(idealWidth, minOf(fallbackMax, minWidthPx)).coerceAtMost(maxFromStart)
+    val maxUsableWidth = (safeContainer - endFallback * 2).coerceAtLeast(0)
+    val requiredWidth = minOf(minWidthPx, maxUsableWidth)
+    if (alignedWidth < requiredWidth) {
+        val expandedWidth = requiredWidth.coerceAtMost(safeContainer)
+        val left = if (!isRtl) {
+            (safeContainer - endFallback - expandedWidth).coerceIn(0, safeCoverLeft)
+        } else {
+            endFallback.coerceIn(0, (safeContainer - expandedWidth).coerceAtLeast(0))
+        }
+        return AlignedHeaderBoundsPx(leftPx = left, widthPx = expandedWidth)
+    }
+    val left = if (!isRtl) {
+        safeCoverLeft
+    } else {
+        (safeContainer - coverRightMargin - alignedWidth).coerceAtLeast(0)
+    }
+    return AlignedHeaderBoundsPx(leftPx = left, widthPx = alignedWidth)
+}
+
 @Composable
 private fun TrackHeader(
     track: LocalTrack?,
@@ -1098,19 +1304,25 @@ private fun TrackHeader(
     onFavorite: () -> Unit,
     moreMenu: @Composable () -> Unit,
     progress: Float,
+    marqueeEnabled: Boolean,
+    marqueeRunning: Boolean,
+    marqueeResetToStart: Boolean,
     modifier: Modifier,
 ) {
     val scale = LocalNckikTheme.current.fontScale
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
-            Text(
-                track?.title?.ifBlank { "未知曲目" } ?: "未播放",
+            MarqueeText(
+                text = track?.title?.ifBlank { "未知曲目" } ?: "未播放",
+                color = ink,
                 fontSize = lerp(24.sp, 17.sp, progress) * scale,
                 lineHeight = lerp(31.sp, 23.sp, progress) * scale,
                 fontWeight = FontWeight.Bold,
-                color = ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                enabled = marqueeEnabled,
+                running = marqueeRunning,
+                resetToStart = marqueeResetToStart,
+                resetKey = track?.id,
+                modifier = Modifier.fillMaxWidth(),
             )
             if (track != null) {
                 Text(
@@ -1142,11 +1354,15 @@ private fun TrackMenu(
     viewModel: MainViewModel,
     onToggleDesktopLyrics: () -> Unit,
     onSettings: () -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
     onAddToPlaylist: (LocalTrack) -> Unit,
 ) {
     val desktop = settings.desktopLyrics
     var expanded by remember(track?.id) { mutableStateOf(false) }
     var adjusting by remember(track?.id) { mutableStateOf(false) }
+    val reportExpanded by rememberUpdatedState(onExpandedChange)
+    LaunchedEffect(expanded) { reportExpanded(expanded) }
+    DisposableEffect(Unit) { onDispose { reportExpanded(false) } }
     Box {
         GlassCircleButton(NckikIcons.More, "更多操作", { adjusting = false; expanded = true }, ink)
         GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

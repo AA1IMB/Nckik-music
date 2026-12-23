@@ -106,10 +106,37 @@ object StatsCardExporter {
         chartFill = 0x24E62024,
     )
 
-    // 与 promo/render.py 一致的几何 N 品牌标顶点
-    private val BrandNPoints = arrayOf(
-        0f to 0f, 72f to 0f, 221f to 244f, 221f to 0f, 290f to 0f,
-        290f to 365f, 216f to 365f, 68f to 126f, 68f to 365f, 0f to 365f,
+    // 与应用图标（ic_launcher_foreground.xml 与 player/tools/make-ico.py）共用的 29 段手写 N 闭合三次贝塞尔轮廓
+    private val HandwrittenNCubics = arrayOf(
+        floatArrayOf(0.14680f, 0.14017f, 0.15998f, 0.04977f, 0.17157f, -0.04096f, 0.18417f, -0.13146f),
+        floatArrayOf(0.18417f, -0.13146f, 0.19307f, -0.19536f, 0.20195f, -0.25926f, 0.21111f, -0.32313f),
+        floatArrayOf(0.21111f, -0.32313f, 0.21655f, -0.36101f, 0.21952f, -0.40621f, 0.23245f, -0.44203f),
+        floatArrayOf(0.23245f, -0.44203f, 0.23696f, -0.45454f, 0.24324f, -0.46698f, 0.25239f, -0.47677f),
+        floatArrayOf(0.25239f, -0.47677f, 0.28527f, -0.51189f, 0.35183f, -0.50898f, 0.38272f, -0.47259f),
+        floatArrayOf(0.38272f, -0.47259f, 0.39734f, -0.45536f, 0.40149f, -0.43425f, 0.40050f, -0.41224f),
+        floatArrayOf(0.40050f, -0.41224f, 0.39918f, -0.38327f, 0.39239f, -0.35315f, 0.38734f, -0.32456f),
+        floatArrayOf(0.38734f, -0.32456f, 0.37893f, -0.27689f, 0.37120f, -0.22916f, 0.36399f, -0.18130f),
+        floatArrayOf(0.36399f, -0.18130f, 0.33955f, -0.01915f, 0.32046f, 0.14387f, 0.29557f, 0.30586f),
+        floatArrayOf(0.29557f, 0.30586f, 0.28694f, 0.36201f, 0.28415f, 0.42448f, 0.22284f, 0.44774f),
+        floatArrayOf(0.22284f, 0.44774f, 0.21271f, 0.45159f, 0.20222f, 0.45362f, 0.19143f, 0.45454f),
+        floatArrayOf(0.19143f, 0.45454f, 0.17788f, 0.45570f, 0.16458f, 0.45508f, 0.15153f, 0.45100f),
+        floatArrayOf(0.15153f, 0.45100f, 0.10303f, 0.43585f, 0.07493f, 0.37069f, 0.05158f, 0.32937f),
+        floatArrayOf(0.05158f, 0.32937f, 0.00156f, 0.24085f, -0.04226f, 0.14739f, -0.08549f, 0.05537f),
+        floatArrayOf(-0.08549f, 0.05537f, -0.10716f, 0.00923f, -0.12822f, -0.03752f, -0.15115f, -0.08304f),
+        floatArrayOf(-0.15115f, -0.08304f, -0.15379f, -0.08620f, -0.15642f, -0.08937f, -0.15905f, -0.09253f),
+        floatArrayOf(-0.15905f, -0.09253f, -0.17381f, -0.00506f, -0.18461f, 0.08305f, -0.19585f, 0.17102f),
+        floatArrayOf(-0.19585f, 0.17102f, -0.20370f, 0.23238f, -0.21016f, 0.29384f, -0.21764f, 0.35523f),
+        floatArrayOf(-0.21764f, 0.35523f, -0.22192f, 0.39036f, -0.22493f, 0.44275f, -0.24826f, 0.47076f),
+        floatArrayOf(-0.24826f, 0.47076f, -0.28045f, 0.50942f, -0.35428f, 0.50760f, -0.38340f, 0.46606f),
+        floatArrayOf(-0.38340f, 0.46606f, -0.39895f, 0.44388f, -0.39990f, 0.41431f, -0.39751f, 0.38833f),
+        floatArrayOf(-0.39751f, 0.38833f, -0.37722f, 0.16734f, -0.33741f, -0.05493f, -0.30529f, -0.27462f),
+        floatArrayOf(-0.30529f, -0.27462f, -0.29730f, -0.32931f, -0.29543f, -0.41366f, -0.23215f, -0.43299f),
+        floatArrayOf(-0.23215f, -0.43299f, -0.21918f, -0.43696f, -0.20567f, -0.43743f, -0.19222f, -0.43678f),
+        floatArrayOf(-0.19222f, -0.43678f, -0.17639f, -0.43602f, -0.15975f, -0.43301f, -0.14510f, -0.42683f),
+        floatArrayOf(-0.14510f, -0.42683f, -0.13238f, -0.42147f, -0.12152f, -0.41425f, -0.11286f, -0.40339f),
+        floatArrayOf(-0.11286f, -0.40339f, -0.09035f, -0.37516f, -0.07300f, -0.32909f, -0.05807f, -0.29575f),
+        floatArrayOf(-0.05807f, -0.29575f, -0.01304f, -0.19515f, 0.03051f, -0.09400f, 0.07722f, 0.00586f),
+        floatArrayOf(0.07722f, 0.00586f, 0.09810f, 0.05051f, 0.11937f, 0.09990f, 0.14680f, 0.14017f),
     )
 
     internal fun computeMonotoneTangents(ys: FloatArray, dx: Float): FloatArray {
@@ -195,17 +222,39 @@ object StatsCardExporter {
         return if (lo <= 0) "…" else text.substring(0, boundaries[lo]) + "…"
     }
 
-    private fun drawBrandMarkN(canvas: Canvas, x: Float, y: Float, height: Float, color: Int): Float {
-        val scale = height / 365f
+    private fun drawAppIconBadge(canvas: Canvas, x: Float, y: Float, size: Float, pal: ReportSolidPalette, isBlack: Boolean): Float {
+        val rect = RectF(x, y, x + size, y + size)
+        val radius = size * 0.24f
+        canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+        if (!isBlack) {
+            canvas.drawRoundRect(
+                rect,
+                radius,
+                radius,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.5f
+                    color = pal.border
+                },
+            )
+        }
+        val cx = x + size / 2f
+        val cy = y + size / 2f
+        val scale = size * 0.72f
         val path = Path().apply {
-            moveTo(x + BrandNPoints[0].first * scale, y + BrandNPoints[0].second * scale)
-            for (i in 1 until BrandNPoints.size) {
-                lineTo(x + BrandNPoints[i].first * scale, y + BrandNPoints[i].second * scale)
+            val first = HandwrittenNCubics[0]
+            moveTo(cx + first[0] * scale, cy + first[1] * scale)
+            for (seg in HandwrittenNCubics) {
+                cubicTo(
+                    cx + seg[2] * scale, cy + seg[3] * scale,
+                    cx + seg[4] * scale, cy + seg[5] * scale,
+                    cx + seg[6] * scale, cy + seg[7] * scale,
+                )
             }
             close()
         }
-        canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
-        return 290f * scale
+        canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE31E24.toInt() })
+        return size
     }
 
     private fun buildMonotonePath(pts: List<Pair<Float, Float>>, closeToY: Float? = null): Path = Path().apply {
@@ -285,11 +334,11 @@ object StatsCardExporter {
             else -> "听歌档案"
         }
 
-        // 2. 顶部极简宣传片风格品牌头
-        val markH = if (square) 28f else 34f
-        val markY = if (square) 56f else 74f
-        val markW = drawBrandMarkN(canvas, pad, markY, markH, pal.accent)
-        canvas.drawText("Nckik's music", pad + markW + 14f, markY + markH - 3f, textPaint(if (square) 26f else 30f, pal.fg, bold = true))
+        // 2. 顶部极简宣传片风格品牌头（最新手写 N 应用图标）
+        val iconSize = if (square) 36f else 44f
+        val iconY = if (square) 52f else 68f
+        val markW = drawAppIconBadge(canvas, pad, iconY, iconSize, pal, options.style == StatsCardStyle.Black)
+        canvas.drawText("Nckik's music", pad + markW + 14f, iconY + iconSize * 0.73f, textPaint(if (square) 26f else 30f, pal.fg, bold = true))
 
         val titleY = if (square) 150f else 188f
         canvas.drawText(rangeTitle, pad, titleY, textPaint(if (square) 48f else 60f, pal.fg, bold = true))
