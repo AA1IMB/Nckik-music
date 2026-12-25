@@ -442,6 +442,7 @@ fun PlayerStageScreen(
         val appUpdateState by viewModel.appUpdateState.collectAsState()
         stageState.SaveableStateProvider("settings") {
             SettingsSheet(
+                onResetRadio = viewModel.radio::resetHistory,
                 progress = viewModel.loudnessProgress.collectAsState().value,
                 scanGain = { viewModel.scanLoudness(missingOnly = it) },
                 cancelGain = viewModel::cancelLoudness,

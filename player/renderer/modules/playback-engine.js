@@ -165,8 +165,8 @@ async function applyQuality(k) {
   renderFmtPopover();
 
   const codec = String(info.codec || '').toUpperCase();
-  const actualLabel = info.level === 'hires' ? ['Hi-Res', codec].filter(Boolean).join(' ')
-    : info.lossless && codec === 'FLAC' ? '无损 FLAC'
+  const actualLabel = info.level === 'hires' ? 'Hires'
+    : info.lossless && codec === 'FLAC' ? 'FLAC'
       : info.bitrate ? `${Math.round(info.bitrate / 1000)} kbps` : codec;
   const message = info.downgraded
     ? `已切到${QUALITY_NAME[target]} · 实际音质 ${actualLabel}`
@@ -256,7 +256,7 @@ async function searchFmtFallback() {
     return;
   }
   search.items = result.items;
-  msg.textContent = result.items.length ? '选择一个音源并记住换源' : '没有找到候选，试试修改搜索词';
+  msg.textContent = result.items.length ? '选择后将记住这首歌的音源' : '没找到匹配的歌曲，换个关键词试试';
   list.innerHTML = result.items.map(item => `<button type="button" class="fmt-fallback-item" data-target-id="${esc(item.targetId)}">
     <span><span class="tag">${esc(USER_LIST_SOURCES[item.source])}</span>${esc(item.title)}</span>
     <span><small>${esc(item.artist || '未知艺人')} · ${esc(durationText(item))} · ${esc(String(item.score))} 分${item.vip ? ' · 可能需会员' : ''}</small></span>
@@ -1354,7 +1354,7 @@ function syncPlayIcon() {
 function togglePlay() {
   window.PersonalMusic?.cancelStart();
   cancelCrossfade();
-  if (!S.q.length) { toast(S.settings.playlist.length ? '播放列表里的歌都不在曲库了' : '播放列表是空的 · 先去「选择歌单」或「插入歌曲」'); return; }
+  if (!S.q.length) { toast(S.settings.playlist.length ? '曲库中找不到这些歌曲，请重新导入' : '播放列表为空，请先添加歌曲'); return; }
   if (S.i < 0) { playAt(0); return; }
   if (S.excl && S.excl.active) {
     if (S.playing) {
@@ -1427,7 +1427,6 @@ const MODE_META = {
 };
 
 function stepIndex(dir = 1, from = S.i) {
-  if (window.PersonalMusic?.single && dir > 0 && from === 0) return 0;
   const n = S.q.length;
   if (!n) return -1;
   const mode = S.settings.playMode;
@@ -1523,7 +1522,7 @@ function skipFailedPreflight(qi, { manualDir }) {
 function manualStep(dir) {
   window.PersonalMusic?.manual(dir);
   errStreak = 0;
-  if (!S.q.length) { toast('播放列表是空的'); return; }
+  if (!S.q.length) { toast('播放列表为空，请先添加歌曲'); return; }
   const base = pendingQueueIndex >= 0 && pendingQueueIndex < S.q.length ? pendingQueueIndex : S.i;
   const i = manualTarget(dir, base);
   if (i >= 0) return playAt(i, { manualDir: dir });
@@ -1700,6 +1699,7 @@ function lanRequest(action, payload) {
         path, title, artist, album, duration, audioFile, cueFile, trackNo, startSec, endSec,
         hasCover: !!cover || !!getCover(path), hasLyrics: !!embeddedLyrics
       }));
+    case 'statsChanged': return loadListeningStats().then(() => true);
     case 'state': return lanPlayerState();
     case 'command': return lanCommand(payload);
     case 'export': {

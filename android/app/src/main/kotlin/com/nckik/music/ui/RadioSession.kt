@@ -25,6 +25,16 @@ internal class RadioSession(
     private var expected: String? = null
     private var key = ""
     private val skipped = ArrayDeque<String>()
+    private val played = vm.getApplication<android.app.Application>()
+        .getSharedPreferences("radio_played", android.content.Context.MODE_PRIVATE)
+
+    fun resetHistory() {
+        played.edit().clear().apply()
+        lastAttempt = null
+        onPlayback(playback.state.value)
+        vm.notify("已重置电台已播记录")
+    }
+
     private val manual = mutableSetOf<String>()
     fun keep(id: String) { if (active.value) manual += id }
 
@@ -112,7 +122,10 @@ internal class RadioSession(
     fun onPlayback(state: PlaybackUiState) {
         if (!active.value || !state.isConnected || state.currentIndex < 0) return
         expected?.let { if (state.currentTrack?.id != it && state.currentTrack?.radioItem != true) return else expected = null }
-        if (state.queue.size - state.currentIndex > 3 || request?.isActive == true || !state.isPlaying) return
+        if (!state.isPlaying) return
+        val current = state.currentTrack ?: return
+        if (!played.contains(current.id)) played.edit().putBoolean(current.id, true).apply()
+        if (state.queue.size - state.currentIndex > 3 || request?.isActive == true) return
         val attempt = Triple(state.queue.size, state.currentIndex, state.currentTrack?.id.orEmpty())
         if (lastAttempt == attempt) return
         lastAttempt = attempt
@@ -130,11 +143,14 @@ internal class RadioSession(
         val skipIds = skipped.toSet()
         request = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val picked = withTimeoutOrNull(18000) {
+                val result = withTimeoutOrNull(18000) {
                     val candidates = if (source == MusicSourceId.LOCAL) state.tracks.filterNot { it.isOnline }
                         else online(source)
-                    withContext(Dispatchers.Default) { select(state, before, candidates, skipIds, initial) }
-                }.orEmpty()
+                    withContext(Dispatchers.Default) {
+                        select(state, before, candidates, skipIds, initial) to candidates.any { it.playable && !it.isTrial }
+                    }
+                }
+                val picked = result?.first.orEmpty()
                 ensureActive()
                 if (identity(vm.uiState.value) != sourceKey || !vm.uiState.value.settings.radioEnabled) return@launch
                 val now = playback.state.value
@@ -142,7 +158,8 @@ internal class RadioSession(
                         now.playWhenReady != before.playWhenReady)) return@launch
                 if (picked.isEmpty()) {
                     if (!initial && now.currentIndex < now.queue.lastIndex) return@launch
-                    vm.notify("电台暂无可播歌曲，请检查曲库、网络或音源登录状态")
+                    vm.notify(if (result?.second == true) "电台歌曲已听完。可切换音源，或在播放设置中重置已播记录。"
+                        else "没有可播放的歌曲，请检查曲库或音源登录状态")
                     return@launch
                 }
                 if (initial) {
@@ -153,13 +170,13 @@ internal class RadioSession(
                     playback.setQueue(picked)
                 } else if (active.value) {
                     val pending = now.queue.drop(now.currentIndex + 1).map { it.id }.toSet()
-                    playback.insertTracks(picked.filterNot { it.id in pending })
+                    playback.insertTracks(picked.filterNot { it.id in pending || played.contains(it.id) })
                     playback.trimRadioHistory()
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                vm.notify("电台加载失败，请检查音源和网络")
+                vm.notify("电台加载失败，请检查网络和音源设置")
             } finally {
                 if (request === coroutineContext[Job]) {
                     starting.value = false
@@ -194,10 +211,9 @@ internal class RadioSession(
         val history = stats.groupBy { it.trackKey }
         val artists = stats.groupingBy { it.artist.trim().lowercase() }.eachCount()
         val favorites = state.userLists.rows("favorites").map { it.text("id") }.toSet()
-        val pending = if (initial) emptySet() else before.queue.drop(before.currentIndex + 1).map { it.id }.toSet()
-        val tracks = candidates.filter { it.playable && !it.isTrial && it.id !in pending &&
-            (it.isOnline || it.uri.isNotBlank()) }.associateBy { it.id }.toMutableMap()
-        if (!initial && (tracks.size > 1 || pending.isNotEmpty())) tracks.remove(before.currentTrack?.id)
+        val pending = if (initial) emptySet() else before.queue.map { it.id }.toSet()
+        val tracks = candidates.filter { it.playable && !it.isTrial && it.id !in pending && !played.contains(it.id) &&
+            (it.isOnline || it.uri.isNotBlank()) }.associateBy { it.id }
         val ids = mutableMapOf<String, String>()
         val songs = tracks.values.map { track ->
             val portable = if (stats.isEmpty()) track.id else store.portableStatsKey(track)

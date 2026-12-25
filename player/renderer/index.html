@@ -14,7 +14,7 @@
 
   <header class="bar">
     <div class="bar-l">
-      <button class="ibtn" id="btnLib" title="曲库 (Ctrl+O)">
+      <button class="ibtn" id="btnLib" title="曲库">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <rect x="3.75" y="3.75" width="16.5" height="16.5" rx="4"/>
           <path d="M10.8 14.8V9.3l4.6-1v5.5"/>
@@ -68,15 +68,15 @@
             <div class="coversheen"></div>
             <div class="cover-empty" id="coverEmpty">
               <div class="ce-t" id="ceT">还没有音乐</div>
-              <div class="ce-d" id="ceD">拖入文件，或点击导入</div>
+              <div class="ce-d" id="ceD">拖入音乐文件或按 Ctrl+O 导入</div>
             </div>
           </div>
           <div class="rhy-ring" aria-hidden="true"></div>
         </div>
       </div>
       <div class="meta">
-        <div class="mt" id="npT">未载入</div>
-        <div class="ma" id="npA">支持 MP3 / FLAC / WAV / M4A / OGG</div>
+        <div class="mt" id="npT">未播放</div>
+        <div class="ma" id="npA"></div>
         <div class="mf" id="npF"></div>
       </div>
     </section>
@@ -84,12 +84,12 @@
     <section class="lyrcol">
       <div class="ln-inner" id="lnInner"></div>
       <div class="lyr-empty" id="lyrEmpty">
-        <span id="lyrEmptyHint">暂无歌词 · 同目录放置同名 .lrc 即可</span>
+        <span id="lyrEmptyHint">暂无歌词</span>
         <button type="button" class="lyr-match-link" id="btnLyrEmptyMatch" hidden>在线匹配歌词</button>
       </div>
       <div class="lyr-tools" id="lyrTools" aria-label="歌词时间微调">
         <button type="button" id="btnLyrMinus" title="歌词延后 0.5 秒">−0.5s</button>
-        <button type="button" class="lyr-off" id="btnLyrReset" title="点击复位歌词偏移">0.0s</button>
+        <button type="button" class="lyr-off" id="btnLyrReset" title="重置歌词偏移">0.0s</button>
         <button type="button" id="btnLyrPlus" title="歌词提前 0.5 秒">+0.5s</button>
         <button type="button" id="btnLyrMatch" title="在线匹配歌词" hidden>配词</button>
       </div>
@@ -229,15 +229,14 @@
 <div class="pop plpop" id="popPl">
   <div class="pop-head"><span>播放列表</span><button class="ghost mini" id="radioQueue" hidden>进入个性电台</button><span class="pl-sub" id="plCount">0 首</span></div>
   <div class="pl-tools">
-    <button class="ghost mini" id="plSelect" title="用某个歌单整体覆盖播放列表">选择歌单</button>
-    <button class="ghost mini" id="plInsert" title="挑一首歌追加到末尾">插入歌曲</button>
-    <button class="ghost mini" id="plClear" title="清空（不改动源歌单）">清空</button>
+    <button class="ghost mini" id="plSelect" title="用歌单替换播放列表">选择歌单</button>
+    <button class="ghost mini" id="plInsert" title="添加歌曲到播放列表末尾">加到末尾</button>
+    <button class="ghost mini" id="plClear" title="清空播放列表，保留原歌单">清空</button>
     <button type="button" class="ghost mini" id="plImport" title="从歌单文件导入">导入</button>
     <button type="button" class="ghost mini" id="plExport" title="导出为歌单文件">导出</button>
   </div>
   <div id="plAsk"></div>
   <div class="pl-body" id="plBody"></div>
-  <div class="pop-note" id="plNote">点条目播放 · × 只从本列表移除，不改动源歌单</div>
 </div>
 
 <div class="pop pl-picker" id="popPlPicker" role="dialog" aria-labelledby="plPickerTitle">
@@ -313,7 +312,7 @@
       <button data-view="songs">歌曲</button><button data-view="albums">专辑</button><button data-view="artists">歌手</button><button data-view="folders">文件夹</button><button data-view="hires">Hi-Res</button>
     </nav>
     <div class="dr-actions" id="localActions">
-      <button class="ghost" id="btnAddFiles">导入文件</button>
+      <button class="ghost" id="btnAddFiles" title="导入文件 (Ctrl+O)">导入文件</button>
       <button class="ghost" id="btnAddFolder">导入文件夹</button>
     </div>
     <div class="linkrow" id="netActions">
@@ -389,6 +388,11 @@
               <button type="button" data-value="frosted">毛玻璃</button>
               <button type="button" data-value="liquid">液态玻璃</button>
             </div>
+            <label class="line" id="liquidLevelRow" hidden>
+              <span class="k">通透强度</span>
+              <input id="liquidLevel" type="range" min="0" max="100" step="1" value="65">
+              <output for="liquidLevel" id="liquidValue">65%</output>
+            </label>
             <div class="lbl" id="lblThemePreset">主题预设</div>
             <div class="seg theme-seg" id="segThemePreset" role="group" aria-labelledby="lblThemePreset">
               <button type="button" data-value="default">默认</button>
@@ -598,11 +602,12 @@
 
           <div class="lbl">个性电台</div>
           <div class="group">
-            <label class="line"><span class="k">启动时自动播放<small>根据本机听歌记录和红心选曲，可在播放列表中切换</small></span><input class="setting-checkbox" type="checkbox" id="radioEnabled"></label>
+            <label class="line"><span class="k">启动时自动播放<small>按听歌记录和红心选歌，自动跳过电台已播歌曲</small></span><input class="setting-checkbox" type="checkbox" id="radioEnabled"></label>
             <label class="line" id="radioSourceRow"><span class="k">电台音源</span><select class="vin" id="radioSource">
               <option value="follow">跟随当前音源</option><option value="local">本地曲库</option><option value="net">网易云音乐</option>
               <option value="bil">哔哩哔哩</option><option value="qqapp">QQ 音乐</option><option value="kugou">酷狗音乐</option>
             </select></label>
+            <button class="ghost mini" id="radioReset" hidden>重置电台已播记录</button>
           </div>
           <div class="lbl" id="secPlay">播放</div>
           <div class="group">
@@ -693,9 +698,9 @@
               <div class="sw on" id="swTr"><i></i></div></div>
             <div class="line"><div class="k">自动在线配词<small>本地或在线曲目无原生歌词时，自动使用曲名、艺人及音频时长向网易云 / QQ 音乐匹配歌词，也可在歌词栏手动换词或清除</small></div>
               <button type="button" class="sw on" id="swBilLyric" role="switch" aria-checked="true" aria-label="自动在线配词"><i></i></button></div>
-            <div class="line"><div class="k">歌词时间轴<small>LRC 逐行时间戳；点击任意歌词可跳转，悬停歌词区可 ±0.5s 微调</small></div><div class="v">LRC</div></div>
-            <div class="line"><div class="k">播放模式<small>与播放键左侧的按钮同一个开关，点一下循环切换</small></div><div class="v" id="setMode">顺序播放</div></div>
-            <div class="line"><div class="k">桌面悬浮歌词<small>独立透明置顶窗口，后台办公/游戏时实时显示当前句</small></div>
+            <div class="line"><div class="k">歌词时间轴<small>选择歌词可跳到对应时间。鼠标移入歌词区可微调时间。</small></div><div class="v">LRC</div></div>
+            <div class="line"><div class="k">播放模式</div><div class="v" id="setMode">顺序播放</div></div>
+            <div class="line"><div class="k">桌面歌词<small>在其他窗口上方显示当前歌词</small></div>
               <div class="sw" id="swDlyr"><i></i></div></div>
             <div class="line"><div class="k">锁定桌面歌词穿透<small>开启后鼠标穿透桌面歌词，不遮挡下方窗口操作</small></div>
               <div class="sw" id="swDlyrLock"><i></i></div></div>
@@ -728,7 +733,7 @@
             </div>
             <div class="line"><div class="k">任务栏播放进度<small>在 Windows 任务栏图标上实时显示当前播放进度与暂停态</small></div>
               <div class="sw on" id="swTaskbarProg"><i></i></div></div>
-            <div class="line"><div class="k">点击关闭按钮<small>最小化仍保留在任务栏以使用缩略图三键；关闭可选退到托盘</small></div>
+            <div class="line"><div class="k">关闭窗口时</div>
               <div class="seg compact" id="segClose"><b data-c="exit" class="on">退出</b><b data-c="tray">托盘</b></div></div>
             <div class="line col">
               <div class="sleep-head"><div class="k">睡眠定时<small>到时平滑淡出并暂停播放</small></div><div class="v" id="setSleep">已关闭</div></div>
@@ -746,7 +751,7 @@
                 <button class="sleep-chip" id="sleepExtend" hidden>+10 分</button>
               </div>
             </div>
-            <div class="line" id="elevRow" hidden><div class="k">权限提醒<small>当前以管理员权限运行，Windows UIPI 可能拦截任务栏缩略图点击，建议普通权限启动</small></div><div class="v err">已提权</div></div>
+            <div class="line" id="elevRow" hidden><div class="k">权限提醒<small>任务栏播放按钮可能失效。请以普通权限重新启动。</small></div><div class="v err">管理员模式</div></div>
           </div>
 
           <div class="lbl">快捷键</div>
@@ -806,15 +811,15 @@
                 <button type="button" class="ghost mini" id="btnStatsClear">清空统计</button>
               </div>
               <div class="pl-ask backup-confirm" id="statsClearAsk" hidden>
-                <div>确定清空全部本地听歌统计记录？此操作不可撤销（不影响红心收藏与自建歌单）。</div>
+                <div>清空本机听歌统计？此操作无法撤销，红心和歌单会保留。</div>
                 <div class="authrow backup-actions">
-                  <button type="button" class="ghost" id="btnStatsClearYes">确认清空</button>
+                  <button type="button" class="ghost" id="btnStatsClearYes">清空统计</button>
                   <button type="button" class="ghost" id="btnStatsClearNo">取消</button>
                 </div>
               </div>
             </div>
             <label class="line">
-              <span class="k">跨端备份与局域网互传时包含听歌统计<small>仅包含脱敏曲目指纹与播放时长，双端导入自动幂等去重合并</small></span>
+              <span class="k">备份和局域网互传包含听歌统计<small>导入时合并播放记录，重复记录只计一次。</small></span>
               <input class="setting-checkbox" type="checkbox" id="chkBackupStats" checked>
             </label>
           </div>
@@ -867,10 +872,12 @@
               </div>
             </div>
           </div>
-          <div class="lbl">局域网串流与手机遥控（PC ↔ 手机）</div>
+          <div class="lbl">局域网串流与手机遥控</div>
           <div class="group server-card" id="lanStreamCard">
             <div class="line"><div class="k">共享本地曲库<small>仅在可信网络开启。持有码的设备可播放歌曲和控制电脑。</small></div>
               <span id="lanStreamState" role="status">已停止</span></div>
+            <label class="line"><span class="k">允许同步听歌统计<small>本次服务期间，已配对设备可双向合并歌曲记录、播放时间与时长。</small></span>
+              <input type="checkbox" class="setting-checkbox" id="lanStatsAllowed"></label>
             <select class="vin" id="selLanStreamHost" aria-label="串流网卡"></select>
             <div class="authrow lan-actions">
               <button class="ghost" id="btnLanStreamToggle">开启服务</button>
@@ -890,7 +897,7 @@
             <div class="line"><div class="k">版本</div><div class="v" id="verNum">—</div></div>
             <div class="line"><div class="k">自动检查更新<small>启动时自动检查 GitHub 仓库（AA1IMB/Nckik-music）最新版本</small></div>
               <div class="sw on" id="swAutoUpd"><i></i></div></div>
-            <div class="line"><div class="k">检查更新<small id="updSub">点击下方按钮检查 GitHub 最新发布</small></div>
+            <div class="line"><div class="k">检查更新<small id="updSub"></small></div>
               <div class="v dim" id="updState">未检查</div></div>
             <div class="line col" id="updPanel">
               <div class="upd-notes" id="updNotes" hidden></div>
@@ -934,7 +941,7 @@
 <div class="mini-shell" id="miniShell" aria-label="迷你播放器">
   <div class="mini-cov" id="miniCov"><img id="miniImg" alt=""><span id="miniPh">♪</span></div>
   <div class="mini-info">
-    <div class="mini-t" id="miniT">未载入</div>
+    <div class="mini-t" id="miniT">未播放</div>
     <div class="mini-s" id="miniS">Nckik′s music</div>
     <div class="mini-ctrls">
       <button class="mbtn" id="miniPrev" title="上一首">

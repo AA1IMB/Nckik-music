@@ -80,7 +80,7 @@ internal fun LyricMatchSheet(state: LyricMatchSheetState, viewModel: MainViewMod
                             verticalAlignment = Alignment.CenterVertically) {
                             if (state.searching || state.applying) LyricProgress()
                             Text(when {
-                                state.applying -> "正在自动匹配歌词…"
+                                state.applying -> "正在匹配歌词…"
                                 state.searching -> "正在搜索歌词…"
                                 else -> state.error ?: "输入歌名或艺人后搜索"
                             }, color = tokens.ctl, style = MaterialTheme.typography.bodyMedium)
@@ -168,7 +168,7 @@ private fun LyricPreview(state: LyricMatchSheetState, candidate: LyricSearchCand
                         overflow = TextOverflow.Ellipsis)
                 }
             }
-            GlassButton(onClick = onApply, modifier = Modifier.fillMaxWidth()) { Text("应用此歌词") }
+            GlassButton(onClick = onApply, modifier = Modifier.fillMaxWidth()) { Text("使用这版歌词") }
         }
     }
 }

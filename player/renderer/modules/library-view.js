@@ -108,7 +108,7 @@ function renderFmtPopover() {
     } else if (isBil(k)) {
       note.textContent = '哔哩哔哩在无损和 Hi-Res 档位优先播放可用的 FLAC 音轨。';
     } else if (k.downgraded) {
-      const actual = k.lossless && k.codec === 'FLAC' ? 'FLAC 无损' : (k.bitrate ? bitrate : '');
+      const actual = k.lossless && k.codec === 'FLAC' ? 'FLAC' : (k.bitrate ? bitrate : '');
       note.textContent = `未取得「${QUALITY_NAME[curQuality()]}」音质，已按可用音质${actual ? ' ' + actual : ''}播放。`;
     } else {
       note.textContent = '';

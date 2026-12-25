@@ -50,7 +50,19 @@ function createStatsIpc(ctx) {
     return statsCore.normalizeEvent(ev);
   }
 
-  async function recordEvent(raw) {
+  // 串行执行读、合并和落盘，避免同步请求与切歌同时读取同一份旧统计。
+  let pending = Promise.resolve();
+  function serialize(operation) {
+    const result = pending.then(operation);
+    pending = result.catch(() => {});
+    return result;
+  }
+
+  function recordEvent(raw) { return serialize(() => appendEvent(raw)); }
+  function mergeIncomingStats(incoming, mode) { return serialize(() => mergeStore(incoming, mode)); }
+  function clearStats() { return serialize(resetStore); }
+
+  async function appendEvent(raw) {
     const clean = sanitizeRawEvent(raw);
     if (!clean) return { ok: true, recorded: false };
     await waitForJSONWrites([statsPath]);
@@ -77,7 +89,7 @@ function createStatsIpc(ctx) {
     return true;
   }
 
-  async function mergeIncomingStats(incoming, mode = 'merge') {
+  async function mergeStore(incoming, mode = 'merge') {
     await waitForJSONWrites([statsPath]);
     if (!incoming || !Array.isArray(incoming.events)) return readStatsStore();
     const current = readStatsStore();
@@ -88,7 +100,7 @@ function createStatsIpc(ctx) {
     return next;
   }
 
-  async function clearStats() {
+  async function resetStore() {
     await waitForJSONWrites([statsPath]);
     const empty = { version: statsCore.STATS_VERSION, updatedAt: Date.now(), events: [] };
     await writeJSONAsync(statsPath, empty, false);
@@ -97,6 +109,7 @@ function createStatsIpc(ctx) {
 
   function registerStatsIpc() {
     ipcMain.handle('stats:get', async () => {
+      await pending;
       await waitForJSONWrites([statsPath]);
       return readStatsStore();
     });

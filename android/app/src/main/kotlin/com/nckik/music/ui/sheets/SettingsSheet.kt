@@ -169,6 +169,7 @@ private enum class Category(val label: String, val description: String, val icon
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SettingsSheet(
+    onResetRadio: () -> Unit,
     progress: com.nckik.music.audio.LoudnessScanProgress,
     scanGain: (Boolean) -> Unit,
     cancelGain: () -> Unit,
@@ -262,10 +263,10 @@ fun SettingsSheet(
                                 accounts, libraryModel, settings, onBrowse,
                                 onGatewayEnabled, onGatewayUrl, onLogin, onLogout,
                             )
-                            ActionRow("电脑局域网串流与遥控", NckikIcons.QrCode, onOpenLanTransfer)
+                            ActionRow("电脑互联 · 串流、遥控与统计同步", NckikIcons.QrCode, onOpenLanTransfer)
                         }
                         Category.Playback -> {
-                            PlaybackSettings(progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
+                            PlaybackSettings(onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
                             UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
                         }
                         Category.Storage -> {
@@ -276,7 +277,7 @@ fun SettingsSheet(
                                 onToggleIncludeInBackup = { checked -> onUpdate { it.copy(backupIncludeStats = checked) } },
                                 onClearStats = onClearStats,
                             )
-                            ActionRow("电脑局域网串流与遥控", NckikIcons.QrCode, onOpenLanTransfer)
+                            ActionRow("电脑互联 · 串流、遥控与统计同步", NckikIcons.QrCode, onOpenLanTransfer)
                             ActionRow("私有曲库 · Navidrome / WebDAV", NckikIcons.Folder,
                                 { onBrowse(settings.webdav.enabled && !settings.navidrome.enabled) })
                             GlassSection("在线音频边听边存", formatStorageBytes(streamCacheBytes)) {
@@ -324,10 +325,7 @@ private fun GlassMaterialPreviewCard(material: GlassStyle) {
                         drawRect(tokens.base.copy(alpha = .38f))
                     }
                 },
-        ) {
-            Text("AURA  /  01", Modifier.padding(NckikSpacing.sm), color = tokens.fg.copy(alpha = .4f),
-                fontWeight = FontWeight.Bold, fontSize = 36.sp, maxLines = 1)
-        }
+        )
         Row(
             Modifier.padding(horizontal = NckikSpacing.sm).fillMaxWidth().height(MiniPlayerMetrics.height)
                 .glassSurface(tokens.miniPlayerShape, level = GlassLevel.Floating, backdrop = backdrop)
@@ -345,7 +343,7 @@ private fun GlassMaterialPreviewCard(material: GlassStyle) {
             Column(Modifier.weight(1f)) {
                 Text(material.label, style = MaterialTheme.typography.titleSmall, color = tokens.fg, maxLines = 1)
                 Text(
-                    if (material == GlassStyle.Liquid) "边缘折射 · 镜面高光" else "柔和磨砂 · 漫反射",
+                    if (material == GlassStyle.Liquid) "通透强度 ${tokens.liquidLevel}%" else "柔和磨砂 · 漫反射",
                     style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .82f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -373,16 +371,12 @@ private fun AppearanceSettings(
     var radius by remember(theme.radius) { mutableFloatStateOf(theme.radius.toFloat()) }
     var blur by remember(theme.lyricBlur) { mutableFloatStateOf(theme.lyricBlur.toFloat()) }
     var scale by remember(theme.fontScale) { mutableFloatStateOf(theme.fontScale.toFloat()) }
-    val preview = remember(tokens, radius, blur, scale) {
-        tokens.copy(radiusDp = radius.dp, blurScale = blur, fontScale = scale)
+    var clarity by remember(settings.liquidLevel) { mutableFloatStateOf(settings.liquidLevel.coerceIn(0, 100).toFloat()) }
+    val preview = remember(tokens, radius, blur, scale, clarity) {
+        tokens.copy(liquidLevel = clarity.toInt(), radiusDp = radius.dp, blurScale = blur, fontScale = scale)
     }
     val typography = remember(scale, tokens.fontFamily) { systemTypography(scale, tokens.fontFamily) }
     GlassSection("主题与配色") {
-        CompositionLocalProvider(LocalNckikTheme provides preview) {
-            MaterialTheme(typography = typography) {
-                GlassMaterialPreviewCard(GlassStyle.fromId(settings.glassStyle))
-            }
-        }
         GlassChoiceRow("主题模式", settings.themeMode, listOf("dark" to "夜间", "light" to "日间", "auto" to "自动")) { mode ->
             onUpdate { it.copy(themeMode = mode) }
         }
@@ -390,9 +384,20 @@ private fun AppearanceSettings(
         GlassChoiceRow("玻璃材质", material.id, GlassStyle.entries.map { it.id to it.label }) { id ->
             onUpdate { it.copy(glassStyle = id) }
         }
+        CompositionLocalProvider(LocalNckikTheme provides preview) {
+            MaterialTheme(typography = typography) {
+                GlassMaterialPreviewCard(GlassStyle.fromId(settings.glassStyle))
+            }
+        }
+        if (material == GlassStyle.Liquid) {
+            SettingSlider("通透强度", settings.liquidLevel.coerceIn(0, 100).toDouble(), 0f..100f,
+                "%.0f%%", steps = 99, onPreview = { clarity = kotlin.math.round(it) }) { value ->
+                onUpdate { it.copy(liquidLevel = kotlin.math.round(value).toInt().coerceIn(0, 100)) }
+            }
+        }
         if (material == GlassStyle.Liquid && (Build.VERSION.SDK_INT < 33 || settings.lowMotion)) {
             Text(
-                "当前环境以晶透高光模式呈现，Android 13+ 非省电模式下启用实时镜头折射",
+                "实时折射需要 Android 13 或更高版本，并关闭省电模式。",
                 style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl,
             )
         }
@@ -593,7 +598,7 @@ private fun PrivateAccountSection(model: MainViewModel, settings: AppSettingsSta
         if (dav && enabled) webDavTrackCount = withContext(Dispatchers.IO) { model.privateLibrary.index().size }
     }
     val status = when {
-        !enabled -> if (expanded) "未配置" else "未配置 · 点击展开"
+        !enabled -> "未配置"
         dav -> "已索引 $webDavTrackCount 首"
         else -> "已连接 · ${nd.serverVersion}"
     }
@@ -758,6 +763,7 @@ internal fun DeviceProfileSettings(settings: AppSettingsState, onUpdate: ((AppSe
 
 @Composable
 private fun PlaybackSettings(
+    onResetRadio: () -> Unit,
     progress: com.nckik.music.audio.LoudnessScanProgress,
     scanGain: (Boolean) -> Unit,
     cancelGain: () -> Unit,
@@ -768,14 +774,15 @@ private fun PlaybackSettings(
     onToggleDesktopLyrics: () -> Unit,
     onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
 ) {
-    GlassSection("个性电台", "根据本机听歌记录和红心选曲，可在当前队列中切换") {
+    GlassSection("个性电台", "按听歌记录和红心选歌，自动跳过电台已播歌曲") {
         SwitchRow("启动时自动播放", settings.radioEnabled) { enabled ->
             onUpdate { it.copy(radioEnabled = enabled) }
         }
         if (settings.radioEnabled) {
             GlassChoiceRow("电台音源", settings.radioSource,
-                listOf("follow" to "跟随当前") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
+                listOf("follow" to "跟随当前音源") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
             ) { id -> onUpdate { it.copy(radioSource = id) } }
+            GlassTextButton(onResetRadio) { Text("重置电台已播记录") }
         }
     }
     DeviceProfileSettings(settings, onUpdate)
@@ -933,11 +940,11 @@ private fun StatsStorageSection(
     GlassSection("听歌统计") {
         Text(summary, style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
         ActionRow("查看听歌统计与报告", NckikIcons.BarChart, onOpenStats)
-        SwitchRow("备份与局域网互传包含统计", includeInBackup, onToggleIncludeInBackup)
+        SwitchRow("备份和局域网互传包含听歌统计", includeInBackup, onToggleIncludeInBackup)
         if (confirmingClear) {
-            Text("确定清空全部本地听歌统计？不影响红心收藏与歌单。", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+            Text("清空本机听歌统计？红心和歌单会保留。", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
             Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
-                GlassButton(onClick = { confirmingClear = false; onClearStats() }) { Text("确认清空") }
+                GlassButton(onClick = { confirmingClear = false; onClearStats() }) { Text("清空统计") }
                 GlassTextButton(onClick = { confirmingClear = false }) { Text("取消") }
             }
         } else {
@@ -1047,7 +1054,7 @@ private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) 
                 val verification = if (update.download.sha256Verified) "SHA-256 校验通过" else "未提供该安装包的 SHA-256 校验值"
                 Text("安装包已就绪（$verification）")
                 if (update.needsPermission) {
-                    Text("请在系统设置中允许此应用安装未知来源的应用，返回后再次点击「立即安装」。", color = tokens.ctl)
+                    Text("在系统设置中开启「允许来自此来源的应用」，然后返回安装。", color = tokens.ctl)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                     GlassButton(onClick = actions.onInstall) { Text("立即安装") }

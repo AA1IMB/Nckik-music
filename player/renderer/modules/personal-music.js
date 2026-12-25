@@ -9,7 +9,17 @@ window.PersonalMusic = (() => {
   let saved = null, pending = false, revision = 0, loading = false, attempt = '', bootReady = false;
   let statsReady;
   const automatic = new Set();
-  let single = false;
+  const historyKey = 'radio.played';
+  const played = new Set();
+  try {
+    const ids = JSON.parse(window.localStorage?.getItem(historyKey) || '[]');
+    if (Array.isArray(ids)) for (const id of ids) played.add(id);
+  } catch { /* 存储不可用时仍在本次运行中去重。 */ }
+
+  function savePlayed() {
+    try { window.localStorage?.setItem(historyKey, JSON.stringify([...played])); }
+    catch { toast('已播记录保存失败，重启后可能重复播放'); }
+  }
   function manualItem(id) { automatic.delete(id); }
   const idOf = t => String(t.path || t.id || '');
   const artistKey = t => (t.artist || '').trim().toLowerCase();
@@ -39,7 +49,7 @@ window.PersonalMusic = (() => {
     const byId = new Map(), keys = new Map(), songs = [];
     for (const t of tracks) {
       const id = idOf(t);
-      if (!usable(t) || byId.has(id) || tail.has(id)) continue;
+      if (!usable(t) || byId.has(id) || played.has(id) || tail.has(id)) continue;
       const key = statKey(t), artist = artistKey(t);
       keys.set(key, id);
       byId.set(id, t);
@@ -74,6 +84,7 @@ window.PersonalMusic = (() => {
   function paint() {
     $('#radioEnabled').checked = enabled();
     $('#radioSourceRow').hidden = !enabled();
+    $('#radioReset').hidden = !enabled();
     $('#radioSource').value = allowed(S.settings.radioSource) ? S.settings.radioSource : 'follow';
     $('#radioQueue').hidden = !enabled();
     $('#radioQueue').textContent = pending ? '取消选曲' : saved ? '返回原队列' : '进入个性电台';
@@ -94,7 +105,6 @@ window.PersonalMusic = (() => {
     attempt = '';
     if (!saved) return;
     automatic.clear();
-    single = false;
     const original = saved;
     const allowResume = S.playing;
     saved = null;
@@ -129,12 +139,15 @@ window.PersonalMusic = (() => {
       if (token !== revision || !enabled() || source() !== mode) return;
       const tail = first ? [] : plItems().slice(Math.max(0, S.i));
       const valid = tracks.filter(t => usable(t) && sourceOf(idOf(t)) === sources[mode]);
-      single = valid.length === 1 && (first || valid[0].path === curTrack()?.path);
       const picks = select(valid,
-        new Set(tail.map(t => t.id)), tail.length ? artistKey(tail.at(-1)) : '');
+        new Set(first ? [] : plItems().map(t => t.id)), tail.length ? artistKey(tail.at(-1)) : '');
       if (!picks.length) {
-        if (!first && !valid.length) toast('个性电台 · 暂无可用曲目，请检查所选音源');
-        if (first) throw Error('暂无可播放的歌曲，请检查曲库或登录所选音源');
+        if (valid.length) {
+          if (first || tail.length <= 1) toast('电台歌曲已听完。可切换音源，或在播放设置中重置已播记录。');
+          return;
+        }
+        if (!first) toast('没有可播放的歌曲，请检查音源设置');
+        if (first) throw Error('没有可播放的歌曲，请检查曲库或音源登录状态');
         return;
       }
       for (const item of picks) automatic.add(item.id);
@@ -151,9 +164,7 @@ window.PersonalMusic = (() => {
         paint();
         await playAt(0);
       } else {
-        // 同一 ID 在桌面队列中必须唯一。仅从已播放的历史段移除即将再次加入的曲目。
-        const used = new Set(picks.map(t => t.id));
-        const prefix = plItems().slice(0, S.i).filter(t => !used.has(t.id)).slice(-20);
+        const prefix = plItems().slice(0, S.i).slice(-20);
         const nextQueue = [...prefix, ...tail, ...picks];
         const live = new Set(nextQueue.map(t => t.id));
         for (const id of automatic) if (!live.has(id)) automatic.delete(id);
@@ -177,6 +188,10 @@ window.PersonalMusic = (() => {
     const track = curTrack();
     if (!switchingStream || S.playing) document.body.classList.toggle('cover-paused', !!track && !S.playing);
     if (!saved || !S.playing || !track) return;
+    if (!played.has(idOf(track))) {
+      played.add(idOf(track));
+      savePlayed();
+    }
     if (recent.at(-1) !== track.path) {
       recent.push(track.path);
       if (recent.length > 20) recent.shift();
@@ -190,7 +205,6 @@ window.PersonalMusic = (() => {
 
   function changed() {
     const retry = pending;
-    single = false;
     revision++;
     pending = loading = false;
     attempt = '';
@@ -363,6 +377,13 @@ window.PersonalMusic = (() => {
       changed();
       saveSettings();
     };
+    $('#radioReset').onclick = () => {
+      played.clear();
+      savePlayed();
+      attempt = '';
+      sync();
+      toast('已重置电台已播记录');
+    };
     $('#radioQueue').onclick = e => {
       e.stopPropagation();
       if (saved) restore();
@@ -393,6 +414,5 @@ window.PersonalMusic = (() => {
   return { bind, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, accountChanged,
     manualItem, replaceQueue: () => restore(false),
     get active() { return !!saved; },
-    get single() { return !!saved && single && S.q.length === 1; },
     settings: () => saved ? { ...S.settings, playlist: saved.playlist, playPos: saved.playPos, playMode: saved.playMode } : S.settings };
 })();

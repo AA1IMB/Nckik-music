@@ -1,5 +1,6 @@
 package com.nckik.music.data
 
+import com.nckik.music.core.ListeningStats
 import com.nckik.music.core.PeqConfig
 import com.nckik.music.core.PeqPreset
 import com.nckik.music.core.PeqBand
@@ -22,6 +23,17 @@ import org.junit.rules.TemporaryFolder
 class AppPreferencesIntegrationTest {
     @get:Rule val directory = TemporaryFolder()
     private val store get() = AppPreferencesStore(directory.root)
+    @Test
+    fun mergeDesktopAndPhoneListeningTimeOnce() {
+        val local = ListeningStats.PlayEvent("and1", "ne:12", "测试", source = "netease",
+            playedAt = 1734700800000, listenedSec = 40, durationSec = 90, device = "android")
+        store.recordPlayEvent(local)
+        val desktop = local.copy(id = "win1", trackKey = "ne:11", listenedSec = 61, device = "windows")
+        val incoming = ListeningStats.StatsStore(events = listOf(local, desktop))
+        repeat(2) { store.mergeListeningStats(incoming) }
+        assertEquals(101, store.loadListeningStats().events.sumOf { it.listenedSec })
+    }
+
     @Test
     fun radioOptInIsLocalAndSurvivesRestart() {
         assertFalse(store.loadSettings().radioEnabled)

@@ -94,7 +94,7 @@ function applyThemeTypography({ fontFile, fontFamily, fontScale }) {
     ? '已导入（' + themeFont.name + '）' : family || '系统默认（Microsoft YaHei UI）';
   const readout = $('#themeFontName');
   if (readout.textContent !== themeFont.readout) readout.textContent = themeFont.readout;
-  if (changed && S.lyIdx >= 0) centerAfterGrow(S.lyIdx);
+  if (changed && S.lastLy >= 0) lockLyricMotion();
 }
 
 function applyTheme() {
@@ -143,7 +143,17 @@ function syncThemeButton(button, active, attribute) {
   button.setAttribute(attribute, String(active));
 }
 
+function applyLiquidLevel() {
+  const level = Number.isFinite(S.settings.liquidLevel) ? Math.max(0, Math.min(100, S.settings.liquidLevel)) : 65;
+  document.body.style.setProperty('--liquid-tint', (74 - level * .44) + '%');
+  document.body.style.setProperty('--liquid-blur', (24 - level * .13) + 'px');
+  $('#liquidLevel').value = level;
+  $('#liquidValue').value = level + '%';
+}
+
 function syncThemeControls(tokens) {
+  $('#liquidLevelRow').hidden = S.settings.glassStyle !== 'liquid';
+  applyLiquidLevel();
   const theme = S.settings.customTheme;
   const glassStyle = NckikCore.theme.normalizeGlassStyle(S.settings.glassStyle);
   for (const button of $$('#segGlassStyle button')) {
@@ -200,6 +210,11 @@ function bindThemeSettings() {
   for (const [id, key] of Object.entries(themeSegments)) {
     for (const button of $$('#' + id + ' button')) button.onclick = () => change(key, button.dataset.value);
   }
+  $('#liquidLevel').oninput = event => {
+    S.settings.liquidLevel = event.target.valueAsNumber;
+    applyLiquidLevel();
+    saveSettings();
+  };
   for (const button of $$('#segGlassStyle button')) {
     button.onclick = () => {
       S.settings.glassStyle = NckikCore.theme.normalizeGlassStyle(button.dataset.value);
@@ -291,6 +306,7 @@ function bindThemeSettings() {
   $('#btnThemeReset').onclick = run(() => {
     resetThemeFont();
     S.settings.glassStyle = 'frosted';
+    S.settings.liquidLevel = 65;
     commit(undefined);
     status.textContent = '已恢复默认外观';
   });

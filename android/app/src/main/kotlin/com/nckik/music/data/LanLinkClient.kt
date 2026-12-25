@@ -1,5 +1,6 @@
 package com.nckik.music.data
 
+import com.nckik.music.core.ListeningStats
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
@@ -171,7 +172,17 @@ object LanLinkClient {
 
     private fun invalid(): Nothing = throw LanTransferException("电脑端返回的数据无效")
 
-    private fun request(target: LanLinkTarget, path: String, body: String? = null): JsonObject {
+    fun syncStats(target: LanLinkTarget, local: ListeningStats.StatsStore): ListeningStats.StatsStore {
+        if ("stats" !in fetchInfo(target).capabilities) {
+            throw LanTransferException("请在电脑端勾选允许同步听歌统计，再开启局域网服务")
+        }
+        val reply = request(target, "/api/stats/sync", json.encodeToString(local), 32 * 1024 * 1024)
+        val stats = reply["stats"] as? JsonObject ?: invalid()
+        if (stats["version"] != JsonPrimitive(ListeningStats.STATS_VERSION) || stats["events"] !is JsonArray) invalid()
+        return ListeningStats.normalizeStatsStore(stats)
+    }
+
+    private fun request(target: LanLinkTarget, path: String, body: String? = null, limit: Int = MAX_BYTES): JsonObject {
         val connection = URL(url(target, path)).openConnection(Proxy.NO_PROXY) as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
@@ -183,7 +194,7 @@ object LanLinkClient {
             authHeaders(target).forEach(connection::setRequestProperty)
             if (body != null) {
                 val bytes = body.toByteArray()
-                if (bytes.size > MAX_BYTES) throw LanTransferException("发送数据超过 4 MiB")
+                if (bytes.size > limit) throw LanTransferException("发送数据超过 ${limit / 1048576} MiB")
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -201,7 +212,7 @@ object LanLinkClient {
                 while (true) {
                     val size = input.read(buffer)
                     if (size < 0) break
-                    if (size + output.size() > MAX_BYTES) throw LanTransferException("响应超过 4 MiB")
+                    if (size + output.size() > limit) throw LanTransferException("响应超过 ${limit / 1048576} MiB")
                     output.write(buffer, 0, size)
                 }
             }

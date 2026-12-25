@@ -50,6 +50,11 @@ function registerLanStreamIpc(ctx) {
       && (!parseCueTrackPath(t.path) || isLocalAudioPath(t.audioFile))
       && (!t.audioFile || isLocalAudioPath(t.audioFile))),
     getTrackMedia,
+    async syncStats(incoming) {
+      const merged = await ctx.stats.mergeIncomingStats(incoming);
+      void request('statsChanged').catch(() => {});
+      return merged;
+    },
     getPlayerState: () => request('state'),
     runRemoteCommand: payload => request('command', payload),
     exportHandoff: () => request('export'),
@@ -61,7 +66,7 @@ function registerLanStreamIpc(ctx) {
     return server.status();
   }
   const actions = {
-    interfaces: () => listLanInterfaces(), start: ({ host }) => server.start({ host }),
+    interfaces: () => listLanInterfaces(), start: ({ host, allowStats }) => server.start({ host, allowStats }),
     stop, status: server.status, regenerate: server.regenerateToken
   };
   for (const [name, fn] of Object.entries(actions)) {

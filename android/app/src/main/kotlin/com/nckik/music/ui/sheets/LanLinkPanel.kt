@@ -29,6 +29,13 @@ internal fun LanLinkPanel(model: MainViewModel, settings: AppSettingsState, enab
                 val task = rememberLibraryTask()
                 GlassSection("已配对 · ${pc.deviceName}", "v${pc.appVersion}") {
                     Text("${pc.host}:${pc.port}")
+                    GlassButton(onClick = {
+                        task.run {
+                            val seconds = model.syncListeningStats()
+                            task.message = "同步完成 · 累计 ${com.nckik.music.core.ListeningStats.formatDurationText(seconds)}"
+                        }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = enabled && !task.busy) { Text("双向同步听歌统计") }
+                    Text("合并手机和电脑的听歌记录，同一次播放只计一次。", style = MaterialTheme.typography.bodySmall)
                     GlassTextButton(onClick = {
                         task.run { model.configureLibrary(LAN_KEY, "") { it.copy(lanServer = LanServerConfig()) } }
                     }, enabled = enabled && !task.busy) { Text("断开连接") }
@@ -157,7 +164,7 @@ private fun RemotePanel(model: MainViewModel, settings: AppSettingsState) {
             if (count == payload.items.size) model.pauseAfterHandoff(payload)
             task.message = "电脑已接收 $count 首"
         }
-    }, modifier = Modifier.fillMaxWidth(), enabled = !task.busy) { Text("将手机播放接力到电脑") }
+    }, modifier = Modifier.fillMaxWidth(), enabled = !task.busy) { Text("在电脑上继续播放") }
     GlassButton(onClick = {
         task.run {
             revision++
@@ -167,8 +174,8 @@ private fun RemotePanel(model: MainViewModel, settings: AppSettingsState) {
             if (payload.playing) {
                 try {
                     state = withContext(Dispatchers.IO) { LanLinkClient.sendRemoteCommand(library.target(settings), "pause") }
-                } catch (_: java.io.IOException) { task.message = "手机已接力，电脑未能暂停" }
+                } catch (_: java.io.IOException) { task.message = "手机已开始播放，请手动暂停电脑" }
             }
         }
-    }, modifier = Modifier.fillMaxWidth(), enabled = !task.busy) { Text("将电脑播放接力到手机") }
+    }, modifier = Modifier.fillMaxWidth(), enabled = !task.busy) { Text("在手机上继续播放") }
 }

@@ -277,7 +277,7 @@ internal fun AccountStatusRow(
     val account = profile.takeUnless { source == MusicSourceId.KUGOU }
     val status = when {
         source == MusicSourceId.LOCAL -> "无需登录"
-        source == MusicSourceId.KUGOU -> "敬请期待"
+        source == MusicSourceId.KUGOU -> "暂不支持登录"
         account?.loggedIn == true -> "已登录"
         else -> "未登录"
     }

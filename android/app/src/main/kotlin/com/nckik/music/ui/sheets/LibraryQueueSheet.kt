@@ -402,9 +402,9 @@ fun LibraryQueueSheet(
                                     scanning && tab == 1 -> "正在扫描本机音乐"
                                     tab == 0 -> "当前队列为空"
                                     tab == 1 -> "本地曲库为空"
-                                    tab == 2 -> "暂无红心曲目"
+                                    tab == 2 -> "还没有收藏歌曲"
                                     playlist == null -> "暂无播放记录"
-                                    else -> "这个歌单还没有曲目"
+                                    else -> "歌单为空"
                                 })
                             }
                         }
@@ -536,7 +536,7 @@ private fun OnlineDiscovery(
             SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 when {
                     browse && loginRevision == null -> item {
-                        if (login == null) EmptyList("酷狗音乐账号歌单敬请期待")
+                        if (login == null) EmptyList("暂不支持读取酷狗音乐账号歌单")
                         else LoginPlaylists(login)
                     }
                     browse -> {
@@ -651,7 +651,7 @@ private fun OnlinePlaylistDetail(
                 !response.ok -> item {
                     DiscoveryError(response, onRetry = { revision++ }, onLogin = login)
                 }
-                rows.isEmpty() -> item { EmptyList("这个歌单还没有曲目") }
+                rows.isEmpty() -> item { EmptyList("歌单为空") }
                 else -> trackRows(rows, rows, currentId, favoriteIds, actions, showPlay = true)
             }
         }
@@ -671,9 +671,9 @@ private fun LoginPlaylists(onLogin: () -> Unit) {
 
 @Composable
 private fun DiscoveryError(result: SourceResult<*>, onRetry: () -> Unit, onLogin: (() -> Unit)?) {
-    EmptyList(result.message.ifBlank { "加载失败，请重试" })
+    EmptyList(result.message.ifBlank { "歌曲或歌单加载失败" })
     if (result.code == SourceErrorCode.UNAUTHENTICATED || result.code == SourceErrorCode.EXPIRED) {
-        if (onLogin == null) EmptyList("酷狗音乐账号登录敬请期待") else LoginPlaylists(onLogin)
+        if (onLogin == null) EmptyList("当前无法登录酷狗音乐") else LoginPlaylists(onLogin)
     } else {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             GlassTextButton(onClick = onRetry) { Text("重试") }
@@ -1002,7 +1002,7 @@ private fun FallbackPicker(track: LocalTrack, registry: SourceRegistry, onDismis
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 when {
                     response == null -> Text("正在搜索其他音源…")
-                    candidates.isEmpty() -> Text(response.message.ifBlank { "暂无可用的跨源候选" })
+                    candidates.isEmpty() -> Text(response.message.ifBlank { "其他音源中没有找到匹配的歌曲" })
                     else -> candidates.forEach { candidate ->
                         val item = candidate.toPlayableTrack()
                         Row(

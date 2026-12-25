@@ -195,13 +195,16 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     }
 
     fun recordPlayEvent(event: ListeningStats.PlayEvent): ListeningStats.StatsStore = synchronized(lock) {
-        val current = loadListeningStats()
         val incoming = ListeningStats.StatsStore(
             version = ListeningStats.STATS_VERSION,
             updatedAt = event.playedAt,
             events = listOf(event),
         )
-        val merged = ListeningStats.mergeStats(current, incoming)
+        mergeListeningStats(incoming)
+    }
+
+    fun mergeListeningStats(incoming: ListeningStats.StatsStore): ListeningStats.StatsStore = synchronized(lock) {
+        val merged = ListeningStats.mergeStats(loadListeningStats(), incoming)
         write(LISTENING_STATS, ListeningStats.StatsStore.serializer(), merged)
         merged
     }

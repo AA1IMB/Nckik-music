@@ -76,6 +76,7 @@ data class NckikUiTokens(
     val customTheme: CustomTheme,
     val lowMotion: Boolean = false,
     val glassStyle: GlassStyle = GlassStyle.Frosted,
+    val liquidLevel: Int = 65,
     val fontFamily: FontFamily = FontFamily.SansSerif,
 ) {
     val isLiquidGlass: Boolean get() = glassStyle == GlassStyle.Liquid
@@ -119,22 +120,29 @@ data class NckikUiTokens(
     private fun Color.density(dark: Float, light: Float, extra: Float = 0f): Color =
         copy(alpha = ((if (isDark) dark else light) + if (lowMotion) extra else 0f).coerceAtMost(1f))
 
-    val glassCard = if (isLiquidGlass) diffuse.density(.10f, .20f, .10f) else diffuse.density(.35f, .42f, .08f)
-    val glassCardStrong = if (isLiquidGlass) diffuse.density(.16f, .30f, .16f) else diffuse.density(.48f, .54f, .10f)
+    // 面板保留阅读底色，卡片与悬浮控件允许更多背景透过。
+    private fun Color.liquidFill(dark: Float, light: Float, range: Float): Color {
+        val delta = (.65f - liquidLevel.coerceIn(0, 100) / 100f) * range
+        val extra = if (lowMotion) .12f else 0f
+        return copy(alpha = ((if (isDark) dark else light) + delta + extra).coerceIn(.045f, .97f))
+    }
+
+    val glassCard = if (isLiquidGlass) diffuse.liquidFill(.10f, .20f, .15f) else diffuse.density(.35f, .42f, .08f)
+    val glassCardStrong = if (isLiquidGlass) diffuse.liquidFill(.16f, .30f, .15f) else diffuse.density(.48f, .54f, .10f)
     // 关闭模糊后，后方列表文字仍有清晰笔画，悬浮层和面板需要更高的遮盖率。
     val glassFloating = when {
         lowMotion -> tint.copy(alpha = if (isDark) .88f else .90f)
-        isLiquidGlass -> tint.density(.20f, .36f)
+        isLiquidGlass -> tint.liquidFill(.20f, .36f, .22f)
         else -> tint.density(.56f, .64f)
     }
     val glassSheet = when {
         lowMotion -> tint.copy(alpha = if (isDark) .94f else .96f)
-        isLiquidGlass -> tint.density(.68f, .76f)
+        isLiquidGlass -> tint.liquidFill(.58f, .64f, .38f)
         else -> tint.density(.80f, .86f)
     }
     val glassElevated = when {
         lowMotion -> tint.copy(alpha = if (isDark) .98f else .99f)
-        isLiquidGlass -> tint.density(.84f, .88f)
+        isLiquidGlass -> tint.liquidFill(.76f, .80f, .26f)
         else -> tint.density(.92f, .94f)
     }
     val badgeFill = fg.density(.10f, .07f, .035f)
@@ -186,7 +194,7 @@ fun NckikTheme(
     ) { if (it == GlassStyle.Liquid) 1f else 0f }
     val blending = !settings.lowMotion && (transition.currentState != requested || transition.isRunning)
     val material = if (blending) GlassStyle.Liquid else requested
-    val tokens = remember(settings.customTheme, settings.lowMotion, material, resolvedMode, coverAccentHex, customFontFamily) {
+    val tokens = remember(settings.customTheme, settings.lowMotion, settings.liquidLevel, material, resolvedMode, coverAccentHex, customFontFamily) {
         val resolved = Theme.resolveThemeTokens(settings.customTheme, resolvedMode, coverAccentHex)
         val dark = resolved.mode == "dark"
         fun color(hex: String) = Color(android.graphics.Color.parseColor(hex))
@@ -207,6 +215,7 @@ fun NckikTheme(
             isDark = dark,
             lowMotion = settings.lowMotion,
             glassStyle = material,
+            liquidLevel = settings.liquidLevel.coerceIn(0, 100),
             radiusDp = resolved.radius.dp,
             blurScale = resolved.lyricBlur.toFloat(),
             fontScale = resolved.fontScale.toFloat(),

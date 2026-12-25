@@ -1429,6 +1429,17 @@ class MainViewModel(
             current.queue.map { it.id } == payload.items.map { it.id }) playback.pause()
     }
 
+    internal suspend fun syncListeningStats(): Long {
+        val merged = io {
+            val target = privateLibrary.target(uiState.value.settings)
+            val remote = LanLinkClient.syncStats(target, store.loadListeningStats())
+            // 网络往返期间可能刚好切歌，合并时在锁内重读最新记录。
+            store.mergeListeningStats(remote)
+        }
+        mutableState.update { it.copy(listeningStats = merged) }
+        return merged.events.sumOf { it.listenedSec.toLong() }
+    }
+
     internal fun receiveHandoff(payload: LanHandoffPayload) {
         val tracks = payload.playableQueue()
         queueRequest?.cancel()
@@ -1565,7 +1576,7 @@ class MainViewModel(
             (portableTrackIds(lists) - portableTrackIds(rebound)).size
         }
         val statsLine = summary.text("statsEvents").takeIf { it.isNotBlank() && it != "0" }
-            ?.let { "\n听歌统计 $it 条（幂等去重合并）" }.orEmpty()
+            ?.let { "\n听歌记录 $it 条，重复记录只计一次" }.orEmpty()
         return "红心 ${summary.text("favorites")} 首\n播放历史 ${summary.text("history")} 条\n" +
             "自建歌单 ${summary.text("playlists")} 个\n设置 ${summary.text("settingsKeys")} 项$statsLine\n" +
             "本地曲目重绑命中 $bound 首"

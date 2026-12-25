@@ -193,6 +193,7 @@ function setLyricOffset(nextVal) {
 }
 
 function renderLyrics() {
+  stopLyricAnimations();
   const box = $('#lnInner');
   box.innerHTML = '';
   S.lnNodes = [];
@@ -302,32 +303,38 @@ function centerLine(i) {
   box.style.transform = 'translateY(' + (-y) + 'px)';
 }
 
-let centerTimer = 0;
-/**
- * 当前句字号是 0.4s 过渡过去的，过渡期间读到的 offsetHeight 还是中间值，
- * 位移就会算偏（实测首句偏 18px）。所以切行后先按当时的值走，
- * 等字号过渡结束再按最终行高校正一次 —— transform 自己也有过渡，
- * 这次校正是在滑动途中改目标，看起来是平滑收尾，不会跳。
- */
-function centerAfterGrow(i) {
-  clearTimeout(centerTimer);
-  centerTimer = setTimeout(() => {
-    if (S.lastLy === i) centerLine(i);
-  }, 430);
+// 切换字号前记录邻近行的可见位置，布局只更新一次，再用合成层消化位移。
+const lyricAnimations = new Set();
+function stopLyricAnimations() {
+  for (const animation of lyricAnimations) animation.cancel();
+  lyricAnimations.clear();
 }
 
-/* 窗口尺寸变化（含进/出全屏）期间的歌词稳定器
- * ---------------------------------------------------------------------------
- * 让歌词「抽搐」的是两组过渡撞在一起：`.ln` 的字号有 0.4s 过渡，行高在过渡
- * 期间一直在变；`.ln-inner` 的位移又有 0.55s 过渡。改一次尺寸，我们按当时的
- * 中间值算好位移并起一段过渡，字号却还在长，等 480ms 后再校正第二遍 ——
- * 眼睛里就是先抖一下、再滑一段。全屏来回切时尺寸连变好几次，抖动被叠加得更明显。
- *
- * 做法：尺寸变化期间给 body 挂 `lyr-resize`（CSS 里把这两条过渡都关掉），
- * 并逐帧把当前句钉在中轴上；最后一帧尺寸稳定后再等 hold 毫秒，摘掉类、
- * 把过渡交还给正常切行。因为解锁时布局已经不动了，那一次 centerLine 的目标
- * 与当前值相同，不会再产生可见位移。
- */
+function switchLyricLine(nodes, from, to) {
+  const animate = from >= 0 && to >= 0 && Math.abs(to - from) <= 3 &&
+    !S.settings.lowMotion && !document.body.classList.contains('lyr-resize') &&
+    !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const visible = animate ? nodes.slice(Math.max(0, to - 10), to + 11) : [];
+  const before = visible.map(node => node.getBoundingClientRect());
+  stopLyricAnimations();
+  nodes[from]?.classList.remove('on');
+  nodes[to]?.classList.add('on');
+  if (to >= 0) centerLine(to);
+  const after = visible.map(node => node.getBoundingClientRect());
+  visible.forEach((node, index) => {
+    const delta = before[index].top - after[index].top;
+    // 长句换行可能令行高成倍变化，限制缩放以免遮挡邻行。
+    const scale = Math.max(.64, Math.min(1.55, before[index].height / after[index].height));
+    if (!Number.isFinite(scale) || !scale || (Math.abs(delta) < .2 && scale === 1)) return;
+    const animation = node.animate([
+      { transform: `translateY(${delta}px) scale(${scale})` },
+      { transform: 'none' }
+    ], { duration: 480, easing: 'cubic-bezier(.22,.75,.2,1)' });
+    lyricAnimations.add(animation);
+    animation.onfinish = () => lyricAnimations.delete(animation);
+  });
+}
+
 let lyrLockTimer = 0, lyrLockRAF = 0;
 
 function centerFrame() {
@@ -335,7 +342,7 @@ function centerFrame() {
 }
 
 function lockLyricMotion(hold = 220, morph = false) {
-  clearTimeout(centerTimer);          // 别让字号过渡的旧校正插入这一次
+  stopLyricAnimations();
   document.body.classList.add('lyr-resize');
   /* morph：进/出全屏时顺带把「换版」软化成一次 240ms 的推近 + 淡入
    * （样式在 app.css 的 fsSettle）。正在拖窗口边时不加，拖动要跟手。 */
@@ -428,18 +435,12 @@ function updateLyric(t) {
     const nodes = S.lnNodes;
     if (S.lastLy >= 0 && nodes[S.lastLy]) {
       paintChars(S.lastLy, -2, 0);        // 上一句清空，回跳时重新填
-      nodes[S.lastLy].classList.remove('on');
     }
-    if (i >= 0 && nodes[i]) {
-      nodes[i].classList.add('on');
-      centerLine(i);
-    }
+    switchLyricLine(nodes, S.lastLy, i);
     S.lastLy = i;
     S.curChLine = -1;
     S.curCh = -2;
     S.curFrac = -1;
-    if (i >= 0) centerAfterGrow(i);
-    else clearTimeout(centerTimer);      // 间奏 / 开头没有当前句，别留一个迟到的校正
   }
 
   /* 先看是不是落在两句之间的大空档里：整段交给「…」，正文不再动 */
@@ -473,8 +474,7 @@ function lyricHint(k, ly) {
   if (ly?.note) return ly.note;
   const binding = lyricBindingOf(k);
   if (binding?.disabled) return isBil(k) ? BIL_LYRIC_DISABLED_HINT : LYRIC_DISABLED_HINT;
-  if (isBil(k)) return '哔哩哔哩视频暂无歌词 · 可在线匹配';
-  return isNet(k) ? '该曲目暂无歌词 · 可在线匹配' : '暂无歌词 · 同目录放置同名 .lrc 或点击在线匹配';
+  return isBil(k) || isNet(k) ? '暂无歌词，可在线匹配' : '暂无歌词。可在线匹配，或将同名 .lrc 文件放入歌曲所在文件夹。';
 }
 
 function setLyrHint(k, ly) {
@@ -572,7 +572,7 @@ async function searchLyricMatch() {
     if (!r?.ok) throw new Error(r?.error?.message || '搜索失败');
     match.items = r.items || [];
     renderLyricCandidates(match);
-    status = match.items.length ? '点选候选预览歌词' : '未找到候选，可以修改关键词重搜';
+    status = match.items.length ? '选择歌曲预览歌词' : '没找到匹配的歌词，换个关键词试试';
   } catch (e) {
     status = '搜索失败：' + e.message;
   }
@@ -597,7 +597,7 @@ async function previewLyricMatch(item) {
       title: item.title, artist: item.artist, sourceLabel: ly.source || item.sourceLabel
     };
     const lyrics = buildLyrics(preview);
-    if (!lyrics.some(line => line.text)) throw new Error('该候选没有带时间轴的歌词');
+    if (!lyrics.some(line => line.text)) throw new Error('这首歌的歌词没有时间标记');
     match.original ||= {
       lyrics: S.lyrics, source: S.lyricSrc, hint: $('#lyrEmptyHint').textContent
     };
@@ -833,14 +833,14 @@ function paintMeta() {
   if (k?.artist) artistLine.setAttribute('role', 'button'); else artistLine.removeAttribute('role');
   const cover = $('#cover'), img = $('#coverImg');
   if (!k) {
-    $('#npT').textContent = '未载入';
-    $('#npA').textContent = '支持 MP3 / FLAC / WAV / M4A / OGG';
-    $('#npF').textContent = '把文件拖进窗口，或按 Ctrl+O 导入';
+    $('#npT').textContent = '未播放';
+    $('#npA').textContent = '';
+    $('#npF').textContent = '';
     $('#btnPl').title = '播放列表';
     cover.classList.add('empty', 'onboard');
     cover.classList.remove('has-art');
     img.removeAttribute('src');
-    setCoverEmpty('还没有音乐', '拖入文件，或点击导入');
+    setCoverEmpty('还没有音乐', '拖入音乐文件或按 Ctrl+O 导入');
     renderFmtFallback(null);
     return;
   }
@@ -849,7 +849,9 @@ function paintMeta() {
   $('#npA').textContent = [k.artist, k.album].filter(Boolean).join(' · ') || '未知艺人';
 
   const playing = playbackTrackOf(k);
-  const hiResLabel = playing.level === 'hires' ? ['Hi-Res', playing.codec].filter(Boolean).join(' ') : '';
+  const hiRes = playing.level === 'hires' ||
+    (!playing.level && !playing.downgraded && window.NckikCore.libraryIndex?.isHiResTrack(playing));
+  const hiResLabel = hiRes ? 'Hires' : '';
   if (hiResLabel) {
     const bits = [hiResLabel];
     if (playing.bitrate) bits.push(`${Math.round(playing.bitrate / 1000)}kbps`);
@@ -859,7 +861,7 @@ function paintMeta() {
     const bits = [];
     if (k.codec) bits.push(k.codec);
     if (k.bitrate) bits.push(`${Math.round(k.bitrate / 1000)}kbps`);
-    if (k.lossless) bits.push('无损');
+    if (k.lossless && k.codec?.toUpperCase() !== 'FLAC') bits.push('无损');
     bits.push(k.duration ? fmt(k.duration) : '时长未知');
     $('#npF').textContent = (k.unavailable ? k.unavailable + ' · ' : '') + bits.join(' · ');
   } else if (k.error) {
@@ -879,7 +881,7 @@ function paintMeta() {
     ? '解析失败'
     : k.unavailable
       ? '不可播放'
-      : hiResLabel || (k.lossless ? `${k.codec} 无损` : k.codec || (isNet(k) ? '网易云' : '音频')));
+      : hiResLabel || (k.lossless && k.codec?.toUpperCase() !== 'FLAC' ? `${k.codec} 无损` : k.codec || (isNet(k) ? '网易云' : '音频')));
 
   const cov = playbackCover(k);
   if (cov) {

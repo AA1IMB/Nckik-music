@@ -99,7 +99,7 @@
 
   function syncMiniUI(showLyric = false) {
     const k = curTrack();
-    const title = k ? (k.title || '未知曲目') : '未载入';
+    const title = k ? (k.title || '未知曲目') : '未播放';
     if (miniT && miniT.textContent !== title) miniT.textContent = title;
     if (miniS) {
       const sub = showLyric && S.lyrics.length

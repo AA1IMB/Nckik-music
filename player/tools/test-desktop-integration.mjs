@@ -175,7 +175,7 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   const Module = require('node:module');
   const { createLanStreamServer } = require('../main/lan-stream');
   const load = Module._load;
-  let registerLanStreamIpc;
+  let registerLanStreamIpc, createStatsIpc;
   try {
     Module._load = (name, ...args) => {
       if (name === 'electron') return { ipcMain: { on: listen, handle: listen } };
@@ -185,8 +185,10 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
       return load.call(Module, name, ...args);
     };
     ({ registerLanStreamIpc } = require('../main/lan-stream-ipc'));
+    ({ createStatsIpc } = require('../main/stats-ipc'));
   } finally { Module._load = load; }
-  const bridge = registerLanStreamIpc({ appVersion: '2.2.0', win: { webContents: sender } });
+  const stats = createStatsIpc({ paths: { statsPath: path.join(dir, 'stats.json') } });
+  const bridge = registerLanStreamIpc({ stats, appVersion: '2.2.0', win: { webContents: sender } });
   t.after(bridge.stop);
   let playing = false;
   api.onLanStreamCommand((action, payload) => {
@@ -204,14 +206,31 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   const command = await get('remote/command', { method: 'POST',
     body: JSON.stringify({ command: 'playTrackId', trackId: items[0].id }) });
   assert.equal((await command.json()).state.playing, true);
+  assert.equal((await get('stats/sync', { method: 'POST', body: '{}' })).status, 404);
   assert.notEqual((await api.lanStreamRegenerate()).pairUrl, status.pairUrl);
   assert.equal((await get('library')).status, 403);
   await api.lanStreamStop();
   assert.equal((await api.lanStreamStatus()).running, false);
+  const sync = await api.lanStreamStart({ host: '127.0.0.1', allowStats: true });
+  const paired = new URL(sync.pairUrl);
+  const event = { id: 'win1', trackKey: 'ne:11', title: '测试', playedAt: 1734700800000,
+    source: 'netease', device: 'windows', listenedSec: 61, durationSec: 90 };
+  await stats.recordEvent(event);
+  const incoming = { ...event, id: 'and1', device: 'android', trackKey: 'ne:12', listenedSec: 40 };
+  const send = payload => fetch(paired.origin + '/api/stats/sync', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + paired.searchParams.get('token') },
+    body: JSON.stringify(payload)
+  });
+  assert.equal((await send({ version: 2, events: [] })).status, 400);
+  for (let i = 0; i < 2; i++) {
+    const reply = await (await send({ version: 1, events: [incoming] })).json();
+    assert.equal(reply.stats.events.reduce((n, e) => n + e.listenedSec, 0), 101);
+    assert.deepEqual(reply.stats, stats.readStatsStore());
+  }
 });
 
 // 只注入合成元数据，不依赖账号和外部站点。
-function radioContext(extra = {}) {
+function radioContext(extra = {}, localStorage) {
   const elements = new Map();
   const $ = id => {
     if (!elements.has(id)) elements.set(id, { style: {}, showModal() { this.open = true; }, close() { this.open = false; } });
@@ -222,7 +241,7 @@ function radioContext(extra = {}) {
   const S = { settings: { playlist: original, radioEnabled: true, radioSource: 'net', playMode: 'shuffle',
     playPos: { id: original[0].id, t: 17 } }, tracks: [], q: [], i: -1, favSet: new Set() };
   const calls = [];
-  const window = { api: extra, NckikCore: { radio: require('../core/radio') } };
+  const window = { api: extra, localStorage, NckikCore: { radio: require('../core/radio') } };
   const context = createContext({
     window, $, S, setTimeout, clearTimeout, switchingStream: false, document: { body: { classList: { toggle: noop } } },
     sourceOf: id => id.startsWith('ne:') ? 'netease' : 'local', loadListeningStats: async () => {},
@@ -239,6 +258,27 @@ function radioContext(extra = {}) {
   app.bind();
   return { app, S, $, calls };
 }
+
+test('电台重启后排除全部已播曲目，候选耗尽时停止，手动重置后可重听', async () => {
+  let ids = JSON.stringify(Array.from({ length: 25 }, (_, i) => 'ne:' + i));
+  const storage = { getItem: () => ids, setItem: (_, value) => { ids = value; } };
+  const api = { neDaily: async () => ({ tracks: [{ path: 'ne:0' }, { path: 'ne:25' }] }) };
+  const first = radioContext(api, storage);
+  await first.app.coldStart();
+  assert.equal(first.S.q.length, 1);
+  assert.equal(first.S.q[0].id, 'ne:25');
+  first.S.playing = true;
+  first.app.sync();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(first.S.q.length, 1);
+  const second = radioContext(api, storage);
+  await second.app.coldStart();
+  assert.equal(second.calls.length, 0);
+  second.$('#radioReset').onclick();
+  const third = radioContext(api, storage);
+  await third.app.coldStart();
+  assert.equal(third.S.q.length, 2);
+});
 
 test('电台过滤跨源、试听与重复候选，退出恢复原队列、模式和位置', async () => {
   const { app, S, $, calls } = radioContext({ neDaily: async () => ({ tracks: [

@@ -124,7 +124,7 @@ function renderPl() {
   $('#plAsk').innerHTML = PL.ask
     ? '<div class="pl-ask"><div>' + esc(PL.ask.text) + '</div><div class="row2">'
       + '<button class="ghost mini" data-pl="no">取消</button>'
-      + (PL.ask.append ? '<button class="ghost mini" data-pl="append">追加</button>' : '')
+      + (PL.ask.append ? '<button class="ghost mini" data-pl="append">加到末尾</button>' : '')
       + '<button class="ghost mini" data-pl="yes">' + esc(PL.ask.ok) + '</button></div></div>'
     : '';
 
@@ -139,7 +139,6 @@ function renderPl() {
     };
     scrollCurIntoView();
   }
-  $('#plNote').textContent = '点条目播放 · 拖拽/↑↓ 排序 · × 只从本列表移除，不改动源歌单';
 }
 
 const PL_IC_UP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 9.8L8 6l3.8 3.8"/></svg>';
@@ -156,8 +155,7 @@ function renderPlRows() {
   const items = plItems();
   if (!items.length) {
     if (plRendered?.length === 0) return;
-    body.innerHTML = '<div class="pl-empty">播放列表是空的'
-      + '<small>「选择歌单」整单载入 · 「插入歌曲」逐首添加</small></div>';
+    body.innerHTML = '<div class="pl-empty">播放列表为空</div>';
     fillThumbs(body, body);
     plRendered = { length: 0 };
     return;
@@ -293,8 +291,7 @@ function renderPlPick(body) {
   PL.sources = src;
   const n = plItems().length;
   const back = '<div class="pl-back" data-view="list">‹ 返回列表</div>';
-  $('#plNote').textContent = '选定歌单后先确认，再整体覆盖；不追加';
-  const head = back + '<div class="pl-sec">选一个歌单 · 会整体覆盖当前列表（' + n + ' 首）</div>';
+  const head = back + '<div class="pl-sec">选择歌单替换当前列表（' + n + ' 首）</div>';
   if (PL.busy) {
     body.innerHTML = back + '<div class="pl-sec">正在读取歌单…</div>';
     return;
@@ -333,15 +330,13 @@ function renderPlAdd(body) {
   const groups = plCandidates();
   PL.cands = [];
   const back = '<div class="pl-back" data-view="list">‹ 返回列表</div>';
-  $('#plNote').textContent = '点一首追加到末尾；同一首不会重复加入';
   if (!groups.length) {
-    body.innerHTML = back + '<div class="pl-sec">挑一首歌加入末尾</div>'
-      + '<div class="pl-empty">没有可挑的歌<small>先在曲库导入文件，或在网易云搜索</small></div>';
+    body.innerHTML = back + '<div class="pl-empty">没有可添加的歌曲<small>请先导入本地音乐或搜索网易云歌曲</small></div>';
     return;
   }
   const curIds = new Set(plItems().map(x => x.id));
   const lookup = batchTrackLookup();
-  const parts = [back, '<div class="pl-sec">挑一首歌加入末尾 · 已在列表里的会标出来</div>'];
+  const parts = [back];
   for (const g of groups) {
     parts.push('<div class="pl-sec">' + esc(g.title) + '</div>');
     for (const t of g.tracks) {
@@ -391,9 +386,8 @@ async function plSelectSource(src) {
   if (!items.length) { toast('这个歌单里没有可用的曲目'); return; }
   const old = plItems().length;
   PL.ask = {
-    text: '用「' + src.name + '」的 ' + items.length + ' 首覆盖播放列表？'
-      + (old ? '当前 ' + old + ' 首会被清空，不追加。' : '当前列表是空的。'),
-    ok: '覆盖',
+    text: '用「' + src.name + '」的 ' + items.length + ' 首歌' + (old ? '替换当前 ' + old + ' 首歌？' : '创建播放列表？'),
+    ok: old ? '替换列表' : '添加歌曲',
     run: () => plReplace(items, src.name)
   };
   PL.view = 'list';
@@ -448,7 +442,7 @@ async function plRemove(id) {
   if (!list.length) {
     stopPlayback();
     renderPl();
-    toast('已移除，播放列表空了');
+    toast('播放列表已清空');
     return;
   }
   renderPl();
@@ -564,8 +558,8 @@ async function plFileAction(action) {
     const name = r.filePath.split(/[\\/]/).pop();
     PL.view = 'list';
     PL.ask = {
-      text: '导入「' + name + '」的 ' + items.length + ' 首，覆盖或追加到播放列表？',
-      ok: '覆盖',
+      text: '导入「' + name + '」的 ' + items.length + ' 首歌，替换当前列表还是加到末尾？',
+      ok: '替换列表',
       run: () => plApplyImport(items, name, false),
       append: () => plApplyImport(items, name, true)
     };
@@ -580,7 +574,7 @@ function plClearAsk() {
   if (!n) return;
   PL.view = 'list';
   PL.ask = {
-    text: '清空播放列表里的 ' + n + ' 首？（不改动源歌单，也不动曲库）',
+    text: '清空播放列表里的 ' + n + ' 首歌？原歌单和曲库会保留。',
     ok: '清空',
     run: () => {
       S.settings.playlist = [];
@@ -1199,7 +1193,7 @@ function renderUserList() {
   $('#libCount').textContent = (q ? rows.length + ' / ' : '') + items.length + ' 首';
   list.innerHTML = (playlist ? '<h4 class="lib-pl-name">' + esc(name) + '</h4>' : '')
     + '<div class="lib-list-actions">'
-    + '<button type="button" class="ghost lib-action" data-act="userlistsload" title="覆盖播放列表"' + disabled + '>全部载入播放列表</button>'
+    + '<button type="button" class="ghost lib-action" data-act="userlistsload" title="替换播放列表"' + disabled + '>全部载入播放列表</button>'
     + (playlist ? '<button type="button" class="ghost lib-action" id="btnRenamePl" aria-controls="plRenameForm" aria-expanded="false">重命名</button>'
       + '<button type="button" class="ghost lib-action" id="btnDeletePl" aria-controls="plDeleteBox" aria-expanded="false">删除歌单</button>' : '')
     + (mode === 'recent'

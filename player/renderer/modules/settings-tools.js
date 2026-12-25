@@ -473,16 +473,14 @@ function updRender() {
   if (upd.status === 'idle') {
     stEl.textContent = '未检查';
     stEl.classList.add('dim');
-    subEl.textContent = '点击下方按钮检查 GitHub 最新发布';
+    subEl.textContent = '';
   } else if (upd.status === 'checking') {
     stEl.textContent = '正在检查…';
-    subEl.textContent = '正在连接 GitHub（AA1IMB/Nckik-music）…';
+    subEl.textContent = '';
   } else if (upd.status === 'latest') {
     stEl.textContent = '已是最新';
     stEl.classList.add('ok');
-    subEl.textContent = info
-      ? `当前 v${info.currentVersion} 已是最新版本`
-      : '当前已是最新版本';
+    subEl.textContent = info ? `当前版本 v${info.currentVersion}` : '';
   } else if (upd.status === 'available') {
     stEl.textContent = info ? `发现 v${info.latestVersion}` : '发现新版本';
     stEl.classList.add('new');
@@ -500,8 +498,8 @@ function updRender() {
     stEl.textContent = '已就绪';
     stEl.classList.add('ok');
     subEl.textContent = info
-      ? `v${info.latestVersion} 安装包已下载完成，点击「立即安装」启动更新`
-      : '更新包已下载完成，点击「立即安装」启动更新';
+      ? `v${info.latestVersion} 安装包已下载`
+      : '更新包已下载';
   } else if (upd.status === 'error') {
     stEl.textContent = '检查失败';
     stEl.classList.add('err');
@@ -527,7 +525,7 @@ function updRender() {
 
   if (btnCheck) {
     btnCheck.disabled = upd.status === 'checking' || upd.status === 'downloading';
-    btnCheck.textContent = upd.status === 'checking' ? '检查中…' : '检查更新';
+    btnCheck.textContent = '检查更新';
   }
   if (btnAct) {
     if (upd.status === 'available') {
@@ -652,7 +650,7 @@ async function updAction() {
   upd.downloaded = r.size || upd.downloaded;
   upd.total = r.size || upd.total;
   updRender();
-  toast(`v${info.latestVersion} 已下载完成，点击「立即安装」开始更新`, 4500);
+  toast(`v${info.latestVersion} 已下载，可在设置中安装`, 4500);
 }
 
 function updBind() {
@@ -1169,6 +1167,9 @@ function bindLanStream() {
     try {
       const status = await (action ? action() : api.lanStreamStatus());
       running = status.running;
+      $('#lanStatsAllowed').disabled = running;
+      if (running) $('#lanStatsAllowed').checked = !!status.allowStats;
+      $('#lanStatsAllowed').closest('label').title = running ? '停止服务后可修改' : '';
       toggle.textContent = running ? '停止服务' : '开启服务';
       $('#lanStreamPair').hidden = !running;
       $('#lanStreamQr').innerHTML = status.qrSvg;
@@ -1187,7 +1188,7 @@ function bindLanStream() {
       rotate.disabled = !running;
     }
   }
-  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value }));
+  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value, allowStats: $('#lanStatsAllowed').checked }));
   rotate.onclick = () => refresh(() => api.lanStreamRegenerate());
   refreshLanStream = () => refresh();
   refreshLanStream();

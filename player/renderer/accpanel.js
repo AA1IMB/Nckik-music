@@ -106,15 +106,16 @@
     upLine.append(upK, upV);
 
     const title = h('div', 'acctitle');
-    title.append(name, h('span', 'acctitle-tag', def.id === 'kugou' ? '即将上线' : '官方 App 扫码'));
+    title.append(name);
+    if (def.id !== 'kugou') title.append(h('span', 'acctitle-tag', '官方 App 扫码'));
 
-    /* 酷狗暂时整体关掉登录入口：面板只留一句「敬请期待」。
+    /* 酷狗暂时关闭登录入口。
      * 已登录的凭据仍在本地（不清除），只是不再从界面发起新的登录。 */
     if (def.id === 'kugou') {
       const coming = h('div', 'acc-coming');
       coming.append(
-        h('div', 'acc-coming-t', '敬请期待'),
-        h('small', null, '酷狗音乐登录正在适配中，暂时不开放扫码与 Cookie 导入；曲库里的免费曲仍可正常试听。')
+        h('div', 'acc-coming-t', '暂不支持登录'),
+        h('small', null, '仍可在曲库试听免费歌曲。')
       );
       card.append(title, coming);
       return {

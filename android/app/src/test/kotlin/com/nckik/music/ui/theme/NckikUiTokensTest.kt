@@ -83,6 +83,9 @@ class NckikUiTokensTest {
             val liquid = normal.copy(glassStyle = GlassStyle.Liquid)
             assertEquals(if (normal.isDark) .20f else .36f, liquid.glassFloating.alpha, .003f)
             assertTrue(liquid.glassBorderTop.alpha > normal.glassBorderTop.alpha)
+            assertTrue(liquid.copy(liquidLevel = 100).glassSheet.alpha < liquid.glassSheet.alpha)
+            assertTrue(liquid.copy(liquidLevel = 0).glassSheet.alpha > liquid.glassSheet.alpha)
+            assertEquals(normal.glassSheet, normal.copy(liquidLevel = 100).glassSheet)
             assertTrue(liquid.glassFloating.alpha < normal.glassFloating.alpha)
             for (tokens in listOf(normal, liquid)) {
                 fun colors(t: NckikUiTokens) = with(t) {

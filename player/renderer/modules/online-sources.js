@@ -14,7 +14,7 @@ function paintNeNote() {
       : has
         ? '登录已过期 · 点这里重新扫码，否则只能播放免费曲目'
         : '未登录 · 只能播放免费曲目，点这里扫码登录';
-    el.title = ok ? '' : '点击打开设置扫码登录';
+    el.title = ok ? '' : '前往设置扫码登录';
     el.classList.toggle('linked', !ok);
   }
   const ast = $('#neAuthState');
@@ -742,7 +742,7 @@ function renderBil() {
   const pinned = st.items.filter(t => t.pinned).length;
   count.textContent = `搜索到 ${st.items.length} 条` + (st.total > st.items.length ? ` / 共 ${st.total}` : '')
     + (pinned ? ` · 置顶 ${pinned} 条` : '')
-    + ' · 点击播放或展开分 P';
+    + ' · 播放或查看分集';
   list.onclick = e => {
     const el = e.target.closest('.item');
     if (!el) return;
@@ -974,7 +974,7 @@ function renderSearch() {
   }
   list.innerHTML = S.ne.items.map(t => itemHTML(t, null)).join('');
   fillThumbs(list);
-  count.textContent = `搜索到 ${S.ne.items.length} 条 · 点击播放并加入曲库`;
+  count.textContent = `搜索到 ${S.ne.items.length} 条 · 播放后自动加入曲库`;
   list.onclick = e => {
     const el = e.target.closest('.item');
     if (!el) return;
@@ -1095,7 +1095,7 @@ function renderColl() {
 
   list.innerHTML = c.tracks.map(t => itemHTML(t, null)).join('');
   fillThumbs(list);
-  cnt.textContent = '点击播放并加入曲库';    // 数量已经在标题下写了，这里不再重复
+  cnt.textContent = '播放后自动加入曲库';    // 数量已经在标题下写了，这里不再重复
   list.onclick = e => {
     const el = e.target.closest('.item');
     if (!el) return;

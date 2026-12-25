@@ -529,7 +529,7 @@ private fun LibrarySearchResults(
     val indices = remember(playable) { playable.mapIndexed { index, track -> track.id to index }.toMap() }
     val response = result
     val message = when {
-        !local && submitted.isEmpty() -> "轻点搜索图标或按键盘搜索"
+        !local && submitted.isEmpty() -> "按搜索键查看结果"
         !local && response == null -> "正在搜索…"
         response?.ok == false -> response.message.ifBlank { "搜索失败，请重试" }
         tracks.isEmpty() -> "未找到匹配的曲目"
@@ -868,9 +868,9 @@ private fun FloatingMiniPlayer(
                 else Icon(NckikIcons.MusicNote, null, tint = tokens.acInk)
             }
             Column(Modifier.weight(1f)) {
-                Text(track?.title?.ifBlank { "未知曲目" } ?: "播放页", style = MaterialTheme.typography.titleSmall,
+                Text(track?.title?.ifBlank { "未知曲目" } ?: "未播放", style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold, color = tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (track == null) "未播放 · 轻点或上滑打开播放页" else track.artist.ifBlank { "未知艺人" },
+                Text(if (track == null) "上滑打开播放页" else track.artist.ifBlank { "未知艺人" },
                     style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

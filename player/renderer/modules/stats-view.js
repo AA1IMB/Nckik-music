@@ -1094,7 +1094,7 @@ function renderDashboardPane(report) {
   const srcList = $('#statsSourcesList');
   if (srcList) {
     if (!report.sources.length) {
-      srcList.innerHTML = '<div class="stats-empty">当前时间范围暂无播放记录</div>';
+      srcList.innerHTML = '<div class="stats-empty">这段时间没有播放记录</div>';
     } else {
       srcList.innerHTML = report.sources.map(row => {
         const pct = Math.max(2, Math.round(row.ratio * 100));
@@ -1352,7 +1352,9 @@ function bindStatsUi() {
         statsUi.hiddenSources.clear();
         refreshStatsStorageSummary();
         if (modal.open) renderStatsModal();
-        toast('已清空全部本地听歌统计');
+        toast('已清空本机听歌统计');
+      } else {
+        toast('听歌统计未清空，请重试');
       }
     };
   }

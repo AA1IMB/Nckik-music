@@ -391,7 +391,7 @@ private fun DashboardContent(
     // 跨音源足迹
     GlassSection("跨音源足迹") {
         if (report.sources.isEmpty()) {
-            Text("当前时间范围暂无播放记录", color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
+            Text("这段时间没有播放记录", color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
         } else {
             report.sources.forEach { row ->
                 val color = Color(StatsSourceVisuals.colorArgb(row.source))

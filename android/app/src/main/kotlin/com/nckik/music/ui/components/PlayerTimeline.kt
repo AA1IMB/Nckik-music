@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -184,7 +186,9 @@ fun PlayerTimeline(
         val shownPosition = preview?.let { it * duration } ?: position
         val timeStyle = MaterialTheme.typography.labelMedium.copy( fontFeatureSettings = "tnum")
         val timeInk = ink.copy(alpha = .68f + .32f * emphasis)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // 保留进度条的触摸高度，让时间贴近轨道下缘。
+        Row(Modifier.fillMaxWidth().offset(y = if (showSpectrum) (-17).dp else (-21).dp),
+            verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 Text(timeLabel(shownPosition), style = timeStyle, color = timeInk, maxLines = 1)
             }
@@ -198,6 +202,7 @@ fun PlayerTimeline(
                         onInteraction()
                         showRemaining = !showRemaining
                     }.padding(vertical = NckikSpacing.xxs),
+                    textAlign = TextAlign.End,
                     color = timeInk,
                     style = timeStyle,
                     maxLines = 1,

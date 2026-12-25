@@ -113,7 +113,7 @@ internal fun QrLoginDialog(
                     QrPollResult.Scanned -> status = "已扫码，请在手机端确认"
                     QrPollResult.Expired -> {
                         expired = true
-                        status = "二维码已过期，点击刷新"
+                        status = "二维码已过期，请刷新"
                         break
                     }
                     is QrPollResult.Authorized -> {

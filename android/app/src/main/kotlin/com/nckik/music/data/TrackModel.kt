@@ -165,6 +165,7 @@ data class AppSettingsState(
     val customBackdrop: CustomBackdropConfig = CustomBackdropConfig(),
     val liveUpdatesEnabled: Boolean = true,
     val glassStyle: String = "frosted",
+    val liquidLevel: Int = 65,
     val unplayableAction: String = "",
     val customFontName: String = "",
     val customFontFile: String = "",
@@ -186,6 +187,7 @@ data class AppSettingsState(
         copy(unplayableAction = action.id, autoFallback = action == UnplayableTrackAction.Fallback)
 
     internal fun normalizedSettings() = copy(
+        liquidLevel = liquidLevel.coerceIn(0, 100),
         peq = Peq.normalizePeqConfig(peq),
         rgTargetLufs = if (rgTargetLufs == -14) -14 else -18,
         crossfadeSec = crossfadeSec.coerceIn(0, 6),

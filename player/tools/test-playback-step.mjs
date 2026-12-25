@@ -87,7 +87,7 @@ test('单曲手动循环、随机空历史和单首重播', async () => {
 test('空队列和顺序边界提示', () => {
   const { run, messages } = player('seq', 0, 1);
   run('prev(); next(); S.q = []; prev(); next()');
-  assert.deepEqual(messages, ['已经是第一首', '已经是最后一首', '播放列表是空的', '播放列表是空的']);
+  assert.deepEqual(messages, ['已经是第一首', '已经是最后一首', '播放列表为空，请先添加歌曲', '播放列表为空，请先添加歌曲']);
 });
 
 test('随机排除失效池项，历史记录待播下标，重排按歌曲定位', async () => {
