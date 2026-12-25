@@ -15,7 +15,7 @@
 namespace {
 constexpr unsigned kCapacity = 256 * 1024;
 constexpr unsigned kPackets = 8;
-constexpr unsigned kPool = 4;
+constexpr unsigned kPool = 16;
 constexpr size_t kUrbSize = sizeof(usbdevfs_urb) + kPackets * sizeof(usbdevfs_iso_packet_desc);
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 
@@ -70,6 +70,7 @@ struct Engine {
     unsigned phase = 0;
     Ring ring;
     Slot pool[kPool];
+    unsigned poolSize = 4;
     pthread_t thread;
     bool running = false;
     std::atomic<bool> stop{false}, disconnected{false}, paused{false}, muted{false};
@@ -140,9 +141,9 @@ struct Engine {
     }
 
     bool pump() {
-        for (auto& slot : pool) {
+        for (unsigned i = 0; i < poolSize; ++i) {
             if (stop.load()) return true;
-            if (!submit(slot)) return false;
+            if (!submit(pool[i])) return false;
         }
         while (!stop.load()) {
             pollfd pfd{fd, POLLOUT, 0};
@@ -260,7 +261,11 @@ Java_com_nckik_music_audio_UsbUacNative_nativeOpen(
     e->frameSize = channels * subframeBytes;
     e->ticks = ticks;
     e->increment = static_cast<unsigned>(increment);
-    for (auto& slot : e->pool) {
+    // 高速端点每微帧一次时，原四组请求仅覆盖 4 ms，后台线程稍晚唤醒就会断流。
+    // 将高速短间隔端点预排到 16 ms，全速和较长间隔仍保持四组。
+    if (isHighSpeed && intervalFrames < 4) e->poolSize = kPool / intervalFrames;
+    for (unsigned i = 0; i < e->poolSize; ++i) {
+        auto& slot = e->pool[i];
         slot.urb = static_cast<usbdevfs_urb*>(calloc(1, kUrbSize));
         slot.payload = static_cast<uint8_t*>(malloc(kPackets * maxPacketSize));
         if (!slot.urb || !slot.payload) {
@@ -277,6 +282,15 @@ Java_com_nckik_music_audio_UsbUacNative_nativeOpen(
     e->next = engines;
     engines = e;
     return e->id;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nckik_music_audio_UsbUacNative_nativeWritableFrames(JNIEnv*, jclass, jlong handle) {
+    Guard guard;
+    Engine* e = lookup(handle);
+    if (!e || e->disconnected.load()) return -1;
+    const auto used = e->ring.head.load() - e->ring.tail.load();
+    return static_cast<jint>((kCapacity - used) / e->frameSize);
 }
 
 extern "C" JNIEXPORT jint JNICALL

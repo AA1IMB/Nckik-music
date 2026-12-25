@@ -17,7 +17,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -138,6 +151,7 @@ fun LibraryQueueSheet(
     userLists: UserLists,
     accounts: AccountsDisplayState,
     currentId: String?,
+    currentIndex: Int,
     scanning: Boolean,
     initialLibraryTab: Boolean,
     viewModel: MainViewModel,
@@ -343,7 +357,11 @@ fun LibraryQueueSheet(
                 val results = remember(rows, search) { rows.filter { it.matches(search) } }
                 key(tab, playlistId, recentOnly) {
                     val listState = if (playlistOverview) playlistOverviewState else rememberLazyListState()
-                    SheetLazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
+                    val drag = remember(rows, search) { QueueDrag() }
+                    val reorder = if (actions.moveQueueItem != null && rows.size > 1) {
+                        queueDragModifier(listState, rows, drag, actions.moveQueueItem)
+                    } else Modifier
+                    SheetLazyColumn(Modifier.fillMaxWidth().weight(1f).then(reorder), state = listState) {
                         if (playlistOverview) {
                             items(playlists.filter { it.text("name").contains(search, ignoreCase = true) }) { list ->
                                 CustomPlaylistRow(list, tracksById) {
@@ -374,7 +392,7 @@ fun LibraryQueueSheet(
                                 })
                             }
                         }
-                        trackRows(results, rows, currentId, favoriteIds, actions)
+                        trackRows(results, rows, currentId, favoriteIds, actions, currentIndex = currentIndex, drag = drag)
                     }
                 }
             }
@@ -757,6 +775,75 @@ internal fun TrackCover(track: LocalTrack?, current: Boolean = false, url: Strin
     ) { Icon(NckikIcons.MusicNote, contentDescription = null, tint = tokens.ctl, modifier = Modifier.size(20.dp)) }
 }
 
+private class QueueDrag {
+    var from by mutableIntStateOf(-1)
+    var to by mutableIntStateOf(-1)
+    var y = 0f
+
+    fun update(state: LazyListState, position: Float) {
+        val layout = state.layoutInfo
+        y = position
+        val at = position.coerceIn(0f, (layout.viewportSize.height - 1).coerceAtLeast(0).toFloat()) +
+            layout.viewportStartOffset
+        to = layout.visibleItemsInfo.lastOrNull { it.offset <= at }?.index
+            ?: layout.visibleItemsInfo.firstOrNull()?.index ?: from
+    }
+}
+
+@Composable
+private fun queueDragModifier(
+    state: LazyListState, rows: List<TrackRow>, drag: QueueDrag, move: (Int, Int, String) -> Unit,
+): Modifier {
+    val haptic = LocalHapticFeedback.current
+    val edge = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(drag, drag.from) {
+        if (drag.from < 0) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (drag.from >= 0) {
+            val now = withFrameNanos { it }
+            if (drag.from < 0) break
+            val height = state.layoutInfo.viewportSize.height
+            val speed = (drag.y - height + edge).coerceAtLeast(0f) + (drag.y - edge).coerceAtMost(0f)
+            if (speed != 0f) {
+                state.scrollBy(speed.coerceIn(-edge, edge) * 10f * ((now - last) / 1e9f).coerceAtMost(.05f))
+                drag.update(state, drag.y)
+            }
+            last = now
+        }
+    }
+    // 将手势绑定在列表上，拖出屏幕后原行被回收也不会中断。仅在长按成功后接管事件。
+    return Modifier.pointerInput(state, drag) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val press = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            val layout = state.layoutInfo
+            val y = press.position.y + layout.viewportStartOffset
+            val from = layout.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
+                ?: return@awaitEachGesture
+            if (from !in rows.indices) return@awaitEachGesture
+            drag.from = from
+            drag.update(state, press.position.y)
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.singleOrNull() ?: break
+                    if (change.id != press.id || change.isConsumed) break
+                    change.consume()
+                    drag.update(state, change.position.y)
+                    if (!change.pressed) {
+                        if (drag.to != from && drag.to in rows.indices) move(from, drag.to, rows[from].id)
+                        break
+                    }
+                }
+            } finally {
+                drag.from = -1
+                drag.to = -1
+            }
+        }
+    }
+}
+
 private fun LazyListScope.trackRows(
     displayRows: List<TrackRow>,
     allRows: List<TrackRow>,
@@ -764,6 +851,8 @@ private fun LazyListScope.trackRows(
     favoriteIds: Set<String>,
     actions: TrackActions,
     showPlay: Boolean = false,
+    currentIndex: Int = -1,
+    drag: QueueDrag? = null,
 ) {
     val queue = allRows.mapNotNull { it.track }
     val indices = queue.mapIndexed { index, track -> track.id to index }.toMap()
@@ -772,7 +861,8 @@ private fun LazyListScope.trackRows(
         val index = row.queueIndex ?: indices[row.id]
         TrackListRow(
             row = row,
-            current = row.id == currentId,
+            current = if (row.queueIndex != null) row.queueIndex == currentIndex else row.id == currentId,
+            drag = drag,
             favorite = row.id in favoriteIds,
             actions = actions,
             showPlay = showPlay,
@@ -787,12 +877,21 @@ private fun LazyListScope.trackRows(
 @Composable
 private fun TrackListRow(
     row: TrackRow, current: Boolean, favorite: Boolean, actions: TrackActions,
-    showPlay: Boolean, queueIndex: Int? = null, queueSize: Int = 0, onPlay: () -> Unit,
+    drag: QueueDrag? = null, showPlay: Boolean, queueIndex: Int? = null, queueSize: Int = 0, onPlay: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
     val track = row.track
     Row(
-        Modifier.fillMaxWidth().trackHighlight(current).clickable(enabled = track != null, onClickLabel = "播放", onClick = onPlay)
+        Modifier.fillMaxWidth().drawBehind {
+            if (drag != null && drag.from >= 0) {
+                if (queueIndex == drag.from) drawRect(tokens.acInk.copy(alpha = .18f))
+                else if (queueIndex == drag.to) {
+                    val line = 3.dp.toPx()
+                    val y = if (drag.to < drag.from) line / 2 else size.height - line / 2
+                    drawLine(tokens.acInk, Offset(0f, y), Offset(size.width, y), line)
+                }
+            }
+        }.trackHighlight(current).clickable(enabled = track != null, onClickLabel = "播放", onClick = onPlay)
             .heightIn(min = 64.dp).padding(start = NckikSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -336,7 +336,18 @@ class PlaybackController(
         }
     }
 
-    fun skipTo(index: Int) {
+    fun playQueueItem(index: Int) {
+        val player = controller ?: return
+        if (index !in 0 until player.mediaItemCount) return
+        if (index == player.currentMediaItemIndex) {
+            play()
+            return
+        }
+        skipTo(index)
+        if (!player.playWhenReady) player.play()
+    }
+
+    private fun skipTo(index: Int) {
         val player = controller ?: return
         if (index in 0 until player.mediaItemCount) {
             player.seekToDefaultPosition(index)

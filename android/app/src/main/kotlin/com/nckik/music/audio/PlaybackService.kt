@@ -757,6 +757,8 @@ class PlaybackService : MediaSessionService() {
                 if (ready) play() else pause()
             }
             override fun play() {
+                // 队列定位后常紧跟播放命令。重复播放不能取消尚在淡出中的定位，暂停反悔仍需立即处理。
+                if (fadeIntent.keepTransitionOnPlay(player.playWhenReady, manualJob?.isActive == true)) return
                 val reversingFadeOut = fadeIntent.isPendingPause && manualJob?.isActive == true
                 val needFadeIn = (!player.playWhenReady || reversingFadeOut || manualJob?.isActive == true) &&
                     settings.fadeOnPause && !usbSink.isExclusiveActive()
@@ -1734,6 +1736,8 @@ internal class ManualFadeIntent {
 
     val isPendingPause: Boolean
         get() = pendingPlayWhenReady == false
+
+    fun keepTransitionOnPlay(ready: Boolean, active: Boolean) = ready && active && !isPendingPause
 
     fun beginPlay() {
         pendingPlayWhenReady = true

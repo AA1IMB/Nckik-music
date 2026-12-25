@@ -184,6 +184,12 @@ fun StatsReportSheet(
             GlassSheetHeader(
                 title = "听歌统计",
                 onDismiss = onDismiss,
+                trailing = {
+                    val hiddenTotal = hiddenTracks.size + hiddenSources.size
+                    GlassTextButton(onClick = { privacyExpanded = !privacyExpanded }) {
+                        Text(if (hiddenTotal > 0) "隐私筛选 ($hiddenTotal)" else "隐私筛选", maxLines = 1)
+                    }
+                },
             )
             Column(
                 Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
@@ -191,17 +197,6 @@ fun StatsReportSheet(
                     .padding(top = NckikSpacing.xs, bottom = NckikSpacing.page),
                 verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
             ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val hiddenTotal = hiddenTracks.size + hiddenSources.size
-                    GlassTextButton(onClick = { privacyExpanded = !privacyExpanded }) {
-                        Text(if (hiddenTotal > 0) "隐私筛选 ($hiddenTotal)" else "隐私筛选")
-                    }
-                }
-
                 // 顶层视图切换：数据看板 / 视觉年报
                 GlassChoiceRow(
                     title = "视图模式",

@@ -13,6 +13,22 @@ import java.nio.ByteOrder
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class AudioPathStateTest {
+    @Test fun usbBackpressureAdvancesGainOnlyForWritableFrames() {
+        val input = ByteBuffer.allocateDirect(40).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(20) { input.putShort(30000) }
+        input.flip()
+        fun converter() = UsbPcmConverter(C.ENCODING_PCM_16BIT, 2, 2, 16).apply { setGain(.5) }
+        val reference = converter().prepare(input)
+        val limited = converter()
+        assertEquals(0, limited.prepare(input, 0).remaining())
+        val first = limited.prepare(input, 1)
+        assertEquals(4, first.remaining())
+        assertEquals(reference.int, first.int)
+        input.position(4)
+        assertEquals(reference.int, limited.prepare(input, 1).int)
+        assertEquals(4, input.position())
+    }
+
     @Test fun modeIdsAreStableAndUnknownValuesDisableExclusiveOutput() {
         assertEquals(listOf("off", "auto", "bit_perfect", "user_space"), UsbExclusiveMode.entries.map { it.id })
         UsbExclusiveMode.entries.forEach { assertEquals(it, UsbExclusiveMode.fromId(it.id)) }

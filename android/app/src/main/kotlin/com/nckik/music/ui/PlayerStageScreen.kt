@@ -410,6 +410,7 @@ fun PlayerStageScreen(
             userLists = state.userLists,
             accounts = state.accounts,
             currentId = track?.id,
+            currentIndex = playback.currentIndex,
             scanning = state.scanning,
             initialLibraryTab = showLibraryFirst,
             viewModel = viewModel,
@@ -892,13 +893,17 @@ private fun MorphingStage(
         val minimumDockBottom = utilityHeight + NckikSpacing.sm
         val stageRoom = (safeHeight - mainHeaderHeight - dockHeight).coerceAtLeast(0.dp)
         val variableDockMargin = dockBottomMargin - minimumDockBottom
-        val gapScale = ((stageRoom - miniSize - minimumDockBottom) / (mainTop + titleGap + variableDockMargin + NckikSpacing.sm))
-            .coerceIn(0f, 1f)
-        val coverTop = (mainTop * gapScale).coerceAtLeast(48.dp)
+        // 优先保留进度条宽度，空间不足时先压缩上下留白，再缩小方形封面。
+        val timelineWidth = minOf(540.dp, safeWidth - gutter * 2).coerceAtLeast(1.dp)
+        val topSlack = (mainTop - 48.dp).coerceAtLeast(0.dp)
+        val gapScale = ((stageRoom - timelineWidth - 48.dp - minimumDockBottom - NckikSpacing.xs) /
+            (topSlack + titleGap - NckikSpacing.xs + variableDockMargin + NckikSpacing.sm)).coerceIn(0f, 1f)
+        val coverTop = 48.dp + topSlack * gapScale
+        val headerGap = lerp(NckikSpacing.xs, titleGap, gapScale)
         val dockBottom = minimumDockBottom + variableDockMargin * gapScale
-        val coverRoom = stageRoom - coverTop - dockBottom - (titleGap + NckikSpacing.sm) * gapScale
-        val mainSize = minOf(safeWidth * .86f, 540.dp, coverRoom).coerceAtLeast(1.dp)
-        val mainLeft = (safeWidth - mainSize) / 2
+        val coverRoom = stageRoom - coverTop - dockBottom - headerGap - NckikSpacing.sm * gapScale
+        val mainSize = minOf(timelineWidth, coverRoom).coerceAtLeast(1.dp)
+        val mainLeft = (safeWidth - timelineWidth) / 2
 
         val headerBottom = safeTop + miniTop + miniHeaderHeight
         val dockInset = safeBottom + dockBottom + dockHeight
@@ -982,7 +987,7 @@ private fun MorphingStage(
             lowMotion = lowMotion,
             onClick = onReturnToPlayer.takeIf { lyricsProgress >= .85f },
             modifier = Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
-                x = safeLeft + lerp(mainLeft, miniLeft, eased),
+                x = safeLeft + lerp((safeWidth - mainSize) / 2, miniLeft, eased),
                 y = safeTop + lerp(coverTop, miniTop, eased),
             ),
         )
@@ -1001,7 +1006,7 @@ private fun MorphingStage(
         val mainHeaderBounds = computeCoverAlignedHeaderBounds(
             containerWidthDp = safeWidth.value,
             coverLeftDp = mainLeft.value,
-            coverSizeDp = mainSize.value,
+            coverSizeDp = timelineWidth.value,
             fallbackEndMarginDp = gutter.value,
             trailingVisualInsetDp = buttonVisualInset.value,
             isRtl = isRtl,
@@ -1025,7 +1030,7 @@ private fun MorphingStage(
             marqueeResetToStart = stageHidden,
             modifier = Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
                 x = safeLeft + headerLeft,
-                y = safeTop + lerp(coverTop + mainSize + titleGap * gapScale, miniTop, headerRise),
+                y = safeTop + lerp(coverTop + mainSize + headerGap, miniTop, headerRise),
             ).width(headerWidth.coerceAtLeast(0.dp))
                 .heightIn(min = lerp(mainHeaderHeight, miniHeaderHeight, eased)),
         )
@@ -1152,10 +1157,6 @@ private fun StageCover(
 ) {
     val tokens = LocalNckikTheme.current
     val shape = if (radius == tokens.coverRadiusDp) tokens.coverShape else RoundedCornerShape(radius)
-    val scale = animateFloatAsState(
-        if (lowMotion || playback.isPlaying || cover == null) 1f else .94f,
-        animationSpec = if (lowMotion) snap() else NckikMotion.StageExpandSpring, label = "播放封面缩放",
-    )
     val shade = lerpColor(Color.Black, ambientAccent, .32f).copy(alpha = .32f)
     val click = if (onClick == null) Modifier else {
         Modifier.clickable(role = Role.Button, onClickLabel = "返回播放器", onClick = onClick)
@@ -1177,10 +1178,7 @@ private fun StageCover(
         }
         CoverArt(
             cover, edge * .22f,
-            Modifier.matchParentSize().graphicsLayer {
-                scaleX = 1f - (1f - scale.value) * haloAlpha
-                scaleY = scaleX
-            }.shadow(NckikSpacing.md * haloAlpha, shape, ambientColor = shade, spotColor = shade).clip(shape)
+            Modifier.matchParentSize().shadow(NckikSpacing.md * haloAlpha, shape, ambientColor = shade, spotColor = shade).clip(shape)
                 .then(click)
                 .semantics { contentDescription = "专辑封面" },
         )

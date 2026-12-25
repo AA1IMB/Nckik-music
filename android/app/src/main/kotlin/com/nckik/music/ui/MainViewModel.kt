@@ -685,8 +685,7 @@ class MainViewModel(
 
     private fun submitTrackQueue(tracks: List<LocalTrack>, index: Int) {
         if (tracks == playback.state.value.queue && playback.state.value.isConnected) {
-            if (index != playback.state.value.currentIndex) playback.skipTo(index)
-            playback.play()
+            playback.playQueueItem(index)
         } else {
             playback.setQueue(tracks, index)
         }

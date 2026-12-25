@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -182,5 +183,15 @@ try {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-console.log(`听歌统计主进程 IPC · ${passed} 通过 / ${failed} 失败`);
+await check('只隐藏音源也应显示筛选数量', () => {
+  const hint = {};
+  const script = fs.readFileSync(new URL('../renderer/modules/stats-view.js', import.meta.url), 'utf8');
+  runInNewContext(script + "\nstatsUi.hiddenSources.add('local'); renderPrivacyPanel();", {
+    window: { NckikCore: { stats: statsCore } },
+    $: id => id === '#statsPrivacyHint' ? hint : null
+  });
+  assert.match(hint.textContent, /0 首曲目、1 个音源/);
+});
+
+console.log(`听歌统计与主进程 IPC · ${passed} 通过 / ${failed} 失败`);
 if (failed) process.exitCode = 1;

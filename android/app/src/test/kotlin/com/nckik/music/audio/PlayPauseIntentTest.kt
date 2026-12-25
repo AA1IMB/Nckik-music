@@ -6,6 +6,16 @@ import org.junit.Test
 
 class PlayPauseIntentTest {
     @Test
+    fun repeatedPlayPreservesSeekButCanReversePause() {
+        val intent = ManualFadeIntent()
+        assertTrue(intent.keepTransitionOnPlay(ready = true, active = true))
+        assertFalse(intent.keepTransitionOnPlay(ready = false, active = true))
+        assertFalse(intent.keepTransitionOnPlay(ready = true, active = false))
+        intent.beginPause()
+        assertFalse(intent.keepTransitionOnPlay(ready = true, active = true))
+    }
+
+    @Test
     fun playFadePrepReportsPlayWhenReadyTrueBeforeUnderlyingPlay() {
         val intent = ManualFadeIntent()
         assertFalse(intent.effectivePlayWhenReady(actual = false))

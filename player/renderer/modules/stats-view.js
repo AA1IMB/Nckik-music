@@ -1059,7 +1059,7 @@ function renderPrivacyPanel() {
   }
   const info = $('#statsPrivacyHint');
   if (info) {
-    info.textContent = statsUi.hiddenTracks.size
+    info.textContent = statsUi.hiddenTracks.size || statsUi.hiddenSources.size
       ? `已临时隐藏 ${statsUi.hiddenTracks.size} 首曲目、${statsUi.hiddenSources.size} 个音源（仅影响看板与报告，不删除原记录）`
       : '点选音源或下方榜单隐藏按钮，可在看板和报告中隐藏敏感记录';
   }

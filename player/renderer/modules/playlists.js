@@ -428,6 +428,7 @@ function plAppend(t) {
   S.settings.playlist = list;
   plSave();
   rebuildQueue('id');
+  plRefreshNext();
   renderPl();
   toast('已加入播放列表 · ' + item.title);
 }
@@ -450,7 +451,7 @@ async function plRemove(id) {
     return;
   }
   renderPl();
-  if (!wasCurrent) return;
+  if (!wasCurrent) { plRefreshNext(); return; }
   /* 删的是正在放的那首：按顺序顶上来的下一首接着放；
    * 删的是最后一首时回退到新的末尾，不要突然跳回开头。 */
   const qi = Math.min(at, S.q.length - 1);

@@ -30,6 +30,7 @@ class UsbUacNative private constructor() {
             fd: Int, endpointAddress: Int, maxPacketSize: Int, sampleRate: Int,
             channels: Int, subframeBytes: Int, intervalFrames: Int, isHighSpeed: Boolean,
         ): Long
+        @JvmStatic external fun nativeWritableFrames(handle: Long): Int
         @JvmStatic external fun nativeWrite(handle: Long, data: ByteBuffer, offset: Int, length: Int): Int
         @JvmStatic external fun nativeGetPlayedFrames(handle: Long): Long
         @JvmStatic external fun nativeSetPaused(handle: Long, paused: Boolean)
@@ -342,7 +343,10 @@ class UsbUacEngine(context: Context) : AutoCloseable {
         val pcm = converter ?: return -1
         if (buffer.remaining() % inputFrameBytes != 0) return -1
         if (!buffer.hasRemaining()) return 0
-        val data = pcm.prepare(buffer)
+        // 单写端只转换本轮能写入的帧，避免背压时反复转换同一段并提前推进音量渐变。
+        val writable = UsbUacNative.nativeWritableFrames(handle)
+        if (writable <= 0) return writable
+        val data = pcm.prepare(buffer, writable)
         val accepted = UsbUacNative.nativeWrite(handle, data, data.position(), data.remaining())
         if (accepted < 0) {
             close()
@@ -429,7 +433,7 @@ internal class UsbPcmConverter(
         if (immediate || clamped <= 0.000001 || clamped >= 0.999999) currentGain = clamped
     }
 
-    fun prepare(input: ByteBuffer): ByteBuffer {
+    fun prepare(input: ByteBuffer, maxFrames: Int = Int.MAX_VALUE): ByteBuffer {
         val goal = targetGain
         if (goal >= 0.999999 && input.isDirect && encoding != C.ENCODING_PCM_FLOAT && inputBytes == bytes && bits == bytes * 8) {
             currentGain = 1.0
@@ -437,7 +441,7 @@ internal class UsbPcmConverter(
         }
         val out = scratch
         out.clear()
-        val frames = minOf(input.remaining() / inputBytes, out.capacity() / bytes) / channels
+        val frames = minOf(maxFrames, minOf(input.remaining() / inputBytes, out.capacity() / bytes) / channels)
         if (goal <= 0.000001) {
             currentGain = 0.0
             val total = frames * channels * bytes

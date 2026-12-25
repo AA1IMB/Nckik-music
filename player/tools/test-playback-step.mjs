@@ -152,3 +152,13 @@ test('上一首无版权时继续向前找，不重播原曲', async () => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(state.i, 1);
 });
+
+test('删除已预排的下一首后清除独占预载，保留当前播放位置', async () => {
+  const { run, state } = player('seq', 0);
+  run(await readFile(new URL('../renderer/modules/playlists.js', import.meta.url), 'utf8'));
+  run("plSave = renderPl = noop; S.excl.queuedKey = '1|ne:2'");
+  await run("plRemove('ne:2')");
+  assert.equal(state.i, 0);
+  assert.equal(state.q[1].id, 'ne:3');
+  assert.equal(state.excl.queuedKey, '');
+});
