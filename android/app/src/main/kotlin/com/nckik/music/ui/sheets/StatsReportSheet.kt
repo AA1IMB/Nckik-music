@@ -94,6 +94,9 @@ private enum class StatsRankTab(val id: String, val label: String) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 fun StatsReportSheet(
     statsStore: ListeningStats.StatsStore,
+    hiddenTracks: Set<String>,
+    hiddenSources: Set<String>,
+    onFilters: (Set<String>, Set<String>) -> Unit,
     customTypeface: Typeface?,
     onNotify: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -109,8 +112,6 @@ fun StatsReportSheet(
     var selectedYear by rememberSaveable { mutableIntStateOf(currentYear) }
     var rankTab by rememberSaveable { mutableStateOf(StatsRankTab.Tracks) }
     var privacyExpanded by rememberSaveable { mutableStateOf(false) }
-    var hiddenTracks by remember { mutableStateOf(emptySet<String>()) }
-    var hiddenSources by remember { mutableStateOf(emptySet<String>()) }
 
     var cardStyleId by rememberSaveable {
         mutableStateOf(if (tokens.isDark) StatsCardStyle.Black.id else StatsCardStyle.White.id)
@@ -234,7 +235,7 @@ fun StatsReportSheet(
                                 Box(
                                     Modifier.clip(tokens.capsuleShape).background(bg)
                                         .clickable {
-                                            hiddenSources = if (hidden) hiddenSources - src else hiddenSources + src
+                                            onFilters(hiddenTracks, if (hidden) hiddenSources - src else hiddenSources + src)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
@@ -248,8 +249,7 @@ fun StatsReportSheet(
                         }
                         if (hiddenTracks.isNotEmpty() || hiddenSources.isNotEmpty()) {
                             GlassTextButton(onClick = {
-                                hiddenTracks = emptySet()
-                                hiddenSources = emptySet()
+                                onFilters(emptySet(), emptySet())
                             }) { Text("恢复全部隐藏项（已隐藏 ${hiddenTracks.size} 首曲目）") }
                         }
                     }
@@ -261,7 +261,7 @@ fun StatsReportSheet(
                         rankTab = rankTab,
                         onRankTab = { rankTab = it },
                         onHideTrack = { key ->
-                            hiddenTracks = hiddenTracks + key
+                            onFilters(hiddenTracks + key, hiddenSources)
                             onNotify("已在统计与报告中隐藏该曲目")
                         },
                         onSwitchToCard = { tab = StatsSheetTab.Card },

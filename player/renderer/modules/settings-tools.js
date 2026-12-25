@@ -8,7 +8,7 @@ async function flushBackupChanges() {
   if (saveTimer !== null) {
     clearTimeout(saveTimer);
     saveTimer = null;
-    pending.push(window.api.setSettings(S.settings));
+    pending.push(window.api.setSettings(window.PersonalMusic?.settings() ?? S.settings));
   }
   if (S.listsDirty) {
     clearTimeout(listsSaveTimer);

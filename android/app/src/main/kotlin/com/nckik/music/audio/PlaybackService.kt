@@ -565,7 +565,7 @@ class PlaybackService : MediaSessionService() {
                 val track = currentTrack()
                 if (track?.isOnline == true) {
                     val resolution = generateSequence(root) { it.cause }.filterIsInstance<StreamResolutionException>().firstOrNull()
-                    if (unplayableAction == UnplayableTrackAction.Skip &&
+                    if ((track.radioItem || unplayableAction == UnplayableTrackAction.Skip) &&
                         (resolution != null || isStreamFailure(error.errorCode))
                     ) {
                         skipUnplayable(track)
@@ -891,7 +891,8 @@ class PlaybackService : MediaSessionService() {
         val settings = preferences.loadSettings()
         val result = runBlocking {
             withTimeoutOrNull(45_000) {
-                sourceRegistry.resolveStreamWithAction(request.track, settings.streamQuality, unplayableAction)
+                sourceRegistry.resolveStreamWithAction(request.track, settings.streamQuality,
+                    if (request.track.radioItem) UnplayableTrackAction.Skip else unplayableAction)
             }
         }
         val selection = result?.data ?: throw StreamResolutionException(

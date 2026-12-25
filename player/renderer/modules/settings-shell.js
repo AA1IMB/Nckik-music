@@ -293,7 +293,7 @@ function saveSettings() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    window.api.setSettings(S.settings);
+    window.api.setSettings(window.PersonalMusic?.settings() ?? S.settings);
   }, 200);
 }
 /* 关窗口时把防抖窗口里还没落盘的那一笔补上 */
@@ -306,7 +306,7 @@ function flushSettings() {
     try { if (window.api.setUserListsSync(userListsSnapshot())) S.listsDirty = false; } catch {}
   }
   if (!backupState.importing) {
-    try { window.api.setSettingsSync(S.settings); } catch {}
+    try { window.api.setSettingsSync(window.PersonalMusic?.settings() ?? S.settings); } catch {}
   }
   if (S.libDirty) {
     S.libDirty = false;
@@ -683,6 +683,7 @@ async function openExternalFiles(files) {
   const batch = scanned.filter(track => requested.has(localPathKey(track.cueFile || track.path)))
     .map(track => local.get(localPathKey(track.path))).filter(Boolean);
   if (!batch.length) return false;
+  window.PersonalMusic?.replaceQueue();
 
   const list = plItems();
   const oldIndex = list.findIndex(item => localPathKey(item.id) === localPathKey(batch[0].path));
@@ -700,8 +701,9 @@ async function openExternalFiles(files) {
 
 let externalFileJobs = Promise.resolve();
 function enqueueOpenFiles(files, restore = false) {
+  if (!restore) window.PersonalMusic?.cancelStart();
   externalFileJobs = externalFileJobs.then(async () => {
-    if (!(await openExternalFiles(await files)) && restore) restorePos();
+    if (!(await openExternalFiles(await files)) && restore) window.PersonalMusic.coldStart();
   }).catch(() => { toast('打开音频文件失败'); });
 }
 
@@ -1471,7 +1473,7 @@ function bind() {
     syncBilLyricToggle();
     clearTimeout(saveTimer);
     saveTimer = null;
-    if (!backupState.importing) window.api.setSettings(S.settings);
+    if (!backupState.importing) window.api.setSettings(window.PersonalMusic?.settings() ?? S.settings);
     clearLyricPrefetch();
     const track = curTrack();
     if (track && !lyricBindingOf(track)) void readPlaybackLyrics(track, loadSeq, true).catch(() => {});
@@ -1574,6 +1576,7 @@ function bind() {
   $('#qrShot').onclick = () => { if ($('#qrWrap').querySelector('.qrbox.dead')) qrStart(); };
   $('#btnNeLogout').onclick = async () => {
     qrHide();
+    window.PersonalMusic?.accountChanged('net');
     try { await window.api.neLogout(); } catch {}
     // 退出必须把上一个账号留下的东西全部丢掉：歌单、头像、打开着的列表
     S.ne.loggedIn = false;

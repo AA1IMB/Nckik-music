@@ -10,6 +10,8 @@ import com.nckik.music.audio.UsbDacInfo
 import com.nckik.music.storage.CustomBackdropConfig
 import com.nckik.music.storage.CustomBackdropStore
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
@@ -110,11 +112,17 @@ import kotlinx.serialization.json.JsonPrimitive
 
 typealias SleepTimerState = com.nckik.music.audio.SleepTimerState
 
+internal fun MainUiState.visibleStats() = listeningStats.events.filterNot {
+    it.trackKey in hiddenStatsTracks || it.source in hiddenStatsSources
+}
+
 data class MainUiState(
     val tracks: List<LocalTrack> = emptyList(),
     val settings: AppSettingsState = AppSettingsState(),
     val userLists: UserLists = JsonObject(emptyMap()),
     val listeningStats: ListeningStats.StatsStore = ListeningStats.StatsStore(),
+    val hiddenStatsTracks: Set<String> = emptySet(),
+    val hiddenStatsSources: Set<String> = emptySet(),
     val playback: PlaybackUiState = PlaybackUiState(),
     val rhythmFrame: RhythmFrame = RhythmFrame.SILENT,
     val loading: Boolean = true,
@@ -245,6 +253,37 @@ class MainViewModel(
     val appUpdateState = mutableAppUpdateState.asStateFlow()
     private var appUpdateDownload: Job? = null
     private var queueRequest: Job? = null
+    internal val radio by lazy { RadioSession(this, playback, store, viewModelScope) }
+    internal val artistTrack = MutableStateFlow<LocalTrack?>(null)
+    internal fun filterStats(tracks: Set<String>, sources: Set<String>) {
+        mutableState.update { it.copy(hiddenStatsTracks = tracks, hiddenStatsSources = sources) }
+    }
+
+    internal fun artistPlayCounts(tracks: List<LocalTrack>, state: MainUiState): Map<String, Int> {
+        val counts = state.visibleStats().groupingBy { it.trackKey }.eachCount()
+        return tracks.associate { it.id to (counts[store.portableStatsKey(it)] ?: 0) }
+    }
+    internal fun showArtist(track: LocalTrack) { artistTrack.value = track }
+    internal fun enqueue(track: LocalTrack, next: Boolean) {
+        radio.cancelStart()
+        val state = playback.state.value
+        val index = state.queue.indexOfFirst { it.id == track.id }
+        if (index == state.currentIndex && index >= 0) return notify("正在播放这首歌")
+        if (index >= 0 && !next) return notify("已在播放队列中")
+        if (index >= 0) {
+            val target = state.currentIndex + if (index < state.currentIndex) 0 else 1
+            playback.moveQueueItem(index, target.coerceIn(state.queue.indices), track.id)
+        } else if (!playback.insertTracks(listOf(track.copy(radioItem = false)), next)) return notify("播放服务尚未连接")
+        radio.keep(track.id)
+        notify(if (next) "已设为下一首" else "已加入队列")
+    }
+
+    internal fun onLauncherStart() {
+        if (launcherHandled) return
+        launcherHandled = true
+        radio.launchFromHome()
+    }
+    private var launcherHandled = false
     private var recommendationRequest: Job? = null
     private val mutableLyricMatch = MutableStateFlow<LyricMatchSheetState?>(null)
     internal val lyricMatch = mutableLyricMatch.asStateFlow()
@@ -279,6 +318,11 @@ class MainViewModel(
     }
 
     init {
+        viewModelScope.launch {
+            uiState.map { it.settings.radioEnabled to radio.identity(it) }.distinctUntilChanged().collect {
+                radio.settingsChanged(it.first)
+            }
+        }
         val filter = IntentFilter(UsbUacEngine.ACTION_USB_PERMISSION).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -337,6 +381,7 @@ class MainViewModel(
             var lastError: String? = null
             playback.state.collect { state ->
                 mutableState.update { it.copy(playback = state) }
+                radio.onPlayback(state)
                 val current = state.currentTrack?.id
                 mutableLyricMatch.value?.let { sheet ->
                     if (sheet.track.id != current) dismissLyricMatch()
@@ -602,6 +647,12 @@ class MainViewModel(
     fun playTrackInQueue(tracks: List<LocalTrack>, index: Int, fromDiscovery: Boolean = false) {
         val track = tracks.getOrNull(index) ?: return
         queueRequest?.cancel()
+        if (tracks == playback.state.value.queue && playback.state.value.isConnected) {
+            radio.cancelStart()
+            playback.playQueueItem(index)
+            return
+        }
+        radio.leave()
         val video = track.takeIf { it.isOnline }?.toOnlineTrack()?.takeIf { it.sourceId == MusicSourceId.BILIBILI.id }
         val bvid = video?.bvid
         if (bvid != null && (fromDiscovery || track.pageCount > 1 || (video.cid ?: 0) <= 0) && track.playable) {
@@ -629,6 +680,7 @@ class MainViewModel(
         val playable = playablePlaylist(tracks)
         if (playable.isEmpty()) return
         queueRequest?.cancel()
+        radio.leave()
         playback.setQueue(playable, 0)
     }
 
@@ -865,13 +917,20 @@ class MainViewModel(
     }
 
     fun togglePlayPause() {
+        radio.cancelStart()
         val state = playback.state.value
         if (state.playWhenReady) playback.pause() else playback.play()
     }
 
-    fun skipNext() = playback.next()
+    fun skipNext() {
+        radio.manualSkip()
+        playback.next()
+    }
 
-    fun skipPrev() = playback.previous()
+    fun skipPrev() {
+        radio.cancelStart()
+        playback.previous()
+    }
 
     fun seekTo(ms: Long) = playback.seekTo(ms / 1000.0)
 
@@ -944,6 +1003,10 @@ class MainViewModel(
     }
 
     fun cyclePlayMode() = updateSettings {
+        if (radio.active.value) {
+            notify("请先在当前队列返回原队列，再切换播放模式")
+            return@updateSettings it
+        }
         val next = when (playback.state.value.playMode) {
             "seq" -> "loop"
             "loop" -> "one"
@@ -1369,6 +1432,7 @@ class MainViewModel(
     internal fun receiveHandoff(payload: LanHandoffPayload) {
         val tracks = payload.playableQueue()
         queueRequest?.cancel()
+        radio.leave()
         playback.setQueue(tracks, payload.currentIndex, payload.playing,
             kotlin.math.round(payload.positionSec * 1000).toLong())
     }

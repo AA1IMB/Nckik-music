@@ -524,6 +524,8 @@ function finishCrossfade() {
 }
 
 async function playAt(qi, opts = {}) {
+  window.PersonalMusic?.cancelStart();
+  if (window.PersonalMusic?.active) opts = { ...opts, ignoreFallback: true };
   if (!Number.isInteger(qi) || qi < 0 || qi >= S.q.length) return;
   cancelCrossfade();
   const seq = ++loadSeq;
@@ -539,6 +541,7 @@ async function playAt(qi, opts = {}) {
     if (seq === loadSeq) {
       clearPendingQueue();
       switchingStream = false;
+      window.PersonalMusic?.sync();
     }
   }
 }
@@ -1058,7 +1061,7 @@ function prefetchNext(force = false) {
   if (!nextTrack || !nextTrack.path || nextTrack.path === cur.path) return false;
 
   prefetchLyrics(nextTrack);
-  const nxt = fallbackTrackFrom(savedFallback(favoriteId(nextTrack.path)), nextTrack) || nextTrack;
+  const nxt = window.PersonalMusic?.active ? nextTrack : fallbackTrackFrom(savedFallback(favoriteId(nextTrack.path)), nextTrack) || nextTrack;
   if (isNet(nxt)) {
     const nid = netIdOf(nxt);
     if (nid && window.api.neUrl) window.api.neUrl(nid, S.settings.quality).catch(() => {});
@@ -1340,6 +1343,7 @@ function syncTaskbarState(force = false) {
 }
 
 function syncPlayIcon() {
+  if (window.PersonalMusic) window.PersonalMusic.sync();
   $('#icPlay').style.display = S.playing ? 'none' : 'block';
   $('#icPause').style.display = S.playing ? 'block' : 'none';
   syncTaskbarState();
@@ -1348,6 +1352,7 @@ function syncPlayIcon() {
 }
 
 function togglePlay() {
+  window.PersonalMusic?.cancelStart();
   cancelCrossfade();
   if (!S.q.length) { toast(S.settings.playlist.length ? '播放列表里的歌都不在曲库了' : '播放列表是空的 · 先去「选择歌单」或「插入歌曲」'); return; }
   if (S.i < 0) { playAt(0); return; }
@@ -1422,6 +1427,7 @@ const MODE_META = {
 };
 
 function stepIndex(dir = 1, from = S.i) {
+  if (window.PersonalMusic?.single && dir > 0 && from === 0) return 0;
   const n = S.q.length;
   if (!n) return -1;
   const mode = S.settings.playMode;
@@ -1515,6 +1521,7 @@ function skipFailedPreflight(qi, { manualDir }) {
 }
 
 function manualStep(dir) {
+  window.PersonalMusic?.manual(dir);
   errStreak = 0;
   if (!S.q.length) { toast('播放列表是空的'); return; }
   const base = pendingQueueIndex >= 0 && pendingQueueIndex < S.q.length ? pendingQueueIndex : S.i;
@@ -1528,6 +1535,7 @@ function prev() { return manualStep(-1); }
 /* 播放模式：三态一键循环 seq → one → shuffle → seq。
  * 切模式只改偏好，不碰 audio.src / 不 seek / 不动 S.i，所以不会打断播放。 */
 function cycleMode() {
+  if (window.PersonalMusic?.active) { toast('请先在播放列表返回原队列，再切换播放模式'); return; }
   const at = MODES.indexOf(S.settings.playMode);
   S.settings.playMode = MODES[(at + 1) % MODES.length];
   syncModeBtn();
@@ -1558,6 +1566,7 @@ function syncModeBtn() {
 /* 播放位置：只记「哪首 + 到哪秒」，5 秒节流，暂停和关窗时补一次。 */
 let posClock = 0;
 function persistPos(force) {
+  if (window.PersonalMusic?.active) return;
   const k = curTrack();
   if (!k) {
     S.settings.playPos = null;
@@ -1707,6 +1716,7 @@ function lanRequest(action, payload) {
         if (!synthNetTrack({ id }) && !synthBilTrack({ id }) && !synthUpTrack({ id })) throw new Error('曲目不可用');
         return plToItem({ id, title: entry.title, artist: entry.artist, album: entry.album, duration: entry.duration });
       });
+      window.PersonalMusic?.replaceQueue();
       S.settings.playlist = items;
       plSave();
       rebuildQueue();

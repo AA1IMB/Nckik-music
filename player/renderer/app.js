@@ -57,7 +57,7 @@
   renderWatchDirs();
   plSyncBadge();
   applyTransVisibility();               // 先按上次的选择定好译文显隐，再画歌词
-  setSource('local');
+  setSource(S.settings.radioEnabled === true ? window.PersonalMusic.lastSource() : 'local');
   // 上次扫过码的话，开机就把歌单在后台取回来：等用户点开「网易云」时已经是现成的
   updateNeNote().then(() => { if (S.ne.loggedIn) neEnsureHome(); }).catch(() => {});
   setAccent(NEUTRAL, false);
@@ -86,15 +86,16 @@
   renderLibrary();
   plSyncBadge();
   renderPl();
+  window.PersonalMusic.bind();
   await loadDevices();
   if (window.api.consumeOpenFiles) {
     window.api.onOpenFiles(files => enqueueOpenFiles(files));
     enqueueOpenFiles(window.api.consumeOpenFiles().catch(() => []), true);
-  } else restorePos();
+  } else window.PersonalMusic.coldStart();
   setTimeout(() => {
     if (S.settings.autoSyncDirs && S.settings.watchDirs.length) void syncLocalLibrary({ silent: true });
   }, 2000);
-  if (typeof loadListeningStats === 'function') void loadListeningStats();
+
   syncTaskbarState(true);
   healNetCovers();                       // 补齐老数据里缺失的网易云封面（后台跑，不挡启动）
 

@@ -316,6 +316,25 @@ class NeteaseSourceProvider(
         batch.mapNotNull { rows["ne:$it"] }
     }
 
+    internal suspend fun performers(songId: String) = sourceCall {
+        val id = numericId(songId.removePrefix("ne:"))
+        val row = get("/api/song/detail".withQuery("ids" to "[$id]"), cookie())
+            .rows("songs").firstOrNull { it.text("id") == id.toString() }
+        row?.rows("artists").orEmpty().ifEmpty { row?.rows("ar").orEmpty() }.mapNotNull {
+            val name = it.text("name").trim()
+            val artistId = it.text("id").toLongOrNull() ?: return@mapNotNull null
+            if (artistId <= 0 || name.isEmpty()) null else ArtistIdentity(name, artistId)
+        }
+    }
+
+    internal suspend fun artistDetails(id: Long) = sourceCall {
+        require(id > 0)
+        val response = get("/api/artist/$id", cookie())
+        val artist = response.obj("artist")
+        if (artist.text("id").toLongOrNull() != id) sourceFailure(SourceErrorCode.NOT_FOUND, "歌手信息不匹配")
+        ArtistDetails(artist.text("picUrl", "img1v1Url").coverUrl(), response.rows("hotSongs").mapNotNull(::track))
+    }
+
     private fun track(row: JsonObject): OnlineTrack? {
         val id = row.text("id").takeIf { (it.toLongOrNull() ?: 0) > 0 } ?: return null
         val album = row.obj("al").ifEmpty { row.obj("album") }

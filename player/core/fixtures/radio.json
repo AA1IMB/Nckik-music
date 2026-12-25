@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "cases": [
+    {"name":"冷启动与重复歌曲","operation":"pickRadio","args":[[{"id":"a","artist":"甲"},{"id":"b","artist":"乙"},{"id":"a","artist":"甲"}],[],"",12,[0.1,0.9,0.2,0.1]],"expected":["b","a"]},
+    {"name":"红心与探索","operation":"pickRadio","args":[[{"id":"a","artist":"甲","favorite":true},{"id":"b","artist":"乙"}],[],"",1,[0.7,0]],"expected":["b"]},
+    {"name":"时长和常听歌手加权","operation":"pickRadio","args":[[{"id":"a","artist":"甲","artistPlays":1},{"id":"b","artist":"乙","plays":3,"seconds":900}],[],"",1,[0.1,0.25]],"expected":["b"]},
+    {"name":"近期听过及同歌手后移","operation":"pickRadio","args":[[{"id":"a","artist":"甲","favorite":true},{"id":"b","artist":"乙"},{"id":"c","artist":"丙"}],["b"],"甲",3,[0,0,0,0,0,0]],"expected":["c","a","b"]},
+    {"name":"跳过与候选耗尽","operation":"pickRadio","args":[[{"id":"a","artist":"甲","skipped":true,"favorite":true},{"id":"b","artist":"乙"}],[],"",3,[0,0,0,0]],"expected":["b","a"]},
+    {"name":"空曲库","operation":"pickRadio","args":[[],[],"",12,[]],"expected":[]}
+  ]
+}

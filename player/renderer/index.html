@@ -219,8 +219,15 @@
 </div>
 
 <!-- 播放列表 -->
+<dialog id="artistPanel" aria-labelledby="artistName">
+  <header><span id="artistAvatar" aria-hidden="true"></span><strong id="artistName"></strong>
+    <button class="ghost mini" id="artistClose" aria-label="关闭">✕</button></header>
+  <div class="artist-tools"><b id="artistCategory"></b><button class="ghost mini" id="artistPlay">播放全部</button></div>
+  <div id="artistSongs"></div>
+  <button id="artistBack" class="ghost mini">返回</button>
+</dialog>
 <div class="pop plpop" id="popPl">
-  <div class="pop-head"><span>播放列表</span><span class="pl-sub" id="plCount">0 首</span></div>
+  <div class="pop-head"><span>播放列表</span><button class="ghost mini" id="radioQueue" hidden>进入个性电台</button><span class="pl-sub" id="plCount">0 首</span></div>
   <div class="pl-tools">
     <button class="ghost mini" id="plSelect" title="用某个歌单整体覆盖播放列表">选择歌单</button>
     <button class="ghost mini" id="plInsert" title="挑一首歌追加到末尾">插入歌曲</button>
@@ -323,7 +330,7 @@
   </div>
 </aside>
 
-<dialog id="tagMenu"><button>编辑标签</button><button data-lyrics>导出 / 写回歌词</button><button data-scan>扫描响度</button></dialog>
+<dialog id="tagMenu"><button data-artist>查看歌手</button><button>编辑标签</button><button data-lyrics>导出 / 写回歌词</button><button data-scan>扫描响度</button></dialog>
 <dialog id="tagEditor" aria-labelledby="tagTitle">
   <header><strong id="tagTitle"></strong><button class="x" id="tagClose" aria-label="关闭">×</button></header>
   <section id="tagMeta">
@@ -589,6 +596,14 @@
               <div class="sw" id="swGapless"><i></i></div></div>
           </div>
 
+          <div class="lbl">个性电台</div>
+          <div class="group">
+            <label class="line"><span class="k">启动时自动播放<small>根据本机听歌记录和红心选曲，可在播放列表中切换</small></span><input class="setting-checkbox" type="checkbox" id="radioEnabled"></label>
+            <label class="line" id="radioSourceRow"><span class="k">电台音源</span><select class="vin" id="radioSource">
+              <option value="follow">跟随当前音源</option><option value="local">本地曲库</option><option value="net">网易云音乐</option>
+              <option value="bil">哔哩哔哩</option><option value="qqapp">QQ 音乐</option><option value="kugou">酷狗音乐</option>
+            </select></label>
+          </div>
           <div class="lbl" id="secPlay">播放</div>
           <div class="group">
             <label class="line">
@@ -1076,6 +1091,7 @@
 <script src="../core/theme.js"></script>
 <script src="../core/cue.js"></script>
 <script src="../core/stats.js"></script>
+<script src="../core/radio.js"></script>
 <script src="../core/loudness.js"></script>
 <script src="../core/playback-fade.js"></script>
 <script src="../core/device-profiles.js"></script>
@@ -1092,6 +1108,7 @@
 <script src="modules/stats-view.js"></script>
 <script src="modules/settings-shell.js"></script>
 <script src="modules/settings-tools.js"></script>
+<script src="modules/personal-music.js"></script>
 <script src="app.js"></script>
 <script src="p2.js"></script>
 </body>

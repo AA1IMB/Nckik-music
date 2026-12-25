@@ -2018,3 +2018,32 @@ body[data-tone="light"] #statsModal::backdrop { background: rgba(15, 16, 22, .28
 #rgTargetLufs { width:148px; max-width:58% }
 #pane-secPlay .peq-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
 #pane-secPlay .line > small { color:var(--fg2); line-height:1.5 }
+
+/* 独立缩放视觉层，保留外层倾斜、律动和排版。 */
+#cover { transition-property: scale, box-shadow, opacity; transition-duration: .24s; transition-timing-function: var(--ease); }
+body.cover-paused #cover.has-art { scale: .94; }
+body.low-motion #cover { transition: none; }
+#npA.artist-link, .pl-a[data-artist-row] { cursor: pointer; }
+#npA.artist-link:hover, .pl-a[data-artist-row]:hover { color: var(--fg); text-decoration: underline; }
+#radioQueue[hidden], #artistPlay[hidden], #radioSourceRow[hidden] { display: none; }
+#artistPanel {
+  position: fixed; inset: 16px 16px 16px auto; margin: 0; box-sizing: border-box;
+  width: min(424px, calc(100vw - 32px)); height: calc(100vh - 32px); max-height: none;
+  color: var(--fg); background: var(--panel); border: 1px solid var(--panelBd);
+  border-radius: 24px; padding: 24px 18px 18px; box-shadow: 0 18px 66px #0003;
+}
+#artistPanel[open] { display: flex; flex-direction: column; gap: 16px; }
+#artistPanel::backdrop { background: #0002; }
+#artistPanel header, .artist-tools, .artist-row { display: flex; gap: 10px; align-items: center; }
+#artistPanel header, .artist-tools { padding: 0 6px; }
+#artistAvatar { background-size: cover; background-position: center; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; font-size: 23px; background-color: var(--panelBd); }
+#artistName { font-size: 21px; overflow-wrap: anywhere; }
+#artistName, #artistCategory, .artist-song { flex: 1; min-width: 0; }
+#artistSongs { flex: 1; overflow-y: auto; overscroll-behavior: contain; color: var(--ctl); }
+#artistPanel .artist-row { padding: 7px; border-radius: 12px; gap: 3px; }
+#artistPanel .artist-row:hover, #artistPanel .artist-row.current { background: var(--panelBd); }
+#artistPanel .artist-song { color: var(--fg); text-align: left; padding: 6px; border: 0; background: none; cursor: pointer; }
+.artist-song span, .artist-song small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artist-song small { color: var(--fg2); margin-top: 4px; }
+#artistPanel .artist-row .mini { padding: 6px; }
+#artistPanel .liked { color: #ed5266; }

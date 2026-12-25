@@ -231,7 +231,8 @@ fun PlayerStageScreen(
     val editingTags by viewModel.editingTags.collectAsState()
     var trackMenuOpen by remember { mutableStateOf(false) }
     val overlayVisible = overlay != null || lyricMatch != null
-    val anyPopupVisible = overlayVisible || trackMenuOpen || addingTrack != null ||
+    val artistTrack by viewModel.artistTrack.collectAsState()
+    val anyPopupVisible = artistTrack != null || overlayVisible || trackMenuOpen || addingTrack != null ||
         editingTags != null || playlistDetail != null || loginSource != null || state.importPreview != null
     val playerProgress = animateFloatAsState(
         targetValue = if (playerExpanded) 1f else 0f,
@@ -343,6 +344,7 @@ fun PlayerStageScreen(
                 onSourceAccount = { overlay = StageOverlay.SourceAccount },
                 onSleepTimer = { overlay = StageOverlay.SleepTimer },
                 onInteraction = noteInteraction,
+                onArtist = { track?.let(viewModel::showArtist) },
                 onFavorite = {
                     noteInteraction()
                     onFavorite()
@@ -488,6 +490,9 @@ fun PlayerStageScreen(
         val customTypeface by viewModel.customTypeface.collectAsState()
         StatsReportSheet(
             statsStore = state.listeningStats,
+            hiddenTracks = state.hiddenStatsTracks,
+            hiddenSources = state.hiddenStatsSources,
+            onFilters = viewModel::filterStats,
             customTypeface = customTypeface,
             onNotify = viewModel::notify,
             onDismiss = { overlay = null },
@@ -583,6 +588,9 @@ fun PlayerStageScreen(
         }
         else -> Unit
     }
+    artistTrack?.let { selected ->
+        com.nckik.music.ui.sheets.ArtistSheet(selected, state, viewModel) { viewModel.artistTrack.value = null }
+    }
 }
 
 @Composable
@@ -637,6 +645,7 @@ private fun MorphingStage(
     onSleepTimer: () -> Unit,
     onInteraction: () -> Unit,
     onFavorite: () -> Unit,
+    onArtist: () -> Unit,
     onSeek: (Long) -> Unit,
     onMode: () -> Unit,
     onPrevious: () -> Unit,
@@ -803,7 +812,7 @@ private fun MorphingStage(
                         }
                         Box(Modifier.fillMaxWidth().height(headerHeight)) {
                             TrackHeader(
-                                track, ink, favorite, onFavorite, moreMenu, 1f,
+                                track, ink, favorite, onFavorite, onArtist, moreMenu, 1f,
                                 marqueeEnabled = !lowMotion,
                                 marqueeRunning = stageActive,
                                 marqueeResetToStart = stageHidden,
@@ -1024,7 +1033,7 @@ private fun MorphingStage(
         // 大封面先收拢，标题再向上贴合缩略图，避免文字横穿封面。
         val headerRise = eased * eased * eased * eased
         TrackHeader(
-            track, ink, favorite, onFavorite, moreMenu, eased,
+            track, ink, favorite, onFavorite, onArtist, moreMenu, eased,
             marqueeEnabled = !lowMotion,
             marqueeRunning = stageActive && pagerSettled,
             marqueeResetToStart = stageHidden,
@@ -1157,6 +1166,10 @@ private fun StageCover(
 ) {
     val tokens = LocalNckikTheme.current
     val shape = if (radius == tokens.coverRadiusDp) tokens.coverShape else RoundedCornerShape(radius)
+    val coverScale = animateFloatAsState(
+        if (cover != null && !playback.playWhenReady) .94f else 1f,
+        if (lowMotion) snap() else tween(240), label = "暂停封面缩放",
+    )
     val shade = lerpColor(Color.Black, ambientAccent, .32f).copy(alpha = .32f)
     val click = if (onClick == null) Modifier else {
         Modifier.clickable(role = Role.Button, onClickLabel = "返回播放器", onClick = onClick)
@@ -1178,7 +1191,10 @@ private fun StageCover(
         }
         CoverArt(
             cover, edge * .22f,
-            Modifier.matchParentSize().shadow(NckikSpacing.md * haloAlpha, shape, ambientColor = shade, spotColor = shade).clip(shape)
+            Modifier.matchParentSize().graphicsLayer {
+                scaleX = 1f - (1f - coverScale.value) * haloAlpha
+                scaleY = scaleX
+            }.shadow(NckikSpacing.md * haloAlpha, shape, ambientColor = shade, spotColor = shade).clip(shape)
                 .then(click)
                 .semantics { contentDescription = "专辑封面" },
         )
@@ -1300,6 +1316,7 @@ private fun TrackHeader(
     ink: Color,
     favorite: Boolean,
     onFavorite: () -> Unit,
+    onArtist: () -> Unit,
     moreMenu: @Composable () -> Unit,
     progress: Float,
     marqueeEnabled: Boolean,
@@ -1325,6 +1342,7 @@ private fun TrackHeader(
             if (track != null) {
                 Text(
                     track.artist.ifBlank { "未知艺人" },
+                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClickLabel = "查看歌手", onClick = onArtist),
                     fontSize = lerp(16.sp, 13.sp, progress) * scale,
                     lineHeight = lerp(23.sp, 19.sp, progress) * scale,
                     color = ink.copy(alpha = .72f),
@@ -1386,6 +1404,10 @@ private fun TrackMenu(
                 return@GlassDropdownMenu
             }
             if (track != null) {
+                if (track.artist.isNotBlank()) GlassDropdownMenuItem("查看歌手") {
+                    expanded = false
+                    viewModel.showArtist(track)
+                }
                 GlassDropdownMenuItem("添加到歌单") {
                     expanded = false
                     onAddToPlaylist(track)

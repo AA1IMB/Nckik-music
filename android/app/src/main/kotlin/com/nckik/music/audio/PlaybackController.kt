@@ -336,6 +336,33 @@ class PlaybackController(
         }
     }
 
+    // 由会话增量追加，保留正在解码的曲目及其播放位置。
+    internal fun insertTracks(tracks: List<LocalTrack>, next: Boolean = false): Boolean {
+        val player = controller ?: return false
+        if (tracks.isEmpty()) return false
+        val count = player.mediaItemCount
+        val at = if (next && count > 0) (player.currentMediaItemIndex + 1).coerceIn(0, count) else count
+        player.addMediaItems(at, tracks.map(PlaybackService::requestItem))
+        return true
+    }
+
+    internal fun removePendingRadio(keep: Set<String>) {
+        val player = controller ?: return
+        val queue = PlaybackService.queueFlow.value
+        if (player.mediaItemCount != queue.size) return
+        for (index in queue.lastIndex downTo (player.currentMediaItemIndex + 1)) {
+            val item = queue[index]
+            if (item.radioItem && item.id !in keep && player.getMediaItemAt(index).mediaId == item.id) {
+                player.removeMediaItem(index)
+            }
+        }
+    }
+
+    internal fun trimRadioHistory() {
+        val player = controller ?: return
+        if (player.currentMediaItemIndex > 40) player.removeMediaItems(0, player.currentMediaItemIndex - 20)
+    }
+
     fun playQueueItem(index: Int) {
         val player = controller ?: return
         if (index !in 0 until player.mediaItemCount) return

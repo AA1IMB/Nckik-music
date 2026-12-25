@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('api', {
   mediaUrl: (p, quality) => ipcRenderer.invoke('media:url', p, quality),
   /* 网易云：全部返回 { ok, ... } / { ok:false, error:{code,message} } */
   neSearch: (q, limit) => ipcRenderer.invoke('ne:search', { q, limit }),
+  neArtist: id => ipcRenderer.invoke('ne:artist', id),
   neSongs: (ids) => ipcRenderer.invoke('ne:songs', ids),
   nePlaylist: (id) => ipcRenderer.invoke('ne:playlist', id),
   neAlbum: (id) => ipcRenderer.invoke('ne:album', id),

@@ -398,7 +398,10 @@
           try { window.__accOnAccountChange(ev.provider, ev.revision); } catch (_) {}
         }
       }
-      if (ev.type === 'switch' || ev.type === 'login' || ev.type === 'logout') refreshAccounts(c);
+      if (ev.type === 'switch' || ev.type === 'login' || ev.type === 'logout') {
+        window.PersonalMusic?.accountChanged(ev.provider);
+        refreshAccounts(c);
+      }
       if (ev.library) {
         if (ev.library.message) toast(ev.library.message);
         if (typeof window.__accOnLibraryRefresh === 'function') {

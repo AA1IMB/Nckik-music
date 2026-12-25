@@ -123,7 +123,7 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
   const html = fs.readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   assert.deepEqual([...html.matchAll(/src="modules\/(.+?)\.js"/g)].map(m => m[1]), [
     'state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'online-sources',
-    'playback-engine', 'stats-view', 'settings-shell', 'settings-tools'
+    'playback-engine', 'stats-view', 'settings-shell', 'settings-tools', 'personal-music'
   ]);
   assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
     ['secTheme', 'secAcc', 'secPlay', 'secCache', 'secAbout']);
@@ -208,4 +208,84 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   assert.equal((await get('library')).status, 403);
   await api.lanStreamStop();
   assert.equal((await api.lanStreamStatus()).running, false);
+});
+
+// 只注入合成元数据，不依赖账号和外部站点。
+function radioContext(extra = {}) {
+  const elements = new Map();
+  const $ = id => {
+    if (!elements.has(id)) elements.set(id, { style: {}, showModal() { this.open = true; }, close() { this.open = false; } });
+    return elements.get(id);
+  };
+  const noop = () => {};
+  const original = [{ id: '原队列' }];
+  const S = { settings: { playlist: original, radioEnabled: true, radioSource: 'net', playMode: 'shuffle',
+    playPos: { id: original[0].id, t: 17 } }, tracks: [], q: [], i: -1, favSet: new Set() };
+  const calls = [];
+  const window = { api: extra, NckikCore: { radio: require('../core/radio') } };
+  const context = createContext({
+    window, $, S, setTimeout, clearTimeout, switchingStream: false, document: { body: { classList: { toggle: noop } } },
+    sourceOf: id => id.startsWith('ne:') ? 'netease' : 'local', loadListeningStats: async () => {},
+    statsUi: { hiddenSources: new Set(), hiddenTracks: new Set() }, currentStatsStore: () => ({ events: [] }),
+    favoriteId: id => id, esc: s => s, plItems: () => S.settings.playlist,
+    curTrack: () => S.q[S.i], queueIndexOf: id => S.q.findIndex(t => t.id === id),
+    plToItem: t => ({ ...t, id: t.path }), syncModeBtn: noop, plSave: noop, renderPl: noop,
+    clearGaplessQueue: noop, restorePos: () => calls.push('恢复'), saveSettings: noop,
+    rebuildQueue: () => { S.q = S.settings.playlist; },
+    playAt: (i, opts) => { S.i = i; calls.push([S.q[i].id, opts?.seekTo]); }, toast: noop
+  });
+  runInContext(fs.readFileSync(new URL('../renderer/modules/personal-music.js', import.meta.url), 'utf8'), context);
+  const app = window.PersonalMusic;
+  app.bind();
+  return { app, S, $, calls };
+}
+
+test('电台过滤跨源、试听与重复候选，退出恢复原队列、模式和位置', async () => {
+  const { app, S, $, calls } = radioContext({ neDaily: async () => ({ tracks: [
+    { path: '本地' }, { path: 'ne:1', isTrial: true }, { path: 'ne:2' }, { path: 'ne:2' }
+  ] }) });
+  await app.coldStart();
+  await app.coldStart();
+  assert.equal(S.q.length, 1);
+  assert.equal(app.settings().playlist[0].id, '原队列');
+  assert.equal(S.settings.playMode, 'seq');
+  $('#radioQueue').onclick({ stopPropagation() {} });
+  assert.equal(S.settings.playMode, 'shuffle');
+  assert.deepEqual(calls, [['ne:2', undefined], ['原队列', 17]]);
+});
+
+test('选曲完成前暂停、切歌、退出账号或关闭开关均使结果失效', async () => {
+  for (const action of ['暂停','下一首','退出账号','关闭']) {
+    let resolve;
+    const result = new Promise(done => { resolve = done; });
+    const { app, $, calls } = radioContext({ neDaily: () => result });
+    const job = app.coldStart();
+    await Promise.resolve();
+    await Promise.resolve();
+    if (action === '关闭') $('#radioEnabled').onchange({ target: { checked: false } });
+    else if (action === '退出账号') app.accountChanged();
+    else if (action === '下一首') app.manual(1);
+    else app.cancelStart();
+    resolve({ tracks: [{ path: 'ne:5' }] });
+    await job;
+    assert.equal(app.active, false);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('旧歌手请求迟到不覆盖新歌手，热门歌曲沿用音源顺序', async () => {
+  let finish;
+  const old = new Promise(done => { finish = done; });
+  const { app, $, calls } = radioContext({ neArtist: id => id === 1 ? old : Promise.resolve({
+    tracks: [{ path: 'ne:9', title: '乙曲' }, { path: 'ne:8', title: '甲曲' }]
+  }) });
+  const open = id => app.showArtist({ path: 'ne:' + id, artist: '同名', performers: [{ id, name: '同名' }] });
+  const first = open(1);
+  await open(2);
+  finish({ tracks: [{ path: 'ne:1', title: '旧曲' }] });
+  await first;
+  assert.equal($('#artistCategory').textContent, '热门歌曲');
+  assert.match($('#artistSongs').innerHTML, /乙曲.*甲曲/);
+  assert.doesNotMatch($('#artistSongs').innerHTML, /旧曲/);
+  assert.deepEqual(calls, []);
 });

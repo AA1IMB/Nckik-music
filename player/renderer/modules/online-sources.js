@@ -121,6 +121,7 @@ async function qrPoll(token) {
   qrFails = 0;
 
   if (r.code === 803) {
+    window.PersonalMusic?.accountChanged('net');
     qrSetDead(false, '');
     qrStateSet('登录成功' + (r.nickname ? ' · ' + r.nickname : ''), 'ok');
     toast(r.warning || ('已登录网易云' + (r.nickname ? '：' + r.nickname : '')));
@@ -869,6 +870,7 @@ async function bilQrPoll(token) {
   }
 
   if (r.loggedIn) {
+    window.PersonalMusic?.accountChanged('bil');
     bilQrStop(true);
     await updateBilNote();
     bilFavsReset();
@@ -921,6 +923,7 @@ async function bilSaveAuth() {
   closePops();
   const chk = r.check || {};
   const okVerify = !!chk.ok;
+  window.PersonalMusic?.accountChanged('bil');
   toast(okVerify
     ? `已登录哔哩哔哩${chk.nickname ? ' · ' + chk.nickname : ''}`
     : 'Cookie 已保存，但这台机器上没能验证通过（可能是网络或 Cookie 已过期）');
@@ -930,6 +933,7 @@ async function bilSaveAuth() {
 }
 
 async function bilLogout() {
+  window.PersonalMusic?.accountChanged('bil');
   try { await window.api.bilLogout(); } catch {}
   S.bil.status = { loggedIn: false };
   bilFavsReset();

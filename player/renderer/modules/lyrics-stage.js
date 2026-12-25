@@ -636,7 +636,7 @@ function commitLyricBinding(track, binding, ly, message) {
   // 立即同步设置到主进程，避免 200ms 防抖窗口内紧接着的 track:lyric 读到过期绑定。
   clearTimeout(saveTimer);
   saveTimer = null;
-  if (!backupState.importing) window.api.setSettings(S.settings);
+  if (!backupState.importing) window.api.setSettings(window.PersonalMusic?.settings() ?? S.settings);
   ++lyricReadSeq;
   clearLyricPrefetch();
   finishLyricMatch(false);
@@ -663,7 +663,7 @@ function restoreDefaultLyricMatch() {
   S.settings.lyricBindings = NckikCore.playlistCodec.normalizeLyricBindings(nextAll, { allowLocalPath: true });
   clearTimeout(saveTimer);
   saveTimer = null;
-  if (!backupState.importing) window.api.setSettings(S.settings);
+  if (!backupState.importing) window.api.setSettings(window.PersonalMusic?.settings() ?? S.settings);
   clearLyricPrefetch();
   finishLyricMatch(false);
   void readPlaybackLyrics(track, loadSeq, true, { ignoreBinding: true }).catch(() => {});
@@ -827,6 +827,10 @@ function durationText(t) {
 
 function paintMeta() {
   const k = curTrack();
+  const artistLine = $('#npA');
+  artistLine.classList.toggle('artist-link', !!k?.artist);
+  artistLine.tabIndex = k?.artist ? 0 : -1;
+  if (k?.artist) artistLine.setAttribute('role', 'button'); else artistLine.removeAttribute('role');
   const cover = $('#cover'), img = $('#coverImg');
   if (!k) {
     $('#npT').textContent = '未载入';

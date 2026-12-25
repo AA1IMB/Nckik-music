@@ -71,6 +71,7 @@ data class LocalTrack(
     val folderPath: String = relativePath,
     val tagRevision: Long = 0,
     val localGainOnly: Boolean = false,
+    val radioItem: Boolean = false,
 ) {
     val isOnline: Boolean
         get() = sourceId != "local" || id.trackSourceId() != "local"
@@ -142,6 +143,8 @@ data class AppSettingsState(
     val peq: PeqConfig = PeqConfig(),
     val rgTargetLufs: Int = -18,
     val crossfadeSec: Int = 0,
+    val radioEnabled: Boolean = false,
+    val radioSource: String = "follow",
     val fadeOnPause: Boolean = true,
     val crossfadeSameAlbumGapless: Boolean = true,
     val deviceProfilesEnabled: Boolean = true,

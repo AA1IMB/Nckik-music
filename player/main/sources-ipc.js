@@ -346,6 +346,7 @@ function createSourcesIpc(ctx) {
     ipcMain.handle('ne:search', (_e, { q, limit } = {}) =>
       neCall(async () => ({ tracks: (await sourceRegistry.get('netease').search(q, { limit })).raw })));
 
+    ipcMain.handle('ne:artist', (_e, id) => neCall(() => ne.artistDetails(id)));
     ipcMain.handle('ne:songs', (_e, ids) =>
       neCall(async () => ({ tracks: await ne.songDetail(Array.isArray(ids) ? ids : [ids]) })));
 

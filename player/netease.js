@@ -266,6 +266,8 @@ function createNeteaseApi(deps = {}) {
       netId: id,
       title: deent(raw.name || raw.title) || '未知曲目',
       artist: artistsOf(raw),
+      performers: (Array.isArray(raw.ar || raw.artists) ? raw.ar || raw.artists : [])
+        .map(a => ({ id: num(a?.id), name: deent(a?.name) })).filter(a => a.id > 0 && a.name),
       album: al.name || deent(opt.albumName) || '',
       duration: durationOf(raw),
       coverUrl: al.coverUrl || coverUrl(opt.albumCover, 500),
@@ -280,6 +282,14 @@ function createNeteaseApi(deps = {}) {
   }
 
   /* ---------------- 接口 ---------------- */
+  async function artistDetails(id) {
+    if (!Number.isSafeInteger(id) || id <= 0) throw Error('无效歌手编号');
+    const data = await getJSON('/api/artist/' + id);
+    if (Number(data.artist?.id) !== id) throw Error('歌手信息不匹配');
+    return { avatar: coverUrl(data.artist.picUrl || data.artist.img1v1Url, 160),
+      tracks: (data.hotSongs || []).map(row => mapSong(row)).filter(Boolean) };
+  }
+
   async function songDetail(ids) {
     const uniq = [...new Set((ids || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
     const got = new Map();
@@ -1045,7 +1055,7 @@ function createNeteaseApi(deps = {}) {
   return {
     NeError,
     setCookie, hasCookie, sessionRevision: () => sessionRevision, addTrackToPlaylist,
-    searchSongs, songDetail, playlistDetail, albumDetail, lyric,
+    searchSongs, songDetail, artistDetails, playlistDetail, albumDetail, lyric,
     songUrl, invalidateUrl, coverData, clearCoverCache,
     QUALITY, setQuality, getQuality,
     qrCreate, qrPoll, qrSvg, account,

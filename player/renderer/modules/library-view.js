@@ -449,6 +449,7 @@ function upPlay(provider, idx) {
   const item = list[idx];
   const want = item?.id || st.tracks[idx]?.path || st.tracks[idx]?.id;
   if (!want) return;
+  window.PersonalMusic?.replaceQueue();
   S.settings.playlist = list;
   plSave();
   rebuildQueue('id');
@@ -493,6 +494,7 @@ function upPlaySearch(provider, idx) {
   const item = list[idx];
   const want = item?.id || tracks[idx]?.path || tracks[idx]?.id;
   if (!want) return;
+  window.PersonalMusic?.replaceQueue();
   S.settings.playlist = list;
   plSave();
   rebuildQueue('id');
@@ -811,12 +813,14 @@ function localRows(query) {
 
 function localMenu(track, anchor) {
   const menu = $('#tagMenu');
+  menu.querySelector('[data-artist]').hidden = !track.artist;
   menu.showModal();
   const r = anchor.getBoundingClientRect();
   menu.style.top = Math.min(r.bottom, innerHeight - menu.offsetHeight - 12) + 'px';
   menu.style.left = Math.max(12, r.right - menu.offsetWidth) + 'px';
   menu.onclick = e => {
     menu.close();
+    if (e.target.matches('[data-artist]')) return window.PersonalMusic.showArtist(track);
     if (e.target.matches('[data-scan]')) return startLoudnessScan('tracks', [track]);
     if (e.target.matches('button')) void openTagEditor([track], false, e.target.hasAttribute('data-lyrics'));
   };
@@ -1101,6 +1105,7 @@ function setSource(mode, playlistId = '') {
   privatePlaylist = null;
   S.srcMode = S.activePlaylistId ? 'custom'
     : ['net', 'bil', 'qqapp', 'kugou', 'fav', 'recent', 'private'].includes(mode) ? mode : 'local';
+  window.PersonalMusic?.sourceChanged(S.srcMode);
   const net = S.srcMode === 'net';
   const bilMode = S.srcMode === 'bil';
   const upMode = S.srcMode === 'qqapp' || S.srcMode === 'kugou';

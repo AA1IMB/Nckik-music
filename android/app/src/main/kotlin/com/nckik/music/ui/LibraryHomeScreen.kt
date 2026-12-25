@@ -549,7 +549,7 @@ private fun LibrarySearchResults(
         }
         items(tracks) { track ->
             val index = indices[track.id]
-            LibraryTrackRow(track, enabled = index != null, onScanGain = { viewModel.scanLoudness(listOf(track)) }, onEdit = { viewModel.editTags(listOf(track)) }, onAddToPlaylist = { addingTrack = track }) {
+            LibraryTrackRow(track, enabled = index != null, onScanGain = { viewModel.scanLoudness(listOf(track)) }, onEdit = { viewModel.editTags(listOf(track)) }, onArtist = { viewModel.showArtist(track) }, onAddToPlaylist = { addingTrack = track }) {
                 if (index != null) viewModel.playTrackInQueue(playable, index, fromDiscovery = !local)
             }
         }

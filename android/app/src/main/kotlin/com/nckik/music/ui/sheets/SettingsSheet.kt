@@ -768,6 +768,16 @@ private fun PlaybackSettings(
     onToggleDesktopLyrics: () -> Unit,
     onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
 ) {
+    GlassSection("个性电台", "根据本机听歌记录和红心选曲，可在当前队列中切换") {
+        SwitchRow("启动时自动播放", settings.radioEnabled) { enabled ->
+            onUpdate { it.copy(radioEnabled = enabled) }
+        }
+        if (settings.radioEnabled) {
+            GlassChoiceRow("电台音源", settings.radioSource,
+                listOf("follow" to "跟随当前") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
+            ) { id -> onUpdate { it.copy(radioSource = id) } }
+        }
+    }
     DeviceProfileSettings(settings, onUpdate)
     GlassSection("声音与回放") {
         ActionRow("PEQ 参数均衡 / AutoEQ", NckikIcons.MusicNote, onOpenPeq,

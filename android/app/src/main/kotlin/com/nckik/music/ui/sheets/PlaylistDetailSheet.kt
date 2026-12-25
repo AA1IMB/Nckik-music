@@ -112,7 +112,7 @@ internal fun PlaylistDetailSheet(
                             val index = indices[track.id]
                             LibraryTrackRow(track, enabled = index != null && !closing, showCover = true,
                                 current = track.id == currentId, onScanGain = { viewModel.scanLoudness(listOf(track)) },
-                                onEdit = { viewModel.editTags(listOf(track)) }, onAddToPlaylist = { addingTrack = track }) {
+                                onEdit = { viewModel.editTags(listOf(track)) }, onArtist = { viewModel.showArtist(track) }, onAddToPlaylist = { addingTrack = track }) {
                                 if (index != null) finish { viewModel.playTrackInQueue(playable, index) }
                             }
                         }
@@ -135,6 +135,7 @@ internal fun LibraryTrackRow(
     onScanGain: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     quality: String? = null,
+    onArtist: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -165,6 +166,10 @@ internal fun LibraryTrackRow(
                     Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl)
                 }
                 GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    if (onArtist != null && track.artist.isNotBlank()) GlassDropdownMenuItem("查看歌手") {
+                        expanded = false
+                        onArtist()
+                    }
                     if (!track.isOnline && onScanGain != null) GlassDropdownMenuItem("扫描响度") {
                         expanded = false
                         onScanGain()

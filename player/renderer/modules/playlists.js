@@ -179,7 +179,7 @@ function renderPlRows() {
     parts.push('<div class="pl-row' + (on ? ' on' : '') + '" data-i="' + i + '" title="播放">'
       + thumbHTML(x.title, trackArt(x, lookup) || trackArt(qTrack(i, lookup)))
       + '<div class="pl-main"><div class="pl-t">' + esc(x.title) + '</div>'
-      + '<div class="pl-a">' + esc(x.artist || '未知艺人') + '</div></div>'
+      + '<div class="pl-a" data-artist-row title="查看歌手">' + esc(x.artist || '未知艺人') + '</div></div>'
       + '<span class="pl-dur">' + (x.duration ? fmt(x.duration) : '—') + '</span>'
       + favoriteButton(x.id)
       + addPlaylistButton(x.id)
@@ -401,6 +401,7 @@ async function plSelectSource(src) {
 }
 
 function plReplace(items, name, playFirst = false) {
+  window.PersonalMusic?.replaceQueue();
   const wasPlaying = !pbPaused();
   S.settings.playlist = items;
   plSave();
@@ -511,6 +512,7 @@ function plMove(i, dir) {
 }
 
 function plPlayNext(track) {
+  window.PersonalMusic?.manualItem(track.path || track.id);
   const item = plToItem(track);
   if (!item.id) return;
   item.id = favoriteId(item.id);
@@ -707,6 +709,12 @@ function plBind() {
       const track = PL.view === 'add' ? PL.cands[Number(row.dataset.add)] : qTrack(i) || plItems()[i];
       clickItemAction(e, track);
       return;
+    }
+    const artist = t.closest('[data-artist-row]');
+    if (artist) {
+      const i = Number(artist.closest('[data-i]').dataset.i);
+      const track = qTrack(i) || plItems()[i];
+      if (track?.artist) { e.stopPropagation(); return window.PersonalMusic.showArtist(track); }
     }
     const del = t.closest('[data-del]');
     if (del) { e.stopPropagation(); plRemove(del.dataset.del); return; }

@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -131,6 +132,7 @@ private fun JsonObject.toTrackRow(tracksById: Map<String, LocalTrack>) =
     TrackRow(tracksById[text("id")] ?: toOnlinePlayableTrack(), this)
 
 private data class TrackActions(
+    val artist: (LocalTrack) -> Unit,
     val scanGain: (LocalTrack) -> Unit,
     val edit: (LocalTrack) -> Unit,
     val play: (List<LocalTrack>, Int) -> Unit,
@@ -199,6 +201,7 @@ fun LibraryQueueSheet(
     val playlistOverviewState = rememberLazyListState()
     val search = query.trim()
     val actions = TrackActions(
+        artist = viewModel::showArtist,
         scanGain = { viewModel.scanLoudness(listOf(it)) },
         edit = { viewModel.editTags(listOf(it)) },
         play = { tracks, index -> onPlay(tracks, index, discovery) },
@@ -342,7 +345,20 @@ fun LibraryQueueSheet(
                     } else null,
                     shape = tokens.searchShape,
                 )
-                if (tab == 0 || tab == 1) {
+                val radioEnabled = viewModel.uiState.collectAsState().value.settings.radioEnabled
+                if (tab == 0 && radioEnabled) {
+                    val active by viewModel.radio.active.collectAsState()
+                    val starting by viewModel.radio.starting.collectAsState()
+                    GlassTextButton(onClick = {
+                        when {
+                            active -> viewModel.radio.restore()
+                            starting -> viewModel.radio.cancelStart()
+                            else -> viewModel.radio.start()
+                        }
+                    }) {
+                        Text(if (active) "返回原队列" else if (starting) "取消选曲" else "进入个性电台")
+                    }
+                } else if (tab == 0 || tab == 1) {
                     Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                         GlassTextButton(onClick = onScan, enabled = !scanning) {
                             Icon(NckikIcons.Refresh, null)
@@ -934,6 +950,10 @@ private fun TrackListRow(
             Box {
                 IconButton(onClick = { menu = true }) { Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl) }
                 GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (track != null && track.artist.isNotBlank()) GlassDropdownMenuItem("查看歌手") {
+                        menu = false
+                        actions.artist(track)
+                    }
                     if (moveUpIndex != null) {
                         GlassDropdownMenuItem("上移一位") {
                             menu = false

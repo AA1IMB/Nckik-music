@@ -4,6 +4,9 @@ import com.nckik.music.storage.AccountProfile
 import com.nckik.music.storage.MusicSourceId
 import kotlinx.serialization.Serializable
 
+internal data class ArtistIdentity(val name: String, val id: Long? = null)
+internal data class ArtistDetails(val avatar: String?, val hotSongs: List<OnlineTrack>)
+
 enum class SourceErrorCode { OK, UNAUTHENTICATED, EXPIRED, RATE_LIMITED, NOT_FOUND, UNPLAYABLE, NETWORK, UNSUPPORTED }
 
 @Serializable

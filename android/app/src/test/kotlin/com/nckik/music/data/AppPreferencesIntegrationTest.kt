@@ -23,6 +23,15 @@ class AppPreferencesIntegrationTest {
     @get:Rule val directory = TemporaryFolder()
     private val store get() = AppPreferencesStore(directory.root)
     @Test
+    fun radioOptInIsLocalAndSurvivesRestart() {
+        assertFalse(store.loadSettings().radioEnabled)
+        assertEquals("follow", store.loadSettings().radioSource)
+        store.saveSettings(AppSettingsState(radioEnabled = true, radioSource = "qq"))
+        assertTrue(store.loadSettings().radioEnabled)
+        assertEquals("qq", store.loadSettings().radioSource)
+    }
+
+    @Test
     fun peqBackupRestoresCustomBandsAndDeviceMemory() {
         val preset = PeqPreset("studio", "监听", -3.5, listOf(
             PeqBand("PK", 1200.0, 3.0, 1.25), PeqBand("LSQ", 90.0, -2.0, enabled = false),

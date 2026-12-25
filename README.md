@@ -1,14 +1,21 @@
-# Nckik′s music（Windows & Android v2.5.2）
+# Nckik′s music（Windows & Android v2.6.0）
 
-这是一个面向 **Windows（Electron 33 + 原生 C++20 WASAPI 引擎）** 与 **Android（Kotlin + Jetpack Compose + Media3）** 的双端单仓库音乐播放器项目：同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 在线音源，并通过零依赖跨平台共享核心与 11 份语言无关黄金向量保持双端算法行为一致。
+这是一个面向 **Windows（Electron 33 + 原生 C++20 WASAPI 引擎）** 与 **Android（Kotlin + Jetpack Compose + Media3）** 的双端单仓库音乐播放器项目：同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 在线音源，并通过零依赖跨平台共享核心与 12 份语言无关黄金向量保持双端算法行为一致。
 
 - **开源治理与规划文档**：[更新日志](CHANGELOG.md) · [v1.6–v2.7 升级路线](docs/v2.0-roadmap.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [第三方组件与字体许可](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
 - **安装包下载**：前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
-  - Windows：`NckiksMusic-Setup-2.5.2.exe`（安装版）或 `NckiksMusic-Portable-2.5.2.exe`（免安装版）
-  - Android：`NckiksMusic-Android-2.5.2-arm64-v8a.apk`（正式签名）
+  - Windows：`NckiksMusic-Setup-2.6.0.exe`（安装版）或 `NckiksMusic-Portable-2.6.0.exe`（免安装版）
+  - Android：`NckiksMusic-Android-2.6.0-arm64-v8a.apk`（正式签名）
 - **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明windows-v200)。
 
 ---
+
+## v2.6.0 更新要点
+
+- 在设置中打开「个性电台」，选择跟随当前音源，或固定为本地曲库、网易云音乐、QQ 音乐、哔哩哔哩、酷狗音乐之一。默认关闭。开启后，主动冷启动应用会自动播放，后台返回时继续当前会话。
+- 电台根据本机红心、播放次数、收听时长和近期跳过记录随机选歌。通过队列菜单可切回原队列并恢复进度。在线候选受登录状态、歌单和接口可用性影响。
+- 点击播放页歌手名，Android 打开底部抽屉，Windows 打开右侧面板。没有热度数据时展示相关作品或本地歌曲，缺少头像时使用文字占位。
+- 暂停时主封面缩至 94%，继续播放时恢复原尺寸，歌名与进度条位置保持不变。
 
 ## v2.5.2 更新要点
 
@@ -19,7 +26,7 @@
 
 ## 核心特性
 
-### Windows 桌面端（`player/` · v2.5.2）
+### Windows 桌面端（`player/` · v2.6.0）
 
 - **EBU R128 响度自动扫描、平滑过渡、设备配置与服务化睡眠定时**：内置基于 ITU-R BS.1770-4 / EBU R128（默认 `-18 LUFS`、可选 `-14 LUFS`）的高速离线响度扫描器（`nckik-audio.exe --scan-loudness` + OGG/OPUS 回落）与 **FLAC / MP3 / M4A / OGG / OPUS / WAV** 全 6 格式 ReplayGain 原子写回（支持专辑池化积分，CUE 原盘只写缓存）；混音支持 `0–12s` 等功率交叉淡入淡出与 100–140 ms 暂停/切歌无咔哒微淡变（Bit-Perfect 独占直通零介入旁路，同专辑 Gapless 优先）；按输出设备独立记忆音量、PEQ、ReplayGain 与独占偏好并支持新设备安全音量上限防炸耳；睡眠定时支持自定义 `1–240` 分钟、运行中 `+10 分钟` 快捷延长及到期 15 秒平滑淡出自动恢复音量。
 
@@ -30,12 +37,12 @@
 - **五维本地无损曲库与全 6 格式标签/歌词回写**：本地曲库支持 `歌曲 / 专辑封面墙 / 歌手 / 文件夹树 / Hi-Res` 五维视图与拼音简拼即时检索；内置零重依赖原子写回器，完整支持 **FLAC / MP3 / M4A / OGG / OPUS / WAV** 标题/歌手/专辑/年份/曲目号/内嵌封面/内嵌歌词编辑（含专辑批量修改）及一键导出同目录双语偏移 `.lrc`（CUE 分轨仅导出 `.lrc` 保护整轨原盘）。
 - **统一播放列表、封面展示与账号/本地双歌单写入**：本地音频与四大在线平台混排进同一虚拟滚动队列；播放列表队列、插入歌曲、选择歌单与曲库用户列表均完整展示真实专辑/歌单封面；支持跨源红心收藏、最近播放（200 首）、本地自建歌单与 **直接添加到当前在线账号歌单（网易云 / QQ 音乐 / 哔哩哔哩，同源直写 + 跨源自动高置信度匹配）**、拖拽排序、「下一首播放」插队及 `.nckik-pl.json` / `.m3u8` / `.m3u` 导入导出；切歌支持连点不卡顿、上一首直接回退且带预检超时保护。
 - **Hi-Res 无损音质与灰歌跨源匹配**：支持标准 / 较高 / 极高 / 无损（FLAC）/ **Hi-Res（24-bit FLAC）** 跨源统一音质切换（网易云 `hires → lossless → exhigh`、QQ 音乐 `RS01 → F000 → M800 → M500`、哔哩哔哩 `fnval=4048` 优先 Hi-Res FLAC、酷狗可选网关）；支持灰歌与 30 秒试听自动/手动跨源匹配完整流并可一键还原原源。
-- **WASAPI USB 独占直通 + 64 位 PEQ / AutoEQ + 原生双缓冲 Gapless**：内置 C++20 原生引擎 `nckik-audio.exe`（`2.5.2`），支持本地无损（含整轨 `.cue` 分轨精确裁剪）与认证回环代理在线流；混音走 Web Audio 懒加载 `BiquadFilterNode` 级联、WASAPI 独占走零分配 64 位双精度 TDF-II Biquad 滤波链（开启 Bit-Perfect 直通自动旁路），支持 AutoEQ `.txt` 导入导出、实时频响曲线、一键防削波、A/B 对比与按输出设备记忆预设；音质浮层「信号链路」实时展示混音 / 独占 / PEQ / ReplayGain / 过渡淡变 / Bit-Perfect 状态。
+- **WASAPI USB 独占直通 + 64 位 PEQ / AutoEQ + 原生双缓冲 Gapless**：内置 C++20 原生引擎 `nckik-audio.exe`（`2.6.0`），支持本地无损（含整轨 `.cue` 分轨精确裁剪）与认证回环代理在线流；混音走 Web Audio 懒加载 `BiquadFilterNode` 级联、WASAPI 独占走零分配 64 位双精度 TDF-II Biquad 滤波链（开启 Bit-Perfect 直通自动旁路），支持 AutoEQ `.txt` 导入导出、实时频响曲线、一键防削波、A/B 对比与按输出设备记忆预设；音质浮层「信号链路」实时展示混音 / 独占 / PEQ / ReplayGain / 过渡淡变 / Bit-Perfect 状态。
 - **局域网无损串流 / 遥控接力与 Navidrome / WebDAV 私有曲库**：支持在「设置 → 存储」手动启停仅监听私网 IPv4、带 192-bit 随机配对二维码的只读局域网媒体与遥控服务（供 Android 端直接串流电脑原盘无损/CUE 分轨、遥控播放与双向一键接力）；支持在「设置 → 账号」配置 Navidrome（Subsonic REST API）与 WebDAV 私有网盘（凭据全量走 DPAPI 加密与 `privaudio://` 隔离取流），无缝融入统一队列。
 - **脱敏备份与局域网二维码互传**：在「设置 → 存储 → 数据备份与迁移」可通过文件或一次性二维码与同局域网设备（含 Android 端）互传 `.nckik-backup.json`（同步不可播放策略 `unplayableAction`、`glassStyle`、`hires` 音质、`peq` 参数均衡与跨端可移植全来源 `lyricBindings`）与 `.nckik-theme.json`，自动剥离凭据与本机路径，接收端先预览摘要再确认应用。
 - **全来源持久化配词与轻量桌面交互**：支持 LRC / YRC 逐字高亮与外文双语翻译；本地及全部四大在线来源曲目均支持手动搜词预览、持久化配词记忆（含清除状态与一键恢复默认）与无词曲目自动匹配；内置置顶桌面悬浮歌词（穿透锁、长句横向滚动、后台时钟续播）、迷你模式（`M`）、自定义全局快捷键、监控目录增量同步及 GitHub 应用内检查更新（严格筛选 `.exe` 资产，自动跳过纯 APK 发布）。
 
-### Android 原生端（`android/` · v2.5.2）
+### Android 原生端（`android/` · v2.6.0）
 
 - **EBU R128 响度扫描写回、单管线平滑过渡、设备音频配置与前台睡眠定时**：内置原生 `MediaExtractor + MediaCodec` 后台 EBU R128 响度扫描器与全 6 格式 ReplayGain 原子写回（`-18 / -14 LUFS`、支持专辑池化、不破坏 CUE 原盘）；新增轻量单管线 `TransitionFadeAudioProcessor`（`0–6s` 曲末淡出/淡入与暂停/切歌无咔哒微淡变，Bit-Perfect 独占 `100%` 未静音时严格逐字节直通）；支持按外放/蓝牙/有线/USB DAC 自动记忆完整音频配置与初次接入防炸耳上限；睡眠定时下沉至前台 `PlaybackService`（后台保活、自定义 `1–240` 分、运行中 `+10` 分延长与 15 秒淡出恢复音量）。
 

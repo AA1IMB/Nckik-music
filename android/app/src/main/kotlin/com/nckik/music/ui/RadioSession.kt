@@ -1,0 +1,215 @@
+package com.nckik.music.ui
+
+import com.nckik.music.audio.PlaybackController
+import com.nckik.music.audio.PlaybackUiState
+import com.nckik.music.core.Radio
+import com.nckik.music.data.AppPreferencesStore
+import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.toPlayableTrack
+import com.nckik.music.storage.MusicSourceId
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+
+/** 主线程管理会话，网络请求和打分完成后重新核对音源、账号和播放意图。 */
+internal class RadioSession(
+    private val vm: MainViewModel, private val playback: PlaybackController,
+    private val store: AppPreferencesStore, private val scope: CoroutineScope,
+) {
+    val active = MutableStateFlow(false)
+    val starting = MutableStateFlow(false)
+    private var saved: PlaybackUiState? = null
+    private var startup: Job? = null
+    private var request: Job? = null
+    private var lastAttempt: Triple<Int, Int, String>? = null
+    private var expected: String? = null
+    private var key = ""
+    private val skipped = ArrayDeque<String>()
+    private val manual = mutableSetOf<String>()
+    fun keep(id: String) { if (active.value) manual += id }
+
+    fun identity(state: MainUiState): String {
+        val source = state.settings.radioSource.takeUnless { it == "follow" } ?: state.accounts.selectedSource().id
+        return "$source:${state.accounts.profiles[source]?.updatedAtMs}"
+    }
+
+    fun launchFromHome() {
+        startup = scope.launch {
+            val ready = withTimeoutOrNull(15000) {
+                vm.uiState.first { !it.loading && it.playback.isConnected }
+            } ?: return@launch
+            if (!ready.settings.radioEnabled || ready.playback.queue.isNotEmpty()) return@launch
+            if (identity(ready).startsWith("local:") && ready.tracks.isEmpty()) {
+                withTimeoutOrNull(4000) { vm.uiState.first { it.tracks.isNotEmpty() } }
+            }
+            if (playback.state.value.queue.isEmpty()) start()
+        }
+    }
+
+    fun settingsChanged(enabled: Boolean) {
+        if (!enabled && !vm.uiState.value.loading) {
+            if (active.value) restore() else cancelStart()
+        } else if (key.isNotEmpty() && identity(vm.uiState.value) != key) {
+            val retry = starting.value
+            request?.cancel()
+            cancelStart()
+            skipped.clear()
+            lastAttempt = null
+            val previous = key
+            key = identity(vm.uiState.value)
+            if (retry) start()
+            else if (active.value) {
+                if (previous.substringBefore(':') == key.substringBefore(':')) {
+                    restore()
+                } else {
+                    playback.removePendingRadio(manual)
+                    onPlayback(playback.state.value)
+                }
+            }
+        }
+    }
+
+    fun cancelStart() {
+        startup?.cancel()
+        startup = null
+        if (starting.value) request?.cancel()
+        starting.value = false
+    }
+
+    fun leave() {
+        cancelStart()
+        request?.cancel()
+        expected = null
+        lastAttempt = null
+        if (active.value) playback.setPlayMode(saved?.playMode ?: vm.uiState.value.settings.playMode)
+        active.value = false
+        manual.clear()
+        saved = null
+    }
+
+    fun restore() {
+        val original = saved
+        val allowResume = playback.state.value.playWhenReady
+        leave()
+        if (original != null) playback.setQueue(original.queue, original.currentIndex.coerceAtLeast(0),
+            original.playWhenReady && allowResume, (original.positionSec * 1000).toLong())
+    }
+
+    fun manualSkip() {
+        cancelStart()
+        val state = playback.state.value
+        if (!active.value || !state.isPlaying || state.positionSec >= 30) return
+        state.currentTrack?.let { skipped.addLast(it.id) }
+        if (skipped.size > 20) skipped.removeFirst()
+    }
+
+    fun start() {
+        if (active.value || starting.value || !vm.uiState.value.settings.radioEnabled) return
+        startup = null
+        fetch(true)
+    }
+
+    fun onPlayback(state: PlaybackUiState) {
+        if (!active.value || !state.isConnected || state.currentIndex < 0) return
+        expected?.let { if (state.currentTrack?.id != it && state.currentTrack?.radioItem != true) return else expected = null }
+        if (state.queue.size - state.currentIndex > 3 || request?.isActive == true || !state.isPlaying) return
+        val attempt = Triple(state.queue.size, state.currentIndex, state.currentTrack?.id.orEmpty())
+        if (lastAttempt == attempt) return
+        lastAttempt = attempt
+        fetch(false)
+    }
+
+    private fun fetch(initial: Boolean) {
+        request?.cancel()
+        val state = vm.uiState.value
+        val before = playback.state.value
+        key = identity(state)
+        val sourceKey = key
+        val source = MusicSourceId.entries.find { it.id == key.substringBefore(':') } ?: return
+        starting.value = initial
+        val skipIds = skipped.toSet()
+        request = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val picked = withTimeoutOrNull(18000) {
+                    val candidates = if (source == MusicSourceId.LOCAL) state.tracks.filterNot { it.isOnline }
+                        else online(source)
+                    withContext(Dispatchers.Default) { select(state, before, candidates, skipIds, initial) }
+                }.orEmpty()
+                ensureActive()
+                if (identity(vm.uiState.value) != sourceKey || !vm.uiState.value.settings.radioEnabled) return@launch
+                val now = playback.state.value
+                if (initial && (now.queue != before.queue || now.currentIndex != before.currentIndex ||
+                        now.playWhenReady != before.playWhenReady)) return@launch
+                if (picked.isEmpty()) {
+                    if (!initial && now.currentIndex < now.queue.lastIndex) return@launch
+                    vm.notify("电台暂无可播歌曲，请检查曲库、网络或音源登录状态")
+                    return@launch
+                }
+                if (initial) {
+                    saved = now.copy(cover = null, lyrics = emptyList())
+                    expected = picked.first().id
+                    active.value = true
+                    playback.setPlayMode("seq")
+                    playback.setQueue(picked)
+                } else if (active.value) {
+                    val pending = now.queue.drop(now.currentIndex + 1).map { it.id }.toSet()
+                    playback.insertTracks(picked.filterNot { it.id in pending })
+                    playback.trimRadioHistory()
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                vm.notify("电台加载失败，请检查音源和网络")
+            } finally {
+                if (request === coroutineContext[Job]) {
+                    starting.value = false
+                    request = null
+                    if (initial && active.value) onPlayback(playback.state.value)
+                }
+            }
+        }
+        request?.start()
+    }
+
+    private suspend fun online(source: MusicSourceId): List<LocalTrack> {
+        val registry = vm.sourceRegistry
+        val cards = registry.fetchRecommendations(source).data.orEmpty().filter { it.sourceId == source.id }
+        for (card in cards.take(4)) {
+            val songs = registry.recommendationTracks(card).data.orEmpty()
+                .filter { it.sourceId == source.id && it.playable && !it.isTrial }
+            if (songs.isNotEmpty()) return songs.map { it.toPlayableTrack() }
+        }
+        val lists = registry.userPlaylists(source).data.orEmpty()
+        for (list in lists.shuffled().take(2)) {
+            val songs = registry.playlistTracks(source, list.id).data.orEmpty()
+                .filter { it.sourceId == source.id && it.playable && !it.isTrial }
+            if (songs.isNotEmpty()) return songs.map { it.toPlayableTrack() }
+        }
+        return emptyList()
+    }
+
+    private fun select(state: MainUiState, before: PlaybackUiState, candidates: List<LocalTrack>,
+                       skipIds: Set<String>, initial: Boolean): List<LocalTrack> {
+        val stats = state.visibleStats()
+        val history = stats.groupBy { it.trackKey }
+        val artists = stats.groupingBy { it.artist.trim().lowercase() }.eachCount()
+        val favorites = state.userLists.rows("favorites").map { it.text("id") }.toSet()
+        val pending = if (initial) emptySet() else before.queue.drop(before.currentIndex + 1).map { it.id }.toSet()
+        val tracks = candidates.filter { it.playable && !it.isTrial && it.id !in pending &&
+            (it.isOnline || it.uri.isNotBlank()) }.associateBy { it.id }.toMutableMap()
+        if (!initial && (tracks.size > 1 || pending.isNotEmpty())) tracks.remove(before.currentTrack?.id)
+        val ids = mutableMapOf<String, String>()
+        val songs = tracks.values.map { track ->
+            val portable = if (stats.isEmpty()) track.id else store.portableStatsKey(track)
+            ids[portable] = track.id
+            val events = history[portable].orEmpty()
+            val artist = track.artist.trim().lowercase()
+            Radio.Song(track.id, artist, track.id in favorites, events.size, events.sumOf { it.listenedSec },
+                if (artist.isEmpty()) 0 else artists[artist] ?: 0, track.id in skipIds)
+        }
+        val recent = stats.sortedBy { it.playedAt }.takeLast(20).mapNotNull { ids[it.trackKey] } +
+            if (initial) emptyList() else before.queue.takeLast(20).map { it.id }
+        return Radio.pick(songs, recent, before.queue.lastOrNull()?.artist.orEmpty().lowercase(), 12)
+            .mapNotNull(tracks::get).map { it.copy(radioItem = true) }
+    }
+}
