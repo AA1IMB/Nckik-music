@@ -23,6 +23,96 @@ let plVersion = 0;
 let plIndexed = null;
 let plRendered = null;
 let plScrollRaf = null;
+const plBatchState = { edit: false, query: '', selected: new Set(), undo: null, filtered: null };
+function plVisible() {
+  const list = plItems(), state = plBatchState;
+  if (!state.query) return list;
+  const cached = state.filtered;
+  if (cached && cached.version === plVersion && cached.query === state.query && cached.list === list) return cached.rows;
+  const rows = list.filter(t => [t.title, t.artist, t.album].some(s => s?.toLowerCase().includes(state.query)));
+  state.filtered = { version: plVersion, query: state.query, list, rows };
+  return rows;
+}
+
+function plUpdateTools() {
+  const state = plBatchState, list = plItems();
+  if (state.version !== plVersion || state.list !== list) {
+    state.version = plVersion;
+    state.list = list;
+    state.selected.clear();
+    state.filtered = null;
+  }
+  if (state.undo && (state.undo.version !== plVersion || state.undo.list !== list)) state.undo = null;
+  $('#plManage').hidden = PL.view !== 'list';
+  $('#plBatch').hidden = PL.view !== 'list' || !state.edit;
+  $('#plUndo').hidden = !state.undo;
+  $('#plEdit').textContent = state.edit ? '完成' : '多选';
+  $('#plRemoveSelected').textContent = '移除 (' + state.selected.size + ')';
+  $('#plRemoveSelected').disabled = $('#plSaveList').disabled = !state.selected.size;
+  $('#plDedup').disabled = state.edit || !!state.query;
+}
+
+function plBatchRemove(duplicates) {
+  const state = plBatchState, current = curTrack()?.path;
+  const before = plItems(), seen = new Set();
+  const after = before.filter(item => {
+    if (!duplicates) return item.id === current || !state.selected.has(item.id);
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+  if (after.length === before.length) return toast(duplicates ? '没有重复歌曲' : '已保留正在播放的歌曲');
+  state.selected.clear();
+  state.edit = false;
+  plCommitOrder(after);
+  state.undo = { before, list: after, version: plVersion };
+  plUpdateTools();
+  toast('已移除 ' + (before.length - after.length) + ' 首');
+}
+
+function plBindTools() {
+  const state = plBatchState;
+  $('#plSearch').oninput = e => {
+    state.query = e.target.value.trim().toLowerCase();
+    $('#plBody').scrollTop = 0;
+    renderPl();
+  };
+  $('#plLocate').onclick = () => {
+    $('#plSearch').value = state.query = '';
+    renderPl();
+    scrollCurIntoView();
+    renderPlRows();
+  };
+  $('#plEdit').onclick = () => {
+    state.edit = !state.edit;
+    state.selected.clear();
+    renderPl();
+  };
+  $('#plAll').onclick = () => {
+    const rows = plVisible();
+    const remove = rows.every(t => state.selected.has(t.id));
+    for (const t of rows) remove ? state.selected.delete(t.id) : state.selected.add(t.id);
+    renderPl();
+  };
+  $('#plRemoveSelected').onclick = () => plBatchRemove(false);
+  $('#plDedup').onclick = () => plBatchRemove(true);
+  $('#plUndo').onclick = () => {
+    const undo = state.undo;
+    if (undo && undo.version === plVersion && undo.list === plItems()) plCommitOrder(undo.before);
+  };
+  $('#plSaveList').onclick = () => {
+    const rows = plItems().filter(t => state.selected.has(t.id));
+    if (!rows.length || rows.length > MAX_CUSTOM_TRACKS) return toast('请选择 1 至 2000 首歌曲');
+    const name = '播放队列 ' + new Date().toLocaleString();
+    const id = createCustomPlaylist(name);
+    if (!id) return;
+    const list = S.playlists.find(p => p.id === id);
+    list.tracks = rows.map(userListItem).filter(Boolean).map(t => ({ ...t, addedAt: list.createdAt }));
+    saveUserLists();
+    refreshUserLists('custom');
+    toast('已保存到「' + name + '」');
+  };
+}
 
 function plIndexOf(id, items = plItems()) {
   if (!plIndexed || plIndexed.items !== items || plIndexed.length !== items.length || plIndexed.version !== plVersion) {
@@ -105,6 +195,7 @@ function renderPl() {
   if (!pop.classList.contains('show')) return;
 
   const items = plItems();
+  if ($('#plManage')) plUpdateTools();
   $('#plCount').textContent = items.length ? items.length + ' 首' : '空';
   $('#plClear').disabled = !items.length;
 
@@ -137,7 +228,7 @@ function renderPl() {
         if (pop.classList.contains('show') && PL.view === 'list') renderPlRows();
       });
     };
-    scrollCurIntoView();
+    if (!plBatchState.edit && !plBatchState.query) scrollCurIntoView();
   }
 }
 
@@ -152,10 +243,10 @@ const PL_IC_PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4v
 function renderPlRows() {
   const body = $('#plBody');
   if (!body) return;
-  const items = plItems();
+  const items = plVisible();
   if (!items.length) {
     if (plRendered?.length === 0) return;
-    body.innerHTML = '<div class="pl-empty">播放列表为空</div>';
+    body.innerHTML = '<div class="pl-empty">' + (plBatchState.query ? '未找到匹配歌曲' : '播放列表为空') + '</div>';
     fillThumbs(body, body);
     plRendered = { length: 0 };
     return;
@@ -174,8 +265,16 @@ function renderPlRows() {
   for (let i = first; i < last; i++) {
     const x = items[i];
     const on = x.id === curId;
-    parts.push('<div class="pl-row' + (on ? ' on' : '') + '" data-i="' + i + '" title="播放">'
-      + thumbHTML(x.title, trackArt(x, lookup) || trackArt(qTrack(i, lookup)))
+    const index = plBatchState.query ? plIndexOf(x.id) : i;
+    if (plBatchState.edit) {
+      const checked = plBatchState.selected.has(x.id);
+      parts.push('<label class="pl-row' + (checked ? ' selected' : '') + '"><input type="checkbox" data-select="' +
+        index + '"' + (checked ? ' checked' : '') + '><div class="pl-main"><div class="pl-t">' + esc(x.title) +
+        '</div><div class="pl-a">' + esc(x.artist || '未知艺人') + '</div></div></label>');
+      continue;
+    }
+    parts.push('<div class="pl-row' + (on ? ' on' : '') + '" data-i="' + index + '" title="播放">'
+      + thumbHTML(x.title, trackArt(x, lookup) || trackArt(qTrack(index, lookup)))
       + '<div class="pl-main"><div class="pl-t">' + esc(x.title) + '</div>'
       + '<div class="pl-a" data-artist-row title="查看歌手">' + esc(x.artist || '未知艺人') + '</div></div>'
       + '<span class="pl-dur">' + (x.duration ? fmt(x.duration) : '—') + '</span>'
@@ -639,7 +738,7 @@ function plBindDrag(pop, body) {
     e.stopImmediatePropagation();
   }, true);
   body.addEventListener('pointerdown', e => {
-    if (drag || e.button !== 0 || PL.view !== 'list' || e.target.closest('button')) return;
+    if (drag || plBatchState.query || plBatchState.edit || e.button !== 0 || PL.view !== 'list' || e.target.closest('button')) return;
     const row = e.target.closest('.pl-row[data-i]');
     if (!row) return;
     const from = Number(row.dataset.i);
@@ -677,11 +776,25 @@ function plBind() {
   const btn = $('#btnPl');
   const pop = $('#popPl');
   plBindDrag(pop, $('#plBody'));
+  plBindTools();
+  $('#plBody').addEventListener('change', event => {
+    const box = event.target.closest('[data-select]');
+    if (!box) return;
+    const item = plItems()[Number(box.dataset.select)];
+    if (!item) return;
+    if (box.checked) plBatchState.selected.add(item.id);
+    else plBatchState.selected.delete(item.id);
+    box.closest('label').classList.toggle('selected', box.checked);
+    plUpdateTools();
+  });
   btn.onclick = e => {
     e.stopPropagation();
     if (pop.classList.contains('show')) { closePops(); return; }
     PL.view = 'list';
     PL.ask = null;
+    plBatchState.edit = false;
+    plBatchState.selected.clear();
+    $('#plSearch').value = plBatchState.query = '';
     pop._place = placePl;
     openPop(pop, btn);
     btn.classList.add('open');

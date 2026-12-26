@@ -650,6 +650,10 @@ body:not(.show-roma) .ln .roma, body:not(.no-tr) .ln .roma.same-tr, body.no-tr .
 #plCount { grid-column: 3; justify-self: end; }
 .pl-sub { color: var(--fg3); font-weight: 400; font-variant-numeric: tabular-nums; }
 .pl-tools { display: flex; gap: 6px; padding: 0 8px 6px; }
+.pl-tools[hidden] { display: none; }
+#plSearch { flex: 1 1 80px; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 14px; padding: 0 9px; font: inherit; color: var(--fg); background: var(--panelBd); }
+#plBody .pl-row.selected { background: var(--panelBd); }
+#plBody input[type=checkbox] { accent-color: var(--ac); }
 .pl-tools .ghost.mini { flex: 1 1 auto; width: auto; min-width: 0; height: 28px; padding: 0 6px; font-size: var(--fs-sm); white-space: nowrap; }
 .pl-body {
   /* 276 = 6 行 × 46，正好整行，不会把第 7 行切一半压在底部提示上 */

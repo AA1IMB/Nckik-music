@@ -283,6 +283,22 @@ class PlaybackController(
     }
 
     /** 从当前播放队列移除指定位置曲目（提交前校验队列快照与曲目身份一致）。 */
+    // 按原下标操作，保留正在播放的媒体项。撤销只补回删除项，不重新加载音频。
+    fun editQueue(original: List<LocalTrack>, selected: Set<Int>, undo: Boolean): Boolean {
+        val player = controller ?: return false
+        if (selected.isEmpty() || selected.any { it !in original.indices }) return false
+        val expected = if (undo) original.filterIndexed { i, _ -> i !in selected } else original
+        if (expected.size != player.mediaItemCount ||
+            expected.indices.any { player.getMediaItemAt(it).mediaId != expected[it].id }) return false
+        if (undo) {
+            selected.sorted().forEach { player.addMediaItem(it, PlaybackService.requestItem(original[it])) }
+        } else {
+            if (player.currentMediaItemIndex in selected) return false
+            selected.sortedDescending().forEach { player.removeMediaItem(it) }
+        }
+        return true
+    }
+
     fun removeQueueItem(index: Int, expectedTrackId: String? = null) {
         val player = controller ?: return
         val queue = PlaybackService.queueFlow.value

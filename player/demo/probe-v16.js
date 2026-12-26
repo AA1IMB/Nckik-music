@@ -872,6 +872,22 @@ async function run() {
   await probeBackup();
   await probeCoverTilt();
   await probeRhythm();
+  await js(`(() => {
+    closeDrawers();
+    const items = ['甲', '乙', '丙'].map((title,i) => ({ title, artist: '测试', id: 'ne:' + (i+1) }));
+    S.settings.playlist = items;
+    rebuildQueue();
+    $('#btnPl').click();
+    $('#plSearch').value = '丙';
+    $('#plSearch').dispatchEvent(new Event('input'));
+  })()`);
+  check('队列搜索保留原始下标', await js("$('#plBody .pl-row')?.dataset.i === '2'"));
+  await click('#plEdit');
+  await click('#plAll');
+  await click('#plRemoveSelected');
+  check('批量移除只作用于选中项', await js("plItems().map(t => t.id).join() === 'ne:1,ne:2'"));
+  await click('#plUndo');
+  check('撤销恢复原始顺序', await js("plItems().map(t => t.id).join() === 'ne:1,ne:2,ne:3'"));
   check('渲染层无 JavaScript 或资源加载错误', errors.length === 0, errors);
   finish(0);
 }

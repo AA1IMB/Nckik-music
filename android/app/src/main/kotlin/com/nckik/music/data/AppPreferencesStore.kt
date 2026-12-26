@@ -104,7 +104,10 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             else listOf(JsonObject(track + ("addedAt" to now))) + favorites
         }
 
-    fun createCustomPlaylist(name: String, firstTrack: LocalTrack? = null): UserLists = updateUserLists("playlists") { playlists, now ->
+    fun createCustomPlaylist(name: String, firstTrack: LocalTrack? = null): UserLists =
+        createFromTracks(name, listOfNotNull(firstTrack))
+
+    fun createFromTracks(name: String, items: List<LocalTrack>): UserLists = updateUserLists("playlists") { playlists, now ->
         val title = name.trim().take(60)
         require(title.isNotEmpty() && playlists.size < 100)
         val playlist = buildJsonObject {
@@ -112,7 +115,8 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             put("name", title)
             put("createdAt", now)
             put("updatedAt", now)
-            val tracks = listOfNotNull(firstTrack?.let { JsonObject(it.toTrackReference() + ("addedAt" to now)) })
+            val tracks = items.distinctBy { it.id }.map { JsonObject(it.toTrackReference() + ("addedAt" to now)) }
+            require(tracks.size <= 2000)
             put("tracks", JsonArray(tracks))
         }
         val normalized = PlaylistCodec.normalizeUserLists(JsonObject(mapOf("playlists" to JsonArray(listOf(playlist)))))

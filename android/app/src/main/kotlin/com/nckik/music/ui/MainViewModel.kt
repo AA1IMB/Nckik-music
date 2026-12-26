@@ -1036,6 +1036,14 @@ class MainViewModel(
     private fun toggleFavorite(track: JsonObject, removeOnly: Boolean = false) =
         updateLists("保存红心失败") { store.toggleFavorite(track, removeOnly) }
 
+    fun saveQueueSelection(name: String, tracks: List<LocalTrack>) =
+        updateLists("保存失败，每个歌单最多 2000 首，最多创建 100 个歌单") {
+            store.createFromTracks(name, tracks)
+        }
+
+    fun editQueue(original: List<LocalTrack>, selected: Set<Int>, undo: Boolean): Boolean =
+        playback.editQueue(original, selected, undo)
+
     fun createCustomPlaylist(name: String, firstTrack: LocalTrack? = null) =
         updateLists("新建歌单失败，请检查名称或歌单数量") {
             store.createCustomPlaylist(name, firstTrack)

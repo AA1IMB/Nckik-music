@@ -240,6 +240,18 @@
     <button type="button" class="ghost mini" id="plImport" title="从歌单文件导入">导入</button>
     <button type="button" class="ghost mini" id="plExport" title="导出为歌单文件">导出</button>
   </div>
+  <div id="plManage" class="pl-tools">
+    <input id="plSearch" type="search" aria-label="搜索队列" placeholder="搜索队列">
+    <button class="ghost mini" id="plLocate">定位</button>
+    <button class="ghost mini" id="plEdit">多选</button>
+    <button class="ghost mini" id="plDedup">去重</button>
+    <button class="ghost mini" id="plUndo" hidden>撤销</button>
+  </div>
+  <div id="plBatch" class="pl-tools" hidden>
+    <button class="ghost mini" id="plAll">全选/取消</button>
+    <button class="ghost mini" id="plSaveList">存为歌单</button>
+    <button class="ghost mini" id="plRemoveSelected">移除</button>
+  </div>
   <div id="plAsk"></div>
   <div class="pl-body" id="plBody"></div>
 </div>
