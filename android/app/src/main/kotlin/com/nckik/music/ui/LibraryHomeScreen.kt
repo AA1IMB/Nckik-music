@@ -99,6 +99,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nckik.music.audio.PlaybackUiState
@@ -419,7 +420,10 @@ private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clea
             val liveLens = tokens.isLiquidGlass && !tokens.lowMotion && backdrop != null &&
                 android.os.Build.VERSION.SDK_INT >= 31
             Box(Modifier.width(slotWidth).fillMaxHeight()
-                .offset(x = slotWidth * position, y = (-1.5).dp * lift)
+                .offset {
+                    val livePosition = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
+                    IntOffset((slotWidth.toPx() * livePosition).roundToInt(), (-1.5.dp.toPx() * lift).roundToInt())
+                }
                 .graphicsLayer {
                     scaleX = 1f + .05f * lift
                     scaleY = 1f + .055f * lift
