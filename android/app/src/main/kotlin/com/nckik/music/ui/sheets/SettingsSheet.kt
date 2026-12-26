@@ -791,6 +791,17 @@ private fun PlaybackSettings(
                 GlassChoiceRow("电台音源", settings.radioSource,
                     listOf("follow" to "跟随当前音源") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
                 ) { id -> onUpdate { it.copy(radioSource = id) } }
+                GlassChoiceRow("选曲偏好", settings.radioMode, listOf(
+                    "recommend" to "推荐", "explore" to "探索", "revisit" to "重温",
+                    "similar" to "相似歌曲", "artist" to "同歌手",
+                ), columns = 3) { mode -> onUpdate { it.copy(radioMode = mode) } }
+                if (settings.radioMode == "recommend") {
+                    GlassChoiceRow("新歌比例", settings.radioDiscovery.toString(),
+                        listOf("10" to "10%", "30" to "30%", "50" to "50%", "80" to "80%"), columns = 4
+                    ) { value -> onUpdate { it.copy(radioDiscovery = value.toInt()) } }
+                }
+                Text("下次选曲时生效。相似歌曲优先选同歌手或同专辑的歌。", style = MaterialTheme.typography.bodySmall,
+                    color = LocalNckikTheme.current.ctl)
                 GlassTextButton(onResetRadio) { Text("重置已播记录") }
             }
         }

@@ -346,18 +346,28 @@ fun LibraryQueueSheet(
                         } else null,
                         shape = tokens.searchShape,
                     )
-                    val radioEnabled = viewModel.uiState.collectAsState().value.settings.radioEnabled
+                    val radioState by viewModel.uiState.collectAsState()
+                    val radioEnabled = radioState.settings.radioEnabled
                     if (tab == 0 && radioEnabled) {
                         val active by viewModel.radio.active.collectAsState()
                         val starting by viewModel.radio.starting.collectAsState()
-                        GlassTextButton(onClick = {
-                            when {
-                                active -> viewModel.radio.restore()
-                                starting -> viewModel.radio.cancelStart()
-                                else -> viewModel.radio.start()
+                        Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
+                            GlassTextButton(onClick = {
+                                when {
+                                    active -> viewModel.radio.restore()
+                                    starting -> viewModel.radio.cancelStart()
+                                    else -> viewModel.radio.start()
+                                }
+                            }) {
+                                Text(if (active) "返回原队列" else if (starting) "取消选曲" else "进入个性电台")
                             }
-                        }) {
-                            Text(if (active) "返回原队列" else if (starting) "取消选曲" else "进入个性电台")
+                            val artist = radioState.playback.currentTrack?.artist.orEmpty().trim()
+                            if (active && artist.isNotBlank()) {
+                                val reduced by viewModel.radio.reducedArtists.collectAsState()
+                                GlassTextButton(onClick = { viewModel.radio.toggleArtist(artist) }) {
+                                    Text(if (artist.lowercase() in reduced) "恢复推荐" else "少听这位歌手")
+                                }
+                            }
                         }
                     } else if (tab == 0 || tab == 1) {
                         Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {

@@ -6,6 +6,12 @@
     {"name":"时长和常听歌手加权","operation":"pickRadio","args":[[{"id":"a","artist":"甲","artistPlays":1},{"id":"b","artist":"乙","plays":3,"seconds":900}],[],"",1,[0.1,0.25]],"expected":["b"]},
     {"name":"近期听过及同歌手后移","operation":"pickRadio","args":[[{"id":"a","artist":"甲","favorite":true},{"id":"b","artist":"乙"},{"id":"c","artist":"丙"}],["b"],"甲",3,[0,0,0,0,0,0]],"expected":["c","a","b"]},
     {"name":"跳过与候选耗尽","operation":"pickRadio","args":[[{"id":"a","artist":"甲","skipped":true,"favorite":true},{"id":"b","artist":"乙"}],[],"",3,[0,0,0,0]],"expected":["b","a"]},
+    {"name":"探索优先未听过的歌","operation":"pickRadio","args":[[{"id":"a","artist":"甲","favorite":true},{"id":"b","artist":"乙","artistPlays":4}],[],"",1,[0.2,0],{"mode":"explore"}],"expected":["b"]},
+    {"name":"重温优先熟悉歌曲","operation":"pickRadio","args":[[{"id":"a","artist":"甲"},{"id":"b","artist":"乙","plays":2}],[],"",1,[0.8,0],{"mode":"revisit"}],"expected":["b"]},
+    {"name":"偏好同歌手","operation":"pickRadio","args":[[{"id":"a","artist":"甲"},{"id":"b","artist":"乙"}],[],"乙",1,[0,0],{"mode":"artist","artist":"乙"}],"expected":["b"]},
+    {"name":"相似歌曲匹配专辑","operation":"pickRadio","args":[[{"id":"a","artist":"甲"},{"id":"b","artist":"乙","album":"海"}],[],"",1,[0,0],{"mode":"similar","album":"海"}],"expected":["b"]},
+    {"name":"切换专辑并排除跳过项","operation":"pickRadio","args":[[{"id":"a","artist":"甲","album":"海"},{"id":"b","artist":"乙","album":"海"},{"id":"c","artist":"丙","album":"天"},{"id":"d","artist":"丁","skipped":true}],[],"",3,[0,0,0,0,0,0]],"expected":["a","c","b"]},
+    {"name":"调高新歌比例","operation":"pickRadio","args":[[{"id":"a","artist":"甲","plays":1},{"id":"b","artist":"乙"}],[],"",1,[0.4,0],{"discovery":80}],"expected":["b"]},
     {"name":"空曲库","operation":"pickRadio","args":[[],[],"",12,[]],"expected":[]}
   ]
 }

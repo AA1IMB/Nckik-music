@@ -5,6 +5,7 @@ window.PersonalMusic = (() => {
   const allowed = key => Object.hasOwn(sources, key);
   const lastSource = () => allowed(S.settings.lastMusicSource) ? S.settings.lastMusicSource : 'local';
   const source = () => allowed(S.settings.radioSource) ? S.settings.radioSource : lastSource();
+  const reducedArtists = new Set();
   const skipped = [], recent = [];
   let saved = null, pending = false, revision = 0, loading = false, attempt = '', bootReady = false;
   let statsReady;
@@ -53,11 +54,14 @@ window.PersonalMusic = (() => {
       const key = statKey(t), artist = artistKey(t);
       keys.set(key, id);
       byId.set(id, t);
-      songs.push({ id, artist, favorite: S.favSet.has(favoriteId(id)), ...plays.get(key),
-        artistPlays: artists.get(artist), skipped: skipped.includes(id) });
+      songs.push({ id, artist, album: (t.album || '').trim().toLowerCase(), favorite: S.favSet.has(favoriteId(id)), ...plays.get(key),
+        artistPlays: artists.get(artist), skipped: skipped.includes(id) || reducedArtists.has(artist) });
     }
     return window.NckikCore.radio.pickRadio(songs, [...last.map(k => keys.get(k)), ...recent, ...tail],
-      previous, 12).map(id => plToItem(byId.get(id)));
+      previous, 12, Math.random, {
+        mode: S.settings.radioMode, discovery: S.settings.radioDiscovery,
+        artist: artistKey(curTrack() || {}), album: (curTrack()?.album || '').trim().toLowerCase()
+      }).map(id => plToItem(byId.get(id)));
   }
 
   async function candidates(mode) {
@@ -81,9 +85,21 @@ window.PersonalMusic = (() => {
     return ((await api.accTracks(mode, list.id, list.dirId))?.items || []).map(t => normalizeUpTrack(mode, t));
   }
 
+  function paintFeedback() {
+    const artist = saved && artistKey(curTrack() || {});
+    const button = $('#radioReduce');
+    button.hidden = !artist;
+    button.textContent = reducedArtists.has(artist) ? '恢复推荐' : '少听这位歌手';
+  }
+
   function paint() {
+    paintFeedback();
     $('#radioEnabled').checked = enabled();
     $('#radioSourceRow').hidden = !enabled();
+    $('#radioModeRow').hidden = !enabled();
+    $('#radioMode').value = S.settings.radioMode || 'recommend';
+    $('#radioDiscoveryRow').hidden = !enabled() || $('#radioMode').value !== 'recommend';
+    $('#radioDiscovery').value = String(S.settings.radioDiscovery ?? 30);
     $('#radioHistoryRow').hidden = !enabled();
     $('#radioSource').value = allowed(S.settings.radioSource) ? S.settings.radioSource : 'follow';
     $('#radioQueue').hidden = !enabled();
@@ -108,6 +124,7 @@ window.PersonalMusic = (() => {
     const original = saved;
     const allowResume = S.playing;
     saved = null;
+    reducedArtists.clear();
     S.settings.playlist = original.playlist;
     S.settings.playMode = original.playMode;
     S.settings.playPos = original.playPos;
@@ -185,6 +202,7 @@ window.PersonalMusic = (() => {
   }
 
   function sync() {
+    if (saved) paintFeedback();
     const track = curTrack();
     if (!switchingStream || S.playing) document.body.classList.toggle('cover-paused', !!track && !S.playing);
     if (!saved || !S.playing || !track) return;
@@ -377,12 +395,32 @@ window.PersonalMusic = (() => {
       changed();
       saveSettings();
     };
+    $('#radioMode').onchange = e => {
+      S.settings.radioMode = e.target.value;
+      paint();
+      saveSettings();
+    };
+    $('#radioDiscovery').onchange = e => {
+      S.settings.radioDiscovery = Number(e.target.value);
+      saveSettings();
+    };
     $('#radioReset').onclick = () => {
       played.clear();
       savePlayed();
       attempt = '';
       sync();
       toast('已重置电台已播记录');
+    };
+    $('#radioReduce').onclick = e => {
+      e.stopPropagation();
+      const artist = saved && artistKey(curTrack() || {});
+      if (!artist) return;
+      if (reducedArtists.delete(artist)) toast('已恢复推荐');
+      else {
+        reducedArtists.add(artist);
+        toast('本次电台将少推荐这位歌手');
+      }
+      paintFeedback();
     };
     $('#radioQueue').onclick = e => {
       e.stopPropagation();

@@ -24,6 +24,16 @@ internal class RadioSession(
     private var lastAttempt: Triple<Int, Int, String>? = null
     private var expected: String? = null
     private var key = ""
+    val reducedArtists = MutableStateFlow<Set<String>>(emptySet())
+
+    fun toggleArtist(artist: String) {
+        if (!active.value || artist.isBlank()) return
+        val key = artist.trim().lowercase()
+        val old = reducedArtists.value
+        reducedArtists.value = if (key in old) old - key else old + key
+        vm.notify(if (key in old) "已恢复推荐" else "本次电台将少推荐这位歌手")
+    }
+
     private val skipped = ArrayDeque<String>()
     private val played = vm.getApplication<android.app.Application>()
         .getSharedPreferences("radio_played", android.content.Context.MODE_PRIVATE)
@@ -94,6 +104,7 @@ internal class RadioSession(
         if (active.value) playback.setPlayMode(saved?.playMode ?: vm.uiState.value.settings.playMode)
         active.value = false
         manual.clear()
+        reducedArtists.value = emptySet()
         saved = null
     }
 
@@ -215,17 +226,21 @@ internal class RadioSession(
         val tracks = candidates.filter { it.playable && !it.isTrial && it.id !in pending && !played.contains(it.id) &&
             (it.isOnline || it.uri.isNotBlank()) }.associateBy { it.id }
         val ids = mutableMapOf<String, String>()
+        val reduced = reducedArtists.value
         val songs = tracks.values.map { track ->
             val portable = if (stats.isEmpty()) track.id else store.portableStatsKey(track)
             ids[portable] = track.id
             val events = history[portable].orEmpty()
             val artist = track.artist.trim().lowercase()
             Radio.Song(track.id, artist, track.id in favorites, events.size, events.sumOf { it.listenedSec },
-                if (artist.isEmpty()) 0 else artists[artist] ?: 0, track.id in skipIds)
+                if (artist.isEmpty()) 0 else artists[artist] ?: 0, track.id in skipIds || artist in reduced, track.album.trim().lowercase())
         }
         val recent = stats.sortedBy { it.playedAt }.takeLast(20).mapNotNull { ids[it.trackKey] } +
             if (initial) emptyList() else before.queue.takeLast(20).map { it.id }
-        return Radio.pick(songs, recent, before.queue.lastOrNull()?.artist.orEmpty().lowercase(), 12)
+        val seed = before.currentTrack
+        return Radio.pick(songs, recent, before.queue.lastOrNull()?.artist.orEmpty().trim().lowercase(), 12,
+            state.settings.radioMode, state.settings.radioDiscovery,
+            seed?.artist.orEmpty().trim().lowercase(), seed?.album.orEmpty().trim().lowercase())
             .mapNotNull(tracks::get).map { it.copy(radioItem = true) }
     }
 }

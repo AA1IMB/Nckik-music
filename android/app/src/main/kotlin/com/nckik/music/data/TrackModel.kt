@@ -145,6 +145,8 @@ data class AppSettingsState(
     val crossfadeSec: Int = 0,
     val radioEnabled: Boolean = false,
     val radioSource: String = "follow",
+    val radioMode: String = "recommend",
+    val radioDiscovery: Int = 30,
     val fadeOnPause: Boolean = true,
     val crossfadeSameAlbumGapless: Boolean = true,
     val deviceProfilesEnabled: Boolean = true,

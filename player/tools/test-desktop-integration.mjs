@@ -259,6 +259,25 @@ function radioContext(extra = {}, localStorage) {
   return { app, S, $, calls };
 }
 
+test('电台偏好切换保留探索比例，当前歌手的反馈可撤销', async () => {
+  const { app, S, $ } = radioContext({ neDaily: async () => ({ tracks: [{ path: 'ne:13', artist: '甲' }] }) });
+  $('#radioDiscovery').onchange({ target: { value: '80' } });
+  $('#radioMode').onchange({ target: { value: 'artist' } });
+  assert.equal($('#radioDiscoveryRow').hidden, true);
+  $('#radioMode').onchange({ target: { value: 'recommend' } });
+  assert.equal($('#radioDiscoveryRow').hidden, false);
+  assert.equal(S.settings.radioDiscovery, 80);
+  await app.coldStart();
+  app.sync();
+  assert.equal($('#radioReduce').hidden, false);
+  $('#radioReduce').onclick({ stopPropagation() {} });
+  assert.equal($('#radioReduce').textContent, '恢复推荐');
+  $('#radioReduce').onclick({ stopPropagation() {} });
+  assert.equal($('#radioReduce').textContent, '少听这位歌手');
+  app.replaceQueue();
+  assert.equal($('#radioReduce').hidden, true);
+});
+
 test('电台重启后排除全部已播曲目，候选耗尽时停止，手动重置后可重听', async () => {
   let ids = JSON.stringify(Array.from({ length: 25 }, (_, i) => 'ne:' + i));
   const storage = { getItem: () => ids, setItem: (_, value) => { ids = value; } };

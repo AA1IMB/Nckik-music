@@ -696,8 +696,8 @@ for (const [file, key, api] of modules.filter(([file]) => !['playlist-codec', 'p
           assert.ok(Object.hasOwn(implementation, operation) && typeof implementation[operation] === 'function');
           const input = structuredClone(args);
           if (key === 'radio') {
-            const values = input.pop();
-            input.push(() => values.shift());
+            const values = input[4];
+            input[4] = () => values.shift();
           }
           if (key === 'solar' && operation !== 'formatSunHour') input[2] = new Date(input[2]);
           const run = () => implementation[operation](...input);
