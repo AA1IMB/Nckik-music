@@ -1230,6 +1230,7 @@ function bind() {
   ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'ratechange']
     .forEach(event => onTransport(event, scheduleSharedCueEnd));
   document.addEventListener('visibilitychange', () => {
+    document.body.classList.toggle('flow-hidden', document.hidden);
     if (document.hidden) resetCoverTilt();
     if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
   });
@@ -1470,6 +1471,11 @@ function bind() {
       saveSettings();
     };
   }
+  $('#swFlowingLight').onclick = () => {
+    S.settings.flowingLight = !S.settings.flowingLight;
+    syncFlowingLight();
+    saveSettings();
+  };
   $('#swRoma').onclick = () => {
     S.settings.lyricRoma = !S.settings.lyricRoma;
     applyLyricLayout();
@@ -1752,7 +1758,15 @@ function applyLyricLayout() {
   applyTransVisibility();
 }
 
+function syncFlowingLight() {
+  const enabled = !!S.settings.flowingLight;
+  $('#swFlowingLight').classList.toggle('on', enabled);
+  document.body.classList.toggle('flow-light', enabled);
+  document.body.classList.toggle('flow-hidden', document.hidden);
+}
+
 function syncToggles() {
+  syncFlowingLight();
   applyLyricLayout();
   syncModeBtn();
   syncAutoFallbackToggle();

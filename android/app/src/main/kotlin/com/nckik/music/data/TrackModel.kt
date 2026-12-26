@@ -156,6 +156,7 @@ data class AppSettingsState(
     val rgPreamp: Double = 0.0,
     val gapless: Boolean = true,
     val lowMotion: Boolean = false,
+    val flowingLight: Boolean = false,
     val playMode: String = "seq",
     val safFolderUris: List<String> = emptyList(),
     val autoFallback: Boolean = true,

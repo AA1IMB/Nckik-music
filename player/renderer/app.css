@@ -140,6 +140,18 @@ body::before {
   /* 渐变之间无法用 transition 插值（会直接跳变），主色改由 JS 逐帧补间 --ac */
 }
 
+@keyframes ambient-drift {
+  0%, 100% { transform: translate3d(-3%, -2%, 0) scale(1.12); }
+  40% { transform: translate3d(4%, 3%, 0) scale(1.18); }
+  72% { transform: translate3d(-2%, 4%, 0) scale(1.14); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body.flow-light:not(.low-motion)::before {
+    animation: ambient-drift 28s ease-in-out infinite paused;
+  }
+  body.flow-light.flow-playing:not(.low-motion):not(.flow-hidden)::before { animation-play-state: running; }
+}
+
 /* ---------------- 布局比例（窗口与全屏共用同一套） ----------------
  * 几何只在这里定义一次，窗口模式与全屏模式跑的是同一套规则，基准是
  * 1100×700 的窗口观感：封面 36.4vw / 54vh、左右留白 3.09vw、两列间距

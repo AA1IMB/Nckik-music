@@ -13,12 +13,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
+import kotlin.math.sin
+import kotlin.math.cos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -44,6 +51,7 @@ fun PlayerBackdrop(
     modifier: Modifier = Modifier,
     customBackdrop: Bitmap? = null,
     customBackdropConfig: CustomBackdropConfig = CustomBackdropConfig(),
+    flowingLight: Boolean = false,
 ) {
     val tokens = LocalNckikTheme.current
     val shade = if (dark) Color.Black else Color.White
@@ -70,6 +78,20 @@ fun PlayerBackdrop(
             )))
         }
         return
+    }
+    // 低频移动缓存渐变，暂停保留相位，不驱动整页重组。
+    val phase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(flowingLight, lowMotion, isPlaying) {
+        if (!flowingLight || lowMotion) phase.floatValue = 0f
+        if (!flowingLight || lowMotion || !isPlaying) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            delay(45)
+            withFrameNanos { now ->
+                phase.floatValue = (phase.floatValue + (now - last).coerceIn(0L, 100_000_000L) * 2.2e-10f) % 6.2831855f
+                last = now
+            }
+        }
     }
     val accent by animateColorAsState(
         tokens.ac, if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs),
@@ -112,9 +134,13 @@ fun PlayerBackdrop(
             val side = glow(lerp(coverLight, themeLight, .48f), tokens.acA1, .98f, .49f, .65f)
             val bottom = glow(themeLight, tokens.acA2 * 1.4f, .32f, .95f, .63f)
             onDrawBehind {
-                drawRect(top)
-                drawRect(side)
-                drawRect(bottom)
+                val t = phase.floatValue
+                val shift = Offset(size.width * .13f * sin(t), size.height * .08f * (1f - cos(t)))
+                val bleed = Offset(size.width * .14f, size.height * .17f)
+                val bounds = androidx.compose.ui.geometry.Size(size.width + 2 * bleed.x, size.height + 2 * bleed.y)
+                translate(shift.x, shift.y) { drawRect(top, -bleed, bounds) }
+                translate(-shift.x, shift.y * .5f) { drawRect(side, -bleed, bounds) }
+                translate(-shift.x, -shift.y) { drawRect(bottom, -bleed, bounds) }
             }
         })
         RhythmBackdrop(

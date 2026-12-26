@@ -204,6 +204,7 @@ window.PersonalMusic = (() => {
   function sync() {
     if (saved) paintFeedback();
     const track = curTrack();
+    document.body.classList.toggle('flow-playing', !!track && !!S.playing);
     if (!switchingStream || S.playing) document.body.classList.toggle('cover-paused', !!track && !S.playing);
     if (!saved || !S.playing || !track) return;
     if (!played.has(idOf(track))) {

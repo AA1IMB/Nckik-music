@@ -460,6 +460,7 @@ private fun AppearanceSettings(
         SettingSlider("字号缩放", theme.fontScale, .85f..1.25f, "%.2f×", onPreview = { scale = it }) { value ->
             changeTheme { it.copy(fontScale = value) }
         }
+        SwitchRow("流光背景", settings.flowingLight) { value -> onUpdate { it.copy(flowingLight = value) } }
         SwitchRow("省电模式", settings.lowMotion) { value -> onUpdate { it.copy(lowMotion = value) } }
     }
     GlassSection("音乐律动") {

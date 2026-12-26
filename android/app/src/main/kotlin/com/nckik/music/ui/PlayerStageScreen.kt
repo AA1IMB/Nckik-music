@@ -761,6 +761,7 @@ private fun MorphingStage(
                 ambientAccent = ambientAccent,
                 customBackdrop = customBackdrop,
                 customBackdropConfig = state.settings.customBackdrop,
+                flowingLight = state.settings.flowingLight,
                 coverCenterY = safeTop + verticalPadding + coverAreaHeight / 2,
             )
             Row(
@@ -934,6 +935,7 @@ private fun MorphingStage(
             ambientAccent = ambientAccent,
             customBackdrop = customBackdrop,
             customBackdropConfig = state.settings.customBackdrop,
+            flowingLight = state.settings.flowingLight,
             coverCenterY = safeTop + coverTop + mainSize / 2,
         )
         // 分页器负责手势和歌词内容，共享元素由外层舞台独立定位。
