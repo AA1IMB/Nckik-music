@@ -1171,6 +1171,8 @@ function bindLanStream() {
     try {
       const status = await (action ? action() : api.lanStreamStatus());
       running = status.running;
+      $('#lanCollectionAllowed').disabled = running;
+      if (running) $('#lanCollectionAllowed').checked = !!status.allowCollection;
       $('#lanStatsAllowed').disabled = running;
       if (running) $('#lanStatsAllowed').checked = !!status.allowStats;
       $('#lanStatsAllowed').closest('label').title = running ? '停止服务后可修改' : '';
@@ -1192,7 +1194,7 @@ function bindLanStream() {
       rotate.disabled = !running;
     }
   }
-  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value, allowStats: $('#lanStatsAllowed').checked }));
+  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value, allowStats: $('#lanStatsAllowed').checked, allowCollection: $('#lanCollectionAllowed').checked }));
   rotate.onclick = () => refresh(() => api.lanStreamRegenerate());
   refreshLanStream = () => refresh();
   refreshLanStream();

@@ -534,6 +534,21 @@
     return decoded;
   }
 
+  // 同步只允许公开平台标识与显示字段，禁止本机路径、封面链接、历史和凭据进入传输包。
+  function syncCollection(raw) {
+    const valid = id => typeof id === 'string' && id.length <= 120 &&
+      /^(?:ne:\d+|bil:BV[a-zA-Z0-9]{10}(?::\d+)?|qq:[a-zA-Z0-9]{8,24}|kg:[a-fA-F0-9]{32})$/.test(id);
+    const lists = normalizeUserLists({ favorites: raw?.favorites, playlists: raw?.playlists });
+    const tracks = rows => rows.filter(t => valid(t.id)).map(({id,title,artist,album,duration,addedAt}) =>
+      ({id,title,artist,album: album || '',duration,addedAt}));
+    const playlists = lists.playlists.filter(p => /^[a-zA-Z0-9_-]{1,100}$/.test(p.id))
+      .map(p => ({...p, tracks: tracks(p.tracks)})).filter(p => p.tracks.length);
+    const played = Array.isArray(raw?.played) ? [...new Set(raw.played.filter(valid))].slice(-50000) : [];
+    const offsets = Object.fromEntries(Object.entries(raw?.offsets || {}).filter(([id, v]) =>
+      valid(id) && Number.isFinite(v) && Math.abs(v) <= 30 && v !== 0).slice(-200));
+    return { version: 1, favorites: tracks(lists.favorites), playlists, played, offsets };
+  }
+
   function mergeUserLists(current, incoming, now = Date.now) {
     const mergeTracks = (local, imported, timestamp, limit = Infinity) => {
       const byId = new Map(local.map(row => [row.id, row]));
@@ -653,7 +668,7 @@
   return {
     PLAYLIST_JSON_EXT, USER_LISTS_VERSION, BACKUP_SETTINGS_ALLOWLIST,
     textField, durationSeconds, isRecord, normalizePlaylistFileItems, encodePlaylist, decodePlaylist,
-    normalizeUserLists, normalizeFallbackCandidates, excludedFallbackSources,
+    normalizeUserLists, syncCollection, normalizeFallbackCandidates, excludedFallbackSources,
     normalizeBilLyricBinding, normalizeBilLyricBindings, bilLyricBindingFor,
     normalizeLyricBinding, normalizeLyricBindings, lyricBindingFor, portableLyricBindings, bindBackupLyricBindings,
     localBackupId, backupSettings, createBackup, decodeBackup, backupSummary, bindBackupLocalTracks, mergeUserLists, mergeBackupSettings

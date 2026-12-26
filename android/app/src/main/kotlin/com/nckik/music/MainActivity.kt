@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.nckik.music.audio.RhythmFrame
 import com.nckik.music.storage.CustomBackdropStore
 import com.nckik.music.storage.CustomFontStore
@@ -110,6 +111,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { viewModel.autoSync() }
+        }
         if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN &&
             intent.hasCategory(Intent.CATEGORY_LAUNCHER)) viewModel.onLauncherStart()
         enableEdgeToEdge(

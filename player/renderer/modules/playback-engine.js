@@ -1699,6 +1699,7 @@ function lanRequest(action, payload) {
         path, title, artist, album, duration, audioFile, cueFile, trackNo, startSec, endSec,
         hasCover: !!cover || !!getCover(path), hasLyrics: !!embeddedLyrics
       }));
+    case 'collection': return window.PersonalMusic.syncCollection(payload);
     case 'statsChanged': return loadListeningStats().then(() => true);
     case 'state': return lanPlayerState();
     case 'command': return lanCommand(payload);

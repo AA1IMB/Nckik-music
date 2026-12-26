@@ -9,6 +9,8 @@ import com.nckik.music.audio.AudioPathSnapshot
 import com.nckik.music.audio.UsbDacInfo
 import com.nckik.music.storage.CustomBackdropConfig
 import com.nckik.music.storage.CustomBackdropStore
+import com.nckik.music.data.CollectionSync
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -1440,7 +1442,50 @@ class MainViewModel(
             current.queue.map { it.id } == payload.items.map { it.id }) playback.pause()
     }
 
-    internal suspend fun syncListeningStats(): Long {
+    private val syncLock = Mutex()
+    internal val syncStatus = MutableStateFlow("")
+
+    internal suspend fun autoSync() {
+        uiState.map { it.settings.lanServer }.distinctUntilChanged().collectLatest { pc ->
+            if (pc.host.isBlank() || (!pc.autoCollection && !pc.autoStats)) return@collectLatest
+            syncStatus.value = ""
+            while (true) {
+                delay(3000)
+                suspend fun attempt(action: suspend () -> Unit): Boolean = try {
+                    action()
+                    true
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) { false }
+                val collectionOk = !pc.autoCollection || attempt { syncCollection() }
+                val statsOk = !pc.autoStats || attempt { syncListeningStats() }
+                val ok = collectionOk && statsOk
+                syncStatus.value = if (ok) "已自动同步" else "自动同步未完成，请检查电脑端授权和连接"
+                delay(297000)
+            }
+        }
+    }
+
+    internal suspend fun syncCollection() = syncLock.withLock {
+        val settings = uiState.value.settings
+        val target = io { privateLibrary.target(settings) }
+        val incoming = io {
+            val packet = CollectionSync.packet(store.loadUserLists(), radio.playedIds(), settings.lyricOffsets)
+            LanLinkClient.syncCollection(target, packet)
+        }
+        writes.withLock {
+            val current = uiState.value.settings
+            if (io { privateLibrary.target(current) } != target) throw IllegalStateException("配对已变更")
+            val lists = io { store.mergeCollection(incoming) }
+            mutableState.update { it.copy(userLists = lists) }
+            radio.mergePlayed(CollectionSync.played(incoming))
+            val additions = CollectionSync.offsets(incoming).filterKeys { it !in current.lyricOffsets }
+                .entries.take((200 - current.lyricOffsets.size).coerceAtLeast(0)).associate { it.toPair() }
+            if (additions.isNotEmpty()) saveSettings(current.copy(lyricOffsets = current.lyricOffsets + additions))
+        }
+    }
+
+    internal suspend fun syncListeningStats(): Long = syncLock.withLock {
         val merged = io {
             val target = privateLibrary.target(uiState.value.settings)
             val remote = LanLinkClient.syncStats(target, store.loadListeningStats())
@@ -1448,7 +1493,7 @@ class MainViewModel(
             store.mergeListeningStats(remote)
         }
         mutableState.update { it.copy(listeningStats = merged) }
-        return merged.events.sumOf { it.listenedSec.toLong() }
+        merged.events.sumOf { it.listenedSec.toLong() }
     }
 
     internal fun receiveHandoff(payload: LanHandoffPayload) {

@@ -242,7 +242,7 @@ async function streamFile(req, res, track, media) {
 
 function createLanStreamServer({
   getLibrary, getPlayerState, runRemoteCommand, exportHandoff, applyHandoff, getTrackMedia,
-  appVersion, syncStats, allowLoopback = false
+  appVersion, syncStats, syncCollection, allowLoopback = false
 }) {
   const deviceName = text(os.hostname());
   let active = null;
@@ -330,14 +330,22 @@ function createLanStreamServer({
     const command = pathname === '/api/remote/command';
     const receive = pathname === '/api/handoff/receive';
     const stats = pathname === '/api/stats/sync' && session.details.allowStats;
-    const post = req.method === 'POST' && (command || receive || stats);
+    const collection = pathname === '/api/collection/sync' && session.details.allowCollection;
+    const post = req.method === 'POST' && (command || receive || stats || collection);
     const mediaRoute = /^\/api\/(stream|cover|lyrics)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
     const read = get && ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname);
     if (!read && !post && !(mediaRoute && (get || (req.method === 'HEAD' && mediaRoute[1] === 'stream')))) {
       return reject(res, 404, '端点不存在');
     }
-    const body = post ? await readBody(req, res, stats ? 32768 : command ? 64 : 512) : null;
+    const body = post ? await readBody(req, res, collection ? 8192 : stats ? 32768 : command ? 64 : 512) : null;
     if (res.writableEnded || !valid()) return;
+    if (collection) {
+      if (body?.version !== 1 || !Array.isArray(body.favorites) || !Array.isArray(body.playlists)
+          || body.playlists.length > 100 || !Array.isArray(body.played)) return reject(res, 400, '曲库格式无效');
+      const merged = await syncCollection(body);
+      if (valid()) respond(res, 200, { ok: true, collection: merged });
+      return;
+    }
     if (stats) {
       if (body?.version !== 1 || !Array.isArray(body.events) || body.events.length > 50000) {
         return reject(res, 400, '听歌统计格式无效');
@@ -351,7 +359,7 @@ function createLanStreamServer({
     if (pathname === '/pair' || pathname === '/api/info') {
       const info = {
         ok: true, schema: 'nckik-lan-link', version: 1, appVersion: text(appVersion), deviceName,
-        capabilities: ['stream', 'remote', 'handoff', ...(session.details.allowStats ? ['stats'] : [])], trackCount: tracks.size
+        capabilities: ['stream', 'remote', 'handoff', ...(session.details.allowStats ? ['stats'] : []), ...(session.details.allowCollection ? ['collection'] : [])], trackCount: tracks.size
       };
       const wantsJson = req.headers.accept?.split(',').some(type => type.split(';')[0].trim() === 'application/json');
       if (pathname === '/api/info' || wantsJson) return respond(res, 200, info, { Vary: 'Accept' });
@@ -400,7 +408,7 @@ function createLanStreamServer({
     respond(res, 200, { ok: true, appliedCount });
   }
 
-  async function start({ host, allowStats = false } = {}) {
+  async function start({ host, allowStats = false, allowCollection = false } = {}) {
     const available = listLanInterfaces();
     host ??= available[0]?.address;
     if (!host) throw new Error('未检测到私有 IPv4 网卡，请连接局域网后重试');
@@ -437,7 +445,7 @@ function createLanStreamServer({
         server.listen({ host, port: 0 });
       });
       checkActive();
-      session.details = { host, port: server.address().port, startedAt: Date.now(), allowStats: allowStats === true && !!syncStats };
+      session.details = { host, port: server.address().port, startedAt: Date.now(), allowStats: allowStats === true && !!syncStats, allowCollection: allowCollection === true && !!syncCollection };
       return regenerateToken();
     } catch (error) {
       closeSession(session);

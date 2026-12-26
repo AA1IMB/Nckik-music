@@ -50,6 +50,10 @@ function registerLanStreamIpc(ctx) {
       && (!parseCueTrackPath(t.path) || isLocalAudioPath(t.audioFile))
       && (!t.audioFile || isLocalAudioPath(t.audioFile))),
     getTrackMedia,
+    async syncCollection(incoming) {
+      const { syncCollection } = require('../core/playlist-codec');
+      return syncCollection(await request('collection', syncCollection(incoming)));
+    },
     async syncStats(incoming) {
       const merged = await ctx.stats.mergeIncomingStats(incoming);
       void request('statsChanged').catch(() => {});
@@ -66,7 +70,7 @@ function registerLanStreamIpc(ctx) {
     return server.status();
   }
   const actions = {
-    interfaces: () => listLanInterfaces(), start: ({ host, allowStats }) => server.start({ host, allowStats }),
+    interfaces: () => listLanInterfaces(), start: ({ host, allowStats, allowCollection }) => server.start({ host, allowStats, allowCollection }),
     stop, status: server.status, regenerate: server.regenerateToken
   };
   for (const [name, fn] of Object.entries(actions)) {

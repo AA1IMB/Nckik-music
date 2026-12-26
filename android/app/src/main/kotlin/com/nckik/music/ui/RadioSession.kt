@@ -38,6 +38,14 @@ internal class RadioSession(
     private val played = vm.getApplication<android.app.Application>()
         .getSharedPreferences("radio_played", android.content.Context.MODE_PRIVATE)
 
+    fun playedIds(): Set<String> = played.all.keys
+
+    fun mergePlayed(ids: Set<String>) {
+        val editor = played.edit()
+        ids.forEach { if (!played.contains(it)) editor.putBoolean(it, true) }
+        editor.apply()
+    }
+
     fun resetHistory() {
         played.edit().clear().apply()
         lastAttempt = null

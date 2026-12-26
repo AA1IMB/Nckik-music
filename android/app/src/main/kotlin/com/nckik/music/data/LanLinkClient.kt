@@ -14,6 +14,7 @@ import kotlinx.serialization.json.*
 @Serializable
 data class LanServerConfig(
     val host: String = "", val port: Int = 0, val deviceName: String = "", val appVersion: String = "",
+    val autoCollection: Boolean = false, val autoStats: Boolean = false,
 )
 
 data class LanLinkTarget(val host: String, val port: Int, val token: String) {
@@ -171,6 +172,14 @@ object LanLinkClient {
     }
 
     private fun invalid(): Nothing = throw LanTransferException("电脑端返回的数据无效")
+
+    fun syncCollection(target: LanLinkTarget, local: JsonObject): JsonObject {
+        if ("collection" !in fetchInfo(target).capabilities) {
+            throw LanTransferException("请在电脑端开启允许同步在线曲库，再启动局域网服务")
+        }
+        val reply = request(target, "/api/collection/sync", json.encodeToString(local), 8 * 1024 * 1024)
+        return CollectionSync.sanitize(reply["collection"] as? JsonObject ?: invalid())
+    }
 
     fun syncStats(target: LanLinkTarget, local: ListeningStats.StatsStore): ListeningStats.StatsStore {
         if ("stats" !in fetchInfo(target).capabilities) {

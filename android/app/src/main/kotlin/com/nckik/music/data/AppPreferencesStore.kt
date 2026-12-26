@@ -84,6 +84,13 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         write(USER_LISTS, JsonObject.serializer(), PlaylistCodec.normalizeUserLists(lists))
     }
 
+    internal fun mergeCollection(data: JsonObject): UserLists = synchronized(lock) {
+        val current = loadUserLists()
+        val merged = PlaylistCodec.mergeUserLists(current, PlaylistCodec.normalizeUserLists(data))
+        if (current["favorites"] == merged["favorites"] && current["playlists"] == merged["playlists"]) current
+        else merged.also(::saveUserLists)
+    }
+
     fun recordHistory(track: LocalTrack): UserLists = updateUserLists("history") { history, now ->
         listOf(JsonObject(track.toTrackReference() + ("playedAt" to now))) +
             history.filterNot { it["id"] == JsonPrimitive(track.id) }

@@ -192,6 +192,7 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   t.after(bridge.stop);
   let playing = false;
   api.onLanStreamCommand((action, payload) => {
+    if (action === 'collection') return { ...payload, secret: 'private', history: [{ id: file }] };
     if (action === 'library') return [{ path: file, title: '曲目' }, { path: 'nd:test' }];
     if (action === 'command') playing = payload.command === 'playTrackId' && payload.trackId === file;
     if (action === 'state') return { playing, track: { id: file } };
@@ -206,13 +207,26 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   const command = await get('remote/command', { method: 'POST',
     body: JSON.stringify({ command: 'playTrackId', trackId: items[0].id }) });
   assert.equal((await command.json()).state.playing, true);
+  assert.equal((await get('collection/sync', { method: 'POST', body: '{}' })).status, 404);
   assert.equal((await get('stats/sync', { method: 'POST', body: '{}' })).status, 404);
   assert.notEqual((await api.lanStreamRegenerate()).pairUrl, status.pairUrl);
   assert.equal((await get('library')).status, 403);
   await api.lanStreamStop();
   assert.equal((await api.lanStreamStatus()).running, false);
-  const sync = await api.lanStreamStart({ host: '127.0.0.1', allowStats: true });
+  const sync = await api.lanStreamStart({ host: '127.0.0.1', allowStats: true, allowCollection: true });
   const paired = new URL(sync.pairUrl);
+  const exchange = value => fetch(paired.origin + '/api/collection/sync', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + paired.searchParams.get('token') }, body: JSON.stringify(value)
+  });
+  assert.equal((await exchange({})).status, 400);
+  const packet = { version: 1, favorites: [{ id: file }, { id: 'ne:123', title: '测试', coverUrl: 'https://example.org/private' }],
+    playlists: [], played: ['ne:123', file, 'ne:123'], offsets: { [file]: 1, 'ne:123': -2, 'ne:124': 500 } };
+  const result = (await (await exchange(packet)).json()).collection;
+  assert.deepEqual(result.played, ['ne:123']);
+  assert.deepEqual(result.offsets, { 'ne:123': -2 });
+  assert.equal(result.favorites.length, 1);
+  assert.ok(!JSON.stringify(result).includes('private'));
+  assert.deepEqual((await (await exchange(result)).json()).collection, result);
   const event = { id: 'win1', trackKey: 'ne:11', title: '测试', playedAt: 1734700800000,
     source: 'netease', device: 'windows', listenedSec: 61, durationSec: 90 };
   await stats.recordEvent(event);

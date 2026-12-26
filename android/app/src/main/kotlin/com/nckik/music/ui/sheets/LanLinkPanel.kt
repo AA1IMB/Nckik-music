@@ -35,7 +35,24 @@ internal fun LanLinkPanel(model: MainViewModel, settings: AppSettingsState, enab
                             task.message = "同步完成 · 累计 ${com.nckik.music.core.ListeningStats.formatDurationText(seconds)}"
                         }
                     }, modifier = Modifier.fillMaxWidth(), enabled = enabled && !task.busy) { Text("同步听歌记录") }
-                    Text("合并手机和电脑的听歌记录，同一次播放只计一次。", style = MaterialTheme.typography.bodySmall)
+                    SwitchRow("自动同步听歌记录", pc.autoStats) { value ->
+                        model.updateSettings { it.copy(lanServer = it.lanServer.copy(autoStats = value)) }
+                    }
+                    GlassButton(onClick = {
+                        task.run {
+                            model.syncCollection()
+                            task.message = "在线曲库已同步"
+                        }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = enabled && !task.busy) { Text("同步在线曲库") }
+                    SwitchRow("自动同步在线曲库", pc.autoCollection) { value ->
+                        model.updateSettings { it.copy(lanServer = it.lanServer.copy(autoCollection = value)) }
+                    }
+                    Text("合并在线红心、歌单、电台已播记录和歌词偏移。保留本机偏移，不同步删除。", style = MaterialTheme.typography.bodySmall)
+                    if (pc.autoStats || pc.autoCollection) {
+                        val status by model.syncStatus.collectAsState()
+                        Text("应用在前台时每 5 分钟同步一次。仅在可信网络开启。", style = MaterialTheme.typography.bodySmall)
+                        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
+                    }
                     GlassTextButton(onClick = {
                         task.run { model.configureLibrary(LAN_KEY, "") { it.copy(lanServer = LanServerConfig()) } }
                     }, enabled = enabled && !task.busy) { Text("断开连接") }

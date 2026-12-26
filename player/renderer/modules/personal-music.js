@@ -21,6 +21,33 @@ window.PersonalMusic = (() => {
     try { window.localStorage?.setItem(historyKey, JSON.stringify([...played])); }
     catch { toast('已播记录保存失败，重启后可能重复播放'); }
   }
+  async function syncCollection(payload) {
+    if (backupState.importing) throw Error('正在导入备份');
+    const codec = NckikCore.playlistCodec;
+    const incoming = codec.syncCollection(payload);
+    const current = userListsSnapshot();
+    const merged = codec.mergeUserLists(current, codec.normalizeUserLists(incoming));
+    if (JSON.stringify([current.favorites, current.playlists]) !== JSON.stringify([merged.favorites, merged.playlists])) {
+      installUserLists(merged);
+      saveUserLists();
+      refreshUserLists();
+      await persistUserLists();
+    }
+    const offsets = S.settings.lyricOffsets ||= {};
+    let changed = false;
+    for (const [id, value] of Object.entries(incoming.offsets)) {
+      if (!(id in offsets) && Object.keys(offsets).length < 200) {
+        offsets[id] = value;
+        changed = true;
+      }
+    }
+    if (changed) saveSettings();
+    const size = played.size;
+    for (const id of incoming.played) played.add(id);
+    if (played.size !== size) savePlayed();
+    return codec.syncCollection({ ...userListsSnapshot(), played: [...played], offsets });
+  }
+
   function manualItem(id) { automatic.delete(id); }
   const idOf = t => String(t.path || t.id || '');
   const artistKey = t => (t.artist || '').trim().toLowerCase();
@@ -515,7 +542,7 @@ window.PersonalMusic = (() => {
     else cancelStart();
   }
 
-  return { bind, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, showAlbum, accountChanged,
+  return { bind, syncCollection, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, showAlbum, accountChanged,
     manualItem, replaceQueue: () => restore(false),
     get active() { return !!saved; },
     settings: () => saved ? { ...S.settings, playlist: saved.playlist, playPos: saved.playPos, playMode: saved.playMode } : S.settings };
