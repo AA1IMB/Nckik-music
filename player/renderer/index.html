@@ -731,6 +731,22 @@
           <div class="group">
             <div class="line"><div class="k">歌词翻译<small>在原文下方显示译文</small></div>
               <button type="button" role="switch" aria-label="歌词翻译" data-sync-switch class="sw on" id="swTr"><i></i></button></div>
+            <div class="line"><div class="k">显示音译</div>
+              <button type="button" role="switch" aria-label="显示音译" data-sync-switch class="sw" id="swRoma"><i></i></button></div>
+            <div class="line">
+              <label class="k" for="rngLyricScale">播放页歌词字号</label>
+              <div class="dlyr-range">
+                <input type="range" id="rngLyricScale" min="80" max="140" step="5" value="100">
+                <output class="v" id="valLyricScale" for="rngLyricScale">100%</output>
+              </div>
+            </div>
+            <div class="line">
+              <label class="k" for="rngLyricSpacing">歌词行间距</label>
+              <div class="dlyr-range">
+                <input type="range" id="rngLyricSpacing" min="70" max="160" step="5" value="100">
+                <output class="v" id="valLyricSpacing" for="rngLyricSpacing">100%</output>
+              </div>
+            </div>
             <div class="line"><div class="k">自动在线配词<small>无歌词时，向网易云或 QQ 音乐发送歌名、歌手和时长以匹配歌词</small></div>
               <button type="button" class="sw on" id="swBilLyric" role="switch" aria-checked="true" aria-label="自动在线配词"><i></i></button></div>
             <div class="line"><div class="k">桌面歌词<small>在其他窗口上方显示当前歌词</small></div>

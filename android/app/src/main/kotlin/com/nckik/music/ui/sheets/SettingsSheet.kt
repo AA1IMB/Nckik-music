@@ -882,6 +882,20 @@ private fun PlaybackSettings(
         }
     }
     if (page == Category.Lyrics) {
+        GlassSection("播放页歌词") {
+            SwitchRow("显示译文", settings.lyricShowTranslation) { value ->
+                onUpdate { it.copy(lyricShowTranslation = value) }
+            }
+            SwitchRow("显示音译", settings.lyricShowRoma) { value ->
+                onUpdate { it.copy(lyricShowRoma = value) }
+            }
+            SettingSlider("字号", settings.lyricScale.toDouble(), 80f..140f, "%.0f%%", steps = 11) { value ->
+                onUpdate { it.copy(lyricScale = value.toInt()) }
+            }
+            SettingSlider("行间距", settings.lyricSpacing.toDouble(), 70f..160f, "%.0f%%", steps = 17) { value ->
+                onUpdate { it.copy(lyricSpacing = value.toInt()) }
+            }
+        }
         GlassSection("歌词匹配") {
             SwitchRow("自动在线配词", settings.bilAutoLyric) { value ->
                 onUpdate { it.copy(bilAutoLyric = value) }

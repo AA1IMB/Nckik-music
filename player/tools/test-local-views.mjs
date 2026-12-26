@@ -134,3 +134,9 @@ test('律动按时间平滑，跨刷新率一致且回落慢于起振', () => {
   });
   assert.ok(Math.max(...values) - Math.min(...values) < 1e-6);
 });
+
+test('音译和译文独立保留', () => {
+  const [line] = require('../core/lyrics.js').buildLyrics({ text: '[00:01]甲', tr: '[00:01]译文', roma: '[00:01]jia' });
+  assert.equal(line.tr, '译文');
+  assert.equal(line.roma, 'jia');
+});

@@ -7,7 +7,7 @@ import kotlin.math.floor
 
 object Lyrics {
     @Serializable
-    data class Source(val text: String? = null, val tr: String? = null, val yrc: String? = null)
+    data class Source(val text: String? = null, val tr: String? = null, val yrc: String? = null, val roma: String? = null)
 
     @Serializable
     data class Word(val t: Double, val text: String)
@@ -24,6 +24,7 @@ object Lyrics {
         var chars: List<TimedChar>? = null,
         var nextT: Double? = null,
         var prevTimed: Int? = null,
+        var roma: String? = null,
     )
 
     @Serializable
@@ -304,6 +305,21 @@ object Lyrics {
         val translations = parseLRC(source.tr)
         mergeTranslation(lrc, translations)
         val yrc = parseYRC(source.yrc)
+        if (!source.roma.isNullOrBlank()) {
+            // 复用译文的时间容差和逐字行序匹配，独立保存音译，避免覆盖译文。
+            val original = lrc.map { Line(it.t, it.text) }
+            val romanized = parseLRC(source.roma)
+            mergeTranslation(original, romanized)
+            val timed = yrc.map { Line(it.t, it.text) }
+            if (timed.isNotEmpty()) {
+                transferTranslation(timed, original)
+                mergeTranslation(timed, romanized)
+            }
+            val target = yrc.ifEmpty { lrc }
+            timed.ifEmpty { original }.forEachIndexed { i, row ->
+                target[i].roma = row.tr?.takeUnless { it == target[i].text }
+            }
+        }
         if (yrc.isEmpty()) {
             assignChars(lrc)
             linkLines(lrc)

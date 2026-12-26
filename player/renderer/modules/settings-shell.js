@@ -1463,6 +1463,18 @@ function bind() {
   bindKeySettings();
   /* 歌词翻译：即时生效 —— 只切 body 上的一个类，不动音频、不重发歌词请求。
    * 行高会跟着变，所以顺手把当前句重新居中一次。 */
+  for (const key of ['Scale', 'Spacing']) {
+    $('#rngLyric' + key).oninput = e => {
+      S.settings['lyric' + key] = Number(e.target.value);
+      applyLyricLayout();
+      saveSettings();
+    };
+  }
+  $('#swRoma').onclick = () => {
+    S.settings.lyricRoma = !S.settings.lyricRoma;
+    applyLyricLayout();
+    saveSettings();
+  };
   $('#swTr').onclick = () => {
     S.settings.lyricTrans = !S.settings.lyricTrans;
     $('#swTr').classList.toggle('on', S.settings.lyricTrans);
@@ -1729,7 +1741,19 @@ function syncBilLyricToggle() {
   sw.setAttribute('aria-checked', String(enabled));
 }
 
+function applyLyricLayout() {
+  for (const key of ['Scale', 'Spacing']) {
+    const slider = $('#rngLyric' + key);
+    slider.value = S.settings['lyric' + key] ?? 100;
+    $('#valLyric' + key).textContent = slider.value + '%';
+    document.body.style.setProperty('--lyric-' + key.toLowerCase(), Number(slider.value) / 100);
+  }
+  $('#swRoma').classList.toggle('on', !!S.settings.lyricRoma);
+  applyTransVisibility();
+}
+
 function syncToggles() {
+  applyLyricLayout();
   syncModeBtn();
   syncAutoFallbackToggle();
   syncBilLyricToggle();

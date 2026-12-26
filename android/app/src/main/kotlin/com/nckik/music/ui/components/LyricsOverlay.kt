@@ -198,6 +198,9 @@ fun LyricsStream(
     bottomBlockedHeight: Dp = 0.dp,
     lyricOffsetSec: Double = 0.0,
     showTranslation: Boolean = true,
+    showRoma: Boolean = false,
+    lyricScale: Float = 1f,
+    lyricSpacing: Float = 1f,
 ) {
     if (lines.isEmpty()) {
         Box(
@@ -225,14 +228,14 @@ fun LyricsStream(
     val target = if (activeSlot >= 0) activeSlot else timeline.firstLineSlot
     val focusLine = slots[target].lineIndex
     val lyricStyle = MaterialTheme.typography.headlineSmall.copy(
-        fontSize = 28.sp * tokens.fontScale,
-        lineHeight = 37.sp * tokens.fontScale,
+        fontSize = 28.sp * tokens.fontScale * lyricScale,
+        lineHeight = 37.sp * tokens.fontScale * lyricScale,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Start,
     )
     val translationStyle = MaterialTheme.typography.bodyMedium.copy(
-        fontSize = 16.sp * tokens.fontScale,
-        lineHeight = 23.sp * tokens.fontScale,
+        fontSize = 16.sp * tokens.fontScale * lyricScale,
+        lineHeight = 23.sp * tokens.fontScale * lyricScale,
     )
 
     val stream = remember { LyricCoordinates() }
@@ -265,11 +268,11 @@ fun LyricsStream(
                 }
             }
         }
-        LaunchedEffect(targetItem, lines, anchorPx, gapHeightPx, lowMotion, browsing, showTranslation, tokens.fontFamily) {
+        LaunchedEffect(targetItem, lines, anchorPx, gapHeightPx, lowMotion, browsing, showTranslation, showRoma, lyricSpacing, tokens.fontFamily) {
             if (browsing) return@LaunchedEffect
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == targetItem }) {
                 val jumpTo = if (target == 0) 0 else targetItem
-                if (lowMotion) listState.scrollToItem(jumpTo)
+                if (lowMotion || abs(listState.firstVisibleItemIndex - jumpTo) > 8) listState.scrollToItem(jumpTo)
                 else listState.animateScrollToItem(jumpTo)
             }
             val info = listState.layoutInfo
@@ -418,10 +421,13 @@ fun LyricsStream(
                             } else CompositingStrategy.ModulateAlpha
                         }
                         // 将垂直留白留在模糊图层内部，避免离屏 BlurEffect 裁剪大字号或译文上下边缘。
-                        .padding(vertical = NckikSpacing.sm),
+                        .padding(vertical = NckikSpacing.sm * lyricSpacing),
                     verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
                 ) {
                     LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, lyricStyle, highlight, opacity)
+                    line.roma?.takeIf { showRoma && it.isNotBlank() && (!showTranslation || it != line.tr) }?.let {
+                        Text(it, color = ink.copy(alpha = .72f), style = translationStyle)
+                    }
                     line.tr?.takeIf { showTranslation && it.isNotBlank() }?.let { translation ->
                         Text(
                             translation,

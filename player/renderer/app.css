@@ -154,10 +154,10 @@ body::before {
   z-index: 2;
   --gapx: clamp(26px, 4.18vw, 160px);     /* 46 / 1100 */
   --cov: clamp(180px, min(36.4vw, 54vh), 980px);
-  --lnfs: calc(clamp(15px, 2.09vw, 56px) * var(--font-scale));      /* 23 / 1100 */
-  --lnon: calc(clamp(23px, 3.27vw, 92px) * var(--font-scale));      /* 36 / 1100 */
-  --trfs: calc(clamp(11px, 1.59vw, 44px) * var(--font-scale));      /* 17.5 / 1100 */
-  --rowgap: clamp(14px, 3.14vh, 46px);    /* 22 / 700 */
+  --lnfs: calc(clamp(15px, 2.09vw, 56px) * var(--font-scale) * var(--lyric-scale, 1));      /* 23 / 1100 */
+  --lnon: calc(clamp(23px, 3.27vw, 92px) * var(--font-scale) * var(--lyric-scale, 1));      /* 36 / 1100 */
+  --trfs: calc(clamp(11px, 1.59vw, 44px) * var(--font-scale) * var(--lyric-scale, 1));      /* 17.5 / 1100 */
+  --rowgap: calc(clamp(14px, 3.14vh, 46px) * var(--lyric-spacing, 1));    /* 22 / 700 */
   --ctrlgap: clamp(10px, 2.29vh, 26px);   /* 16 / 700 */
   display: grid;
   grid-template-rows: max(52px, 8.86vh) minmax(0, 1fr) max(126px, 21.43vh);
@@ -438,7 +438,7 @@ body.fs-swap .stage {
  *   颜色 --fg2（原文激活时是 --fg）；未激活的行整行还有 .58 的透明度，
  *   所以非当前句的译文会自然再淡一档，不抢视线。
  * 长句按容器宽换行，不会把「…」推走。 */
-.ln .tr {
+.ln .roma, .ln .tr {
   display: block;
   margin-top: 6px;
   font-size: var(--trfs);
@@ -448,7 +448,7 @@ body.fs-swap .stage {
   overflow-wrap: anywhere;    /* 超长单词 / 无空格语言也不撑破容器 */
 }
 /* 设置里关掉翻译：只是不显示，不重建节点、不碰音频 */
-body.no-tr .ln .tr { display: none; }
+body:not(.show-roma) .ln .roma, body:not(.no-tr) .ln .roma.same-tr, body.no-tr .ln .tr { display: none; }
 
 /* 空档里的「…」现在算「这一句的延长」：它有真实进度，跟着填充条匀速被填满，
  * 再渐隐收在下一句开口的位置。

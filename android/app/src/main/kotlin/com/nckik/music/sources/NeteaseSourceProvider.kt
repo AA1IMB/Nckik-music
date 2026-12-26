@@ -294,7 +294,7 @@ class NeteaseSourceProvider(
         val tr = result.obj("tlyric").text("lyric").takeIf { Lyrics.parseLRC(it).isNotEmpty() }.orEmpty()
         val yrc = result.obj("yrc").text("lyric").takeIf { Lyrics.parseYRC(it).isNotEmpty() }.orEmpty()
         if (lrc.isBlank() && yrc.isBlank()) sourceFailure(SourceErrorCode.NOT_FOUND, "这首歌暂无带时间轴的歌词")
-        ResolvedLyrics(lrc, tr, yrc, "网易云")
+        ResolvedLyrics(lrc, tr, yrc, "网易云", result.obj("romalrc").text("lyric"))
     }
 
     private suspend fun get(path: String, credential: String): JsonObject {

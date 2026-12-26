@@ -95,7 +95,7 @@ data class LyricSearchCandidate(
 )
 
 internal fun ResolvedLyrics.toLyricLines(offset: Double = 0.0): List<LyricLine> {
-    val lines = Lyrics.buildLyrics(Lyrics.Source(text = lrc, tr = tr, yrc = yrc))
+    val lines = Lyrics.buildLyrics(Lyrics.Source(text = lrc, tr = tr, yrc = yrc, roma = roma))
     if (offset == 0.0) return lines
     // 分轨播放使用整张专辑的时间轴，逐字定位和行间停顿也要一起平移。
     return lines.map { line ->

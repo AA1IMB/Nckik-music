@@ -93,6 +93,7 @@ async function until(predicate, timeout = 6500) {
 async function expect(name, expression, timeout) {
   const ok = await until(() => js('Boolean(' + expression + ')'), timeout);
   const detail = ok ? undefined : await js(`({
+    hidden: document.hidden, tiltEnabled: coverTiltEnabled(), tiltX: coverTilt.x, tiltY: coverTilt.y,
     pane: $('#setNav .on')?.dataset.sec, src: audio.currentSrc, paused: audio.paused, mediaError: audio.error?.message,
     backend: rhythm.backend, audioContext: rhythm.context?.state, bodyClasses: document.body.className,
     bass: ${css('rhy-bass')}, glow: ${css('rhy-glow')}, theme: S.settings?.customTheme, status: $('#themeStatus').textContent,
@@ -546,6 +547,8 @@ async function probeCoverTilt() {
     await moveMouse(box.left + box.width * x, box.top + box.height * y);
   };
   await js('closeDrawers(); void 0');
+  // 等待抽屉退出完成，避免遮罩接收第一次指针事件。
+  await js("Promise.allSettled([$('#dSet'), $('#scrim')].flatMap(el => el.getAnimations().map(a => a.finished))).then(() => true)");
   win.webContents.debugger.attach('1.3');
   try {
     await hover(.24, .24);

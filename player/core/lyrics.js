@@ -322,6 +322,20 @@
      * 这一层几乎不会错。注意不能直接拿 yrc 的行首去对译文 —— 见下面的注释。 */
     if (trs.length) mergeTranslation(lrc, trs);
     const y = parseYRC(ly.yrc);
+    if (ly.roma) {
+      const romanized = parseLRC(ly.roma);
+      const original = lrc.map(({ t, text }) => ({ t, text }));
+      mergeTranslation(original, romanized);
+      const timed = y.map(({ t, text }) => ({ t, text }));
+      if (timed.length) {
+        transferTranslation(timed, original);
+        mergeTranslation(timed, romanized);
+      }
+      const target = y.length ? y : lrc;
+      (y.length ? timed : original).forEach((row, i) => {
+        if (row.tr && row.tr !== target[i].text) target[i].roma = row.tr;
+      });
+    }
     if (!y.length) return linkLines(assignChars(lrc));
     /* 有逐字数据时，行序与 lrc 是同一份（同一首歌、同一段歌词），
      * 但 yrc 的行首是「真正开口的时刻」，比 lrc 的行首晚，实测能差 0.7s 以上

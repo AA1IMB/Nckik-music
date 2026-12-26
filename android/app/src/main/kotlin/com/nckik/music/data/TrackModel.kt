@@ -176,6 +176,9 @@ data class AppSettingsState(
     val customFontFile: String = "",
     val customFontRevision: Long = 0L,
     val desktopLyrics: DesktopLyricConfig = DesktopLyricConfig(),
+    val lyricScale: Int = 100,
+    val lyricSpacing: Int = 100,
+    val lyricShowRoma: Boolean = false,
     val lyricShowTranslation: Boolean = true,
     val lanServer: LanServerConfig = LanServerConfig(),
     val navidrome: NavidromeServerConfig = NavidromeServerConfig(),
@@ -212,6 +215,8 @@ data class AppSettingsState(
         streamCacheLimitMb = streamCacheLimit.mb,
         customBackdrop = customBackdrop.normalized(),
         autoFallback = trackAction == UnplayableTrackAction.Fallback,
+        lyricScale = lyricScale.coerceIn(80, 140),
+        lyricSpacing = lyricSpacing.coerceIn(70, 160),
         desktopLyrics = desktopLyrics.normalized(),
         lyricOffsets = mergeLyricOffsets(emptyMap(), lyricOffsets),
     )

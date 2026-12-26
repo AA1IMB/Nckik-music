@@ -261,6 +261,12 @@ function renderLyrics() {
      * 不参与空档判定 —— 逐字填充与「…」永远只作用在原文那一层。
      * 匹配不到时干脆不建节点（降级为不显示），而不是留一个空块把行撑高。 */
     const trText = l.tr ? String(l.tr).trim() : '';
+    if (l.roma) {
+      const roma = document.createElement('div');
+      roma.className = 'roma' + (l.roma === trText ? ' same-tr' : '');
+      roma.textContent = l.roma;
+      d.appendChild(roma);
+    }
     if (trText) {
       const tr = document.createElement('div');
       tr.className = 'tr';
@@ -466,6 +472,7 @@ function updateLyric(t) {
 /* 翻译的显隐只用一个 body 类：切的时候不重建歌词节点、不碰 audio，
  * 关掉后行高变化会让列表偏离中轴，顺手重新居中一次。 */
 function applyTransVisibility() {
+  document.body.classList.toggle('show-roma', !!S.settings.lyricRoma);
   document.body.classList.toggle('no-tr', S.settings.lyricTrans === false);
   if (S.lastLy >= 0) centerLine(S.lastLy);
 }
@@ -593,7 +600,7 @@ async function previewLyricMatch(item) {
     if (lyricMatch !== match || request !== match.request) return;
     if (!ly?.ok) throw new Error(ly?.error?.message || '读取失败');
     const preview = {
-      key: item.key, text: ly.text || '', yrc: ly.yrc || '', tr: ly.tr || '',
+      key: item.key, text: ly.text || '', roma: ly.roma || '', yrc: ly.yrc || '', tr: ly.tr || '',
       title: item.title, artist: item.artist, sourceLabel: ly.source || item.sourceLabel
     };
     const lyrics = buildLyrics(preview);

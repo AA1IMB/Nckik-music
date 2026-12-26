@@ -82,7 +82,7 @@ data class ResolvedStream(
 )
 
 @Serializable
-data class ResolvedLyrics(val lrc: String = "", val tr: String = "", val yrc: String = "", val matchedSource: String = "")
+data class ResolvedLyrics(val lrc: String = "", val tr: String = "", val yrc: String = "", val matchedSource: String = "", val roma: String = "")
 data class SourceResult<T>(val ok: Boolean, val data: T? = null, val code: SourceErrorCode = SourceErrorCode.OK, val message: String = "")
 
 open class QrLoginSession internal constructor(

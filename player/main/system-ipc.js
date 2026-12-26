@@ -253,14 +253,14 @@ function createSystemIpc(ctx) {
       const result = await ctx.sourceRegistry.fetchLyricCandidate(key, { sources: BIL_LYRIC_SOURCES });
       if (!result.ok || !validBilLyric(result)) return null;
       const row = { at: Date.now(), value: {
-        text: textField(result.text), yrc: textField(result.yrc), tr: textField(result.tr), source: textField(result.source)
+        text: textField(result.text), yrc: textField(result.yrc), tr: textField(result.tr), ...(result.roma ? { roma: textField(result.roma) } : {}), source: textField(result.source)
       } };
       writeBilLyricFile(key, row, revision);
       return row;
     });
     if (!ly) return { text: '', source: '', note: '已绑定的在线歌词暂不可用，可重新匹配' };
     return {
-      text: textField(ly.text), yrc: textField(ly.yrc), tr: binding.saveTr ? textField(ly.tr) : '',
+      text: textField(ly.text), yrc: textField(ly.yrc), tr: binding.saveTr ? textField(ly.tr) : '', ...(ly.roma ? { roma: textField(ly.roma) } : {}),
       source: (binding.sourceLabel || textField(ly.source) || '在线') + ' · 已绑定',
       bilState: 'bound', boundKey: binding.key
     };

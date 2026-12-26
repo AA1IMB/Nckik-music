@@ -393,6 +393,7 @@ function createNeteaseApi(deps = {}) {
     return {
       text: timed ? text : '',
       yrc: yrc.trim() ? yrc : '',
+      ...(j.romalrc?.lyric ? { roma: String(j.romalrc.lyric) } : {}),
       // 只把带时间戳的翻译交出去：没有时间轴的译文无法对齐到行
       tr: /\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(tr) ? tr : '',
       source: '网易云'
