@@ -76,7 +76,7 @@
       </div>
       <div class="meta">
         <div class="mt" id="npT">未播放</div>
-        <div class="ma" id="npA"></div>
+        <div class="ma" id="npA"><button id="npArtist" data-detail="artist" title="查看歌手" hidden></button><span id="npDivider"></span><button id="npAlbum" data-detail="album" title="查看专辑" hidden></button></div>
         <div class="mf" id="npF"></div>
       </div>
     </section>
@@ -223,6 +223,10 @@
   <header><span id="artistAvatar" aria-hidden="true"></span><strong id="artistName"></strong>
     <button class="ghost mini" id="artistClose" aria-label="关闭">✕</button></header>
   <div class="artist-tools"><b id="artistCategory"></b><button class="ghost mini" id="artistPlay">播放全部</button></div>
+  <div id="albumActions" hidden>
+    <button class="ghost mini" id="albumShuffle">随机播放</button>
+    <button class="ghost mini" id="albumEnqueue">加入队列</button>
+  </div>
   <div id="artistSongs"></div>
   <button id="artistBack" class="ghost mini">返回</button>
 </dialog>

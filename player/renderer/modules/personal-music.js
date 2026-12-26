@@ -283,6 +283,8 @@ window.PersonalMusic = (() => {
     let people = track.performers;
     const panel = $('#artistPanel'), songs = $('#artistSongs'), play = $('#artistPlay');
     const token = ++artistRevision;
+    panel.classList?.remove('album-detail');
+    $('#albumActions').hidden = true;
     $('#artistAvatar').style.backgroundImage = '';
     $('#artistName').textContent = track.artist;
     $('#artistAvatar').textContent = '♪';
@@ -341,12 +343,59 @@ window.PersonalMusic = (() => {
     if (provider === 'local') rows.sort((a,b) => count(b) - count(a));
     $('#artistCategory').textContent = hot ? '热门歌曲' : provider === 'local' ? (rows.some(count) ? '我常听的' : '本地歌曲')
       : provider === 'bilibili' ? '相关投稿' : '相关歌曲';
+    renderSongs(panel, songs, play, rows);
+  }
+
+  async function showAlbum(track) {
+    if (!track?.album?.trim()) return;
+    const panel = $('#artistPanel'), songs = $('#artistSongs'), play = $('#artistPlay');
+    const provider = sourceOf(idOf(track)), token = ++artistRevision;
+    panel.classList?.add('album-detail');
+    $('#artistName').textContent = track.album;
+    const avatar = $('#artistAvatar');
+    avatar.textContent = '♪';
+    avatar.style.backgroundImage = '';
+    const cover = $('#coverImg').src;
+    if (cover && track === curTrack()) {
+      avatar.style.backgroundImage = 'url(' + JSON.stringify(cover) + ')';
+      avatar.textContent = '';
+    }
+    $('#artistCategory').textContent = track.artist || '';
+    $('#artistBack').onclick = () => panel.close();
+    play.hidden = $('#albumActions').hidden = true;
+    songs.textContent = '正在加载…';
+    songs.scrollTop = 0;
+    songs.onclick = null;
+    if (!panel.open) panel.showModal();
+    const remote = await searchArtist(provider, track.album).catch(() => []);
+    if (!panel.open || token !== artistRevision) return;
+    const found = new Map();
+    for (const item of [track, ...remote, ...S.tracks, ...plItems()]) {
+      const id = idOf(item);
+      if (!usable(item) || sourceOf(id) !== provider || found.has(id)) continue;
+      const match = track.albumId && item.albumId ? String(track.albumId) === String(item.albumId)
+        : item.album?.trim().toLowerCase() === track.album.trim().toLowerCase() &&
+          artistKey(track) === artistKey(item) && (!item.year || !track.year || String(item.year) === String(track.year));
+      if (match) found.set(id, item);
+    }
+    const number = t => {
+      const n = Number(String(t.trackNumber || t.trackNo || '').split('/')[0]);
+      return Number.isInteger(n) && n > 0 ? n : Infinity;
+    };
+    const rows = [...found.values()].sort((a,b) => number(a) - number(b));
+    const seconds = Math.floor(rows.reduce((sum, t) => sum + Number(t.durationSec || t.duration || 0), 0));
+    $('#artistCategory').textContent = [track.artist, track.year, rows.length + ' 首',
+      seconds > 0 && Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒'].filter(Boolean).join(' · ');
+    renderSongs(panel, songs, play, rows, true);
+  }
+
+  function renderSongs(panel, songs, play, rows, album = false) {
     if (!rows.length) { songs.textContent = '暂无可播放的歌曲'; return; }
-    const start = index => {
+    const start = (index, list = rows) => {
       panel.close();
       closePops();
       restore(false);
-      S.settings.playlist = rows.map(plToItem);
+      S.settings.playlist = list.map(plToItem);
       plSave();
       rebuildQueue();
       renderPl();
@@ -354,12 +403,31 @@ window.PersonalMusic = (() => {
     };
     play.hidden = false;
     play.onclick = () => start(0);
+    if (album) {
+      $('#albumActions').hidden = false;
+      $('#albumShuffle').onclick = () => {
+        const list = rows.slice();
+        for (let i = list.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [list[i], list[j]] = [list[j], list[i]];
+        }
+        start(0, list);
+      };
+      $('#albumEnqueue').onclick = () => {
+        const current = plItems(), queued = new Set(current.map(t => t.id));
+        const added = rows.map(plToItem).filter(t => t.id && !queued.has(t.id));
+        if (!added.length) return toast('歌曲已在播放队列中');
+        cancelStart();
+        plCommitOrder([...current, ...added]);
+        toast('已加入队列，共 ' + added.length + ' 首');
+      };
+    }
     function draw() {
       songs.innerHTML = rows.map((t,i) => {
         const liked = S.favSet.has(favoriteId(idOf(t)));
         return '<div class="artist-row' + (curTrack()?.path === idOf(t) ? ' current' : '') + '" data-track="' + i + '">' +
           '<button class="artist-song" data-operation="play"><span>' + esc(t.title) + '</span><small>' +
-          esc(t.album || t.artist) + '</small></button><button class="ghost mini' + (liked ? ' liked' : '') +
+          esc(album ? t.artist || '' : t.album || t.artist) + '</small></button><button class="ghost mini' + (liked ? ' liked' : '') +
           '" aria-label="' + (liked ? '取消红心' : '添加红心') + '" data-operation="like">' + (liked ? '♥' : '♡') + '</button>' +
           '<button class="ghost mini" data-operation="next" title="下一首播放">下一首</button>' +
           '<button class="ghost mini" data-operation="add" title="加入队列" aria-label="加入队列">＋</button></div>';
@@ -430,13 +498,10 @@ window.PersonalMusic = (() => {
     };
     $('#artistClose').onclick = () => $('#artistPanel').close();
     $('#artistPanel').onclose = () => { if (!$('#artistPanel').open) artistRevision++; };
-    $('#npA').onclick = () => showArtist(curTrack());
-    $('#npA').onkeydown = e => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
-        void showArtist(curTrack());
-      }
+    $('#npA').onclick = e => {
+      const target = e.target.closest('[data-detail]');
+      if (target?.dataset.detail === 'album') void showAlbum(curTrack());
+      else if (target) void showArtist(curTrack());
     };
   }
 
@@ -449,7 +514,7 @@ window.PersonalMusic = (() => {
     else cancelStart();
   }
 
-  return { bind, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, accountChanged,
+  return { bind, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, showAlbum, accountChanged,
     manualItem, replaceQueue: () => restore(false),
     get active() { return !!saved; },
     settings: () => saved ? { ...S.settings, playlist: saved.playlist, playPos: saved.playPos, playMode: saved.playMode } : S.settings };

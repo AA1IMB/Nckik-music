@@ -254,6 +254,7 @@ class MainViewModel(
     private var appUpdateDownload: Job? = null
     private var queueRequest: Job? = null
     internal val radio by lazy { RadioSession(this, playback, store, viewModelScope) }
+    internal val albumTrack = MutableStateFlow<LocalTrack?>(null)
     internal val artistTrack = MutableStateFlow<LocalTrack?>(null)
     internal fun filterStats(tracks: Set<String>, sources: Set<String>) {
         mutableState.update { it.copy(hiddenStatsTracks = tracks, hiddenStatsSources = sources) }
@@ -264,6 +265,16 @@ class MainViewModel(
         return tracks.associate { it.id to (counts[store.portableStatsKey(it)] ?: 0) }
     }
     internal fun showArtist(track: LocalTrack) { artistTrack.value = track }
+    internal fun enqueueAll(tracks: List<LocalTrack>) {
+        val queued = playback.state.value.queue.mapTo(hashSetOf()) { it.id }
+        val items = playablePlaylist(tracks).filter { queued.add(it.id) }.map { it.copy(radioItem = false) }
+        if (items.isEmpty()) return notify("歌曲已在播放队列中")
+        radio.cancelStart()
+        if (!playback.insertTracks(items)) return notify("播放服务尚未连接")
+        items.forEach { radio.keep(it.id) }
+        notify("已加入队列，共 ${items.size} 首")
+    }
+
     internal fun enqueue(track: LocalTrack, next: Boolean) {
         radio.cancelStart()
         val state = playback.state.value

@@ -1948,6 +1948,14 @@ body.cover-paused #cover.has-art { scale: .94; }
 /* 音频包络已平滑，逐帧更新的阴影无需额外延迟。 */
 body.rhy-ambient #cover { transition-property: scale, opacity; }
 body.low-motion #cover { transition: none; }
+#npA { display: flex; align-items: baseline; }
+#npDivider { white-space: pre; }
+#npA button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+#npA button:hover, #npA button:focus-visible { color: var(--fg); text-decoration: underline; }
+#albumActions:not([hidden]) { display: flex; gap: 8px; }
+#albumActions button { flex: 1; }
+#artistPanel.album-detail #artistAvatar { border-radius: 12px; }
+#artistPanel.album-detail #artistCategory { font-size: 13px; color: var(--fg2); overflow-wrap: anywhere; }
 #npA.artist-link, .pl-a[data-artist-row] { cursor: pointer; }
 #npA.artist-link:hover, .pl-a[data-artist-row]:hover { color: var(--fg); text-decoration: underline; }
 #radioQueue[hidden], #artistPlay[hidden], #radioSourceRow[hidden] { display: none; }

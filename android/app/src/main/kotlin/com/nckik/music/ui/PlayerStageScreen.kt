@@ -232,7 +232,8 @@ fun PlayerStageScreen(
     var trackMenuOpen by remember { mutableStateOf(false) }
     val overlayVisible = overlay != null || lyricMatch != null
     val artistTrack by viewModel.artistTrack.collectAsState()
-    val anyPopupVisible = artistTrack != null || overlayVisible || trackMenuOpen || addingTrack != null ||
+    val albumTrack by viewModel.albumTrack.collectAsState()
+    val anyPopupVisible = albumTrack != null || artistTrack != null || overlayVisible || trackMenuOpen || addingTrack != null ||
         editingTags != null || playlistDetail != null || loginSource != null || state.importPreview != null
     val playerProgress = animateFloatAsState(
         targetValue = if (playerExpanded) 1f else 0f,
@@ -588,6 +589,9 @@ fun PlayerStageScreen(
             QrLoginDialog(source, viewModel, onDismiss = closeLogin, onWebLogin = { useBilibiliWebLogin = true })
         }
         else -> Unit
+    }
+    albumTrack?.let { selected ->
+        com.nckik.music.ui.sheets.AlbumSheet(selected, state, viewModel) { viewModel.albumTrack.value = null }
     }
     artistTrack?.let { selected ->
         com.nckik.music.ui.sheets.ArtistSheet(selected, state, viewModel) { viewModel.artistTrack.value = null }
@@ -1408,6 +1412,10 @@ private fun TrackMenu(
                 if (track.artist.isNotBlank()) GlassDropdownMenuItem("查看歌手") {
                     expanded = false
                     viewModel.showArtist(track)
+                }
+                if (track.album.isNotBlank()) GlassDropdownMenuItem("查看专辑") {
+                    expanded = false
+                    viewModel.albumTrack.value = track
                 }
                 GlassDropdownMenuItem("添加到歌单") {
                     expanded = false

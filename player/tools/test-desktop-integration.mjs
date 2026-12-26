@@ -248,7 +248,8 @@ function radioContext(extra = {}, localStorage) {
     statsUi: { hiddenSources: new Set(), hiddenTracks: new Set() }, currentStatsStore: () => ({ events: [] }),
     favoriteId: id => id, esc: s => s, plItems: () => S.settings.playlist,
     curTrack: () => S.q[S.i], queueIndexOf: id => S.q.findIndex(t => t.id === id),
-    plToItem: t => ({ ...t, id: t.path }), syncModeBtn: noop, plSave: noop, renderPl: noop,
+    plCommitOrder: items => { S.settings.playlist = items; },
+    plToItem: t => ({ ...t, id: t.path || t.id }), syncModeBtn: noop, plSave: noop, renderPl: noop,
     clearGaplessQueue: noop, restorePos: () => calls.push('恢复'), saveSettings: noop,
     rebuildQueue: () => { S.q = S.settings.playlist; },
     playAt: (i, opts) => { S.i = i; calls.push([S.q[i].id, opts?.seekTo]); }, toast: noop
@@ -258,6 +259,18 @@ function radioContext(extra = {}, localStorage) {
   app.bind();
   return { app, S, $, calls };
 }
+
+test('专辑区分同名版本，按音轨排序，整张入队可重复点击', async () => {
+  const { app, S, $ } = radioContext();
+  const seed = { path: 'b', title: '第二首', artist: '甲', album: '海', trackNumber: '2/10', year: 2024, duration: 60 };
+  S.tracks = [seed, { ...seed, path: 'a', trackNumber: '1', title: '第一首' },
+    { ...seed, path: 'c', artist: '乙' }, { ...seed, path: 'd', year: 2010 }, { ...seed, path: 'e', isTrial: true }];
+  await app.showAlbum(seed);
+  assert.equal($('#artistCategory').textContent, '甲 · 2024 · 2 首 · 2 分 0 秒');
+  $('#albumEnqueue').onclick();
+  $('#albumEnqueue').onclick();
+  assert.deepEqual(Array.from(S.settings.playlist, t => t.id), ['原队列', 'a', 'b']);
+});
 
 test('电台偏好切换保留探索比例，当前歌手的反馈可撤销', async () => {
   const { app, S, $ } = radioContext({ neDaily: async () => ({ tracks: [{ path: 'ne:13', artist: '甲' }] }) });

@@ -56,7 +56,6 @@ internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewMode
         var hot by remember(track, person, revision) { mutableStateOf(false) }
         var songs by remember(track, person, revision) { mutableStateOf<List<LocalTrack>?>(null) }
         var ranked by remember(name) { mutableStateOf(false) }
-        val favoriteIds = remember(state.userLists) { state.userLists.rows("favorites").map { it.text("id") }.toSet() }
         LaunchedEffect(track, person, revision) {
             if (name == null) return@LaunchedEffect
             val provider = MusicSourceId.entries.find { it.id == source && source != "local" }
@@ -118,32 +117,41 @@ internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewMode
                     }
                 }
                 if (rows.isEmpty()) Text(if (songs == null) "正在加载…" else "暂无可播放的歌曲")
-                SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    items(rows.size, key = { rows[it].id }) { i ->
-                        val item = rows[i]
-                        val favorite = item.id in favoriteIds
-                        var expanded by remember { mutableStateOf(false) }
-                        Row(Modifier.fillMaxWidth().trackHighlight(item.id == state.playback.currentTrack?.id)
-                            .clickable { vm.playTrackInQueue(rows, i); close() }.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            TrackCover(item)
-                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(item.album.ifBlank { item.artist }, color = tokens.ctl, maxLines = 1,
-                                    style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = { vm.toggleFavorite(item) }) {
-                                Icon(if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
-                                    if (favorite) "取消红心" else "添加红心", tint = if (favorite) tokens.acInk else tokens.ctl)
-                            }
-                            Box {
-                                IconButton(onClick = { expanded = true }) { Icon(NckikIcons.More, "曲目操作") }
-                                GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                                    GlassDropdownMenuItem("下一首播放") { expanded = false; vm.enqueue(item, true) }
-                                    GlassDropdownMenuItem("加入队列") { expanded = false; vm.enqueue(item, false) }
-                                }
-                            }
-                        }
+                DetailSongs(rows, state, vm, close)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ColumnScope.DetailSongs(
+    rows: List<LocalTrack>, state: MainUiState, vm: MainViewModel, close: () -> Unit, album: Boolean = false,
+) {
+    val tokens = LocalNckikTheme.current
+    val favoriteIds = remember(state.userLists) { state.userLists.rows("favorites").map { it.text("id") }.toSet() }
+    SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        items(rows.size, key = { rows[it].id }) { i ->
+            val item = rows[i]
+            val favorite = item.id in favoriteIds
+            var expanded by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().trackHighlight(item.id == state.playback.currentTrack?.id)
+                .clickable { vm.playTrackInQueue(rows, i); close() }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                TrackCover(item)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (album) item.artist else item.album.ifBlank { item.artist }, color = tokens.ctl, maxLines = 1,
+                        style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { vm.toggleFavorite(item) }) {
+                    Icon(if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
+                        if (favorite) "取消红心" else "添加红心", tint = if (favorite) tokens.acInk else tokens.ctl)
+                }
+                Box {
+                    IconButton(onClick = { expanded = true }) { Icon(NckikIcons.More, "曲目操作") }
+                    GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        GlassDropdownMenuItem("下一首播放") { expanded = false; vm.enqueue(item, true) }
+                        GlassDropdownMenuItem("加入队列") { expanded = false; vm.enqueue(item, false) }
                     }
                 }
             }

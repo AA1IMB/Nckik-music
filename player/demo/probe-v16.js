@@ -41,7 +41,7 @@ const fontSamples = {
 const sections = ['secTheme', 'secPlay', 'secAudio', 'secLyrics', 'secLibrary', 'secAcc', 'secLink', 'secCache', 'secAbout'];
 const stageButtons = [
   'btnLib', 'btnIdn', 'btnSet', 'btnMini', 'wFs', 'wMin', 'wMax', 'wClose',
-  'btnLyrEmptyMatch', 'btnLyrMinus', 'btnLyrReset', 'btnLyrPlus', 'btnLyrMatch',
+  'npArtist', 'npAlbum', 'btnLyrEmptyMatch', 'btnLyrMinus', 'btnLyrReset', 'btnLyrPlus', 'btnLyrMatch',
   'btnPl', 'btnMode', 'btnPrev', 'btnPlay', 'btnNext', 'btnVol', 'btnFmt', 'btnDev'
 ];
 const errors = [], telemetryCalls = [];
@@ -150,7 +150,7 @@ function prepare() {
 }
 
 function prepareFiles() {
-  track = { path: file('离线探针.wav'), title: '离线探针', artist: '本机', duration: 24, source: 'local' };
+  track = { path: file('离线探针.wav'), title: '离线探针', artist: '本机', album: '测试专辑', duration: 24, source: 'local' };
   fs.writeFileSync(track.path, wave());
   fs.writeFileSync(track.path.replace(/\.wav$/, '.lrc'), '[00:00.00]离线测试歌词\n[00:03.00]下一句\n');
   photo = file('本机背景.png');
@@ -183,6 +183,9 @@ async function probeLayout() {
   const buttons = await js(`$$('.bar button, .stage button, .ctrl button').map(el => el.id)`);
   check('主界面按钮清单与本地曲库入口符合基线', isDeepStrictEqual(buttons, stageButtons)
     && await js("plSources()[0].name === '本地曲库'"), buttons);
+  await click('#npAlbum');
+  check('专辑面板显示当前专辑和可用音轨', await js("$('#artistPanel').open && $('#artistName').textContent === '测试专辑' && $('#artistSongs .artist-row') !== null"));
+  await click('#artistClose');
   await click('#btnSet');
   check('侧栏九个分区', isDeepStrictEqual(await js("$$('#setNav button[data-sec]').map(el => el.dataset.sec)"), sections));
   for (const id of sections) {

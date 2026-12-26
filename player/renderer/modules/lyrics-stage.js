@@ -827,14 +827,15 @@ function durationText(t) {
 
 function paintMeta() {
   const k = curTrack();
-  const artistLine = $('#npA');
-  artistLine.classList.toggle('artist-link', !!k?.artist);
-  artistLine.tabIndex = k?.artist ? 0 : -1;
-  if (k?.artist) artistLine.setAttribute('role', 'button'); else artistLine.removeAttribute('role');
+  const artist = k?.artist?.trim(), album = k?.album?.trim();
+  $('#npArtist').textContent = artist || '';
+  $('#npArtist').hidden = !artist;
+  $('#npAlbum').textContent = album || '';
+  $('#npAlbum').hidden = !album;
+  $('#npDivider').textContent = artist && album ? ' · ' : k && !artist && !album ? '未知艺人' : '';
   const cover = $('#cover'), img = $('#coverImg');
   if (!k) {
     $('#npT').textContent = '未播放';
-    $('#npA').textContent = '';
     $('#npF').textContent = '';
     $('#btnPl').title = '播放列表';
     cover.classList.add('empty', 'onboard');
@@ -846,8 +847,6 @@ function paintMeta() {
   }
   cover.classList.remove('onboard');
   $('#npT').textContent = k.title || '未知曲目';
-  $('#npA').textContent = [k.artist, k.album].filter(Boolean).join(' · ') || '未知艺人';
-
   const playing = playbackTrackOf(k);
   const hiRes = playing.level === 'hires' ||
     (!playing.level && !playing.downgraded && window.NckikCore.libraryIndex?.isHiResTrack(playing));
