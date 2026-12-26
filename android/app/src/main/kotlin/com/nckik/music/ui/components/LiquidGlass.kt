@@ -431,7 +431,9 @@ internal fun Modifier.renderGlass(
     val liquid = tokens.isLiquidGlass
     val frost = glassSpec(level, false)
     val strong = level == GlassLevel.Floating || level == GlassLevel.Sheet || level == GlassLevel.Elevated
-    val shaders = if (Build.VERSION.SDK_INT >= 33 && strong && liquid && !tokens.lowMotion) {
+    val shaders = if (Build.VERSION.SDK_INT >= 33 && liquid && !tokens.lowMotion &&
+        (strong || (level == GlassLevel.Control && backdrop != null && spec.amount > 0.dp))
+    ) {
         remember { LiquidShaders() }
     } else null
     val shade = Color.Black.copy(alpha = spec.shadowAlpha)

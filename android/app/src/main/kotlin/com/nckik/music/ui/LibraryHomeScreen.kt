@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -124,7 +125,7 @@ import com.nckik.music.ui.components.rememberGlassBackdrop
 import com.nckik.music.ui.sheets.AddToPlaylistDialog
 import com.nckik.music.ui.sheets.LibraryTrackRow
 import com.nckik.music.ui.sheets.PlayAllButton
-import com.nckik.music.ui.theme.LocalGlassBlend
+import androidx.compose.foundation.layout.offset
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.MiniPlayerMetrics
 import com.nckik.music.ui.theme.NckikIcons
@@ -331,19 +332,13 @@ internal fun LibraryHomeScreen(
     }
 }
 
-// 只为文字所在的内侧增加衬色，保留外缘折射和两个胶囊间的原始列表像素。
+// 只在字形周围补足对比度，让两个胶囊的中部保持通透。
 @Composable
-private fun Modifier.libraryGlassInk(): Modifier {
+private fun dockShadow(): Shadow? {
     val tokens = LocalNckikTheme.current
-    val blend = LocalGlassBlend.current
-    if (!tokens.isLiquidGlass || tokens.lowMotion) return this
-    return drawWithCache {
-        val opacity = (if (tokens.isDark) .42f else .36f) + (.65f - tokens.liquidLevel / 100f) * .22f
-        val tone = tokens.base.copy(alpha = opacity)
-        val wash = Brush.verticalGradient(
-            0f to Color.Transparent, .22f to tone, .78f to tone, 1f to Color.Transparent,
-        )
-        onDrawBehind { drawRect(wash, alpha = blend?.progress?.value ?: 1f) }
+    if (!tokens.isLiquidGlass || tokens.lowMotion) return null
+    return with(LocalDensity.current) {
+        Shadow(tokens.base.copy(alpha = .75f), Offset(0f, .5.dp.toPx()), 2.dp.toPx())
     }
 }
 
@@ -388,7 +383,7 @@ private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clea
         BoxWithConstraints(
             Modifier.fillMaxWidth().height(MiniPlayerMetrics.sourceHeight)
                 .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
-                .libraryGlassInk().padding(NckikSpacing.xxs).selectableGroup()
+                .padding(NckikSpacing.xxs).selectableGroup()
                 .pointerInput(pager, haptic) {
                     fun rawSlot(x: Float) = x * sourceLabels.size / size.width - .5f
                     var grabOffset = 0f
@@ -420,16 +415,19 @@ private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clea
             val light = rimTint.copy(alpha = (if (tokens.isDark) .36f else .22f) + lift * .20f)
             val rim = if (tokens.isLiquidGlass) Brush.linearGradient(listOf(light, Color.Transparent, light.copy(.23f)))
                 else Brush.verticalGradient(listOf(light, Color.Transparent))
-            Box(Modifier.width(slotWidth).fillMaxHeight().graphicsLayer {
-                translationX = slotWidth.toPx() * position
-                scaleX = 1f + .05f * lift
-                scaleY = 1f + .055f * lift
-                translationY = -1.5.dp.toPx() * lift
-            }.then(
-                if (tokens.isLiquidGlass && !tokens.lowMotion && lift > .01f)
+            // 让布局坐标跟随手势和松手动画，透镜始终从当前位置读取列表的实时绘制节点。
+            val liveLens = tokens.isLiquidGlass && !tokens.lowMotion && backdrop != null &&
+                android.os.Build.VERSION.SDK_INT >= 31
+            Box(Modifier.width(slotWidth).fillMaxHeight()
+                .offset(x = slotWidth * position, y = (-1.5).dp * lift)
+                .graphicsLayer {
+                    scaleX = 1f + .05f * lift
+                    scaleY = 1f + .055f * lift
+                }.then(
+                if (liveLens)
                     Modifier.glassSurface(shape, Color.Transparent, level = GlassLevel.Control, backdrop = backdrop)
                 else Modifier
-            ).clip(shape).background(tokens.panel.copy(alpha = if (tokens.isLiquidGlass) .48f - lift * .24f else .82f))
+            ).clip(shape).background(tokens.panel.copy(alpha = if (tokens.isLiquidGlass) .24f - lift * .14f else .82f))
                 .background(if (tokens.isLiquidGlass) Brush.linearGradient(listOf(Color.White.copy(if (tokens.isDark) .19f else .34f),
                     Color.Transparent, tokens.ac.copy(.12f), Color.White.copy(.1f)))
                     else Brush.verticalGradient(listOf(Color.White.copy(if (tokens.isDark) .08f else .22f), Color.Transparent)))
@@ -437,7 +435,7 @@ private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clea
             Row(Modifier.fillMaxSize()) {
                 sourceLabels.forEachIndexed { index, label ->
                     val weight = sourceWeight(position, index)
-                    val ink = lerp(tokens.fg.copy(alpha = .94f), tokens.acInk, weight)
+                    val ink = lerp(tokens.fg.copy(alpha = .94f), if (liveLens) tokens.fg else tokens.acInk, weight)
                     Column(
                         Modifier.weight(1f).fillMaxHeight().clip(shape)
                             .selectable(position.roundToInt() == index, remember { MutableInteractionSource() },
@@ -446,7 +444,7 @@ private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clea
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(sourceIcons[index], null, Modifier.size(22.dp), tint = ink)
-                        Text(label, color = ink, style = MaterialTheme.typography.labelSmall,
+                        Text(label, color = ink, style = MaterialTheme.typography.labelSmall.copy(shadow = dockShadow()),
                             fontWeight = if (weight > .5f) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -808,7 +806,6 @@ private fun FloatingMiniPlayer(
             Modifier.fillMaxWidth().height(MiniPlayerMetrics.height)
                 .interactiveGlass(shape, source)
                 .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
-                .libraryGlassInk()
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -878,10 +875,10 @@ private fun FloatingMiniPlayer(
                     else Icon(NckikIcons.MusicNote, null, tint = tokens.acInk)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(track?.title?.ifBlank { "未知曲目" } ?: "未播放", style = MaterialTheme.typography.titleSmall,
+                    Text(track?.title?.ifBlank { "未知曲目" } ?: "未播放", style = MaterialTheme.typography.titleSmall.copy(shadow = dockShadow()),
                         fontWeight = FontWeight.SemiBold, color = tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (track == null) "上滑打开播放页" else track.artist.ifBlank { "未知艺人" },
-                        style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = dockShadow()), color = tokens.fg.copy(alpha = .82f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val playing = playback.playWhenReady
