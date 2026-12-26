@@ -81,6 +81,7 @@ function buildStatsReport(overrides = {}) {
     tzOffsetMin: statsTzOffsetMin(),
     hiddenTracks: [...statsUi.hiddenTracks],
     hiddenSources: [...statsUi.hiddenSources],
+    includeInsights: true,
     topLimit: overrides.topLimit ?? 12
   });
 }
@@ -1088,6 +1089,24 @@ function renderDashboardPane(report) {
     badgesEl.innerHTML = report.badges.length
       ? report.badges.map(b => `<div class="stats-badge"><strong>${esc(b.title)}</strong><span>${esc(b.subtitle)}</span></div>`).join('')
       : '';
+  }
+
+  const deviceCard = $('#statsDevices');
+  if (deviceCard) {
+    const info = report.insights;
+    deviceCard.hidden = !info || !report.totalSec;
+    if (!deviceCard.hidden) {
+      const duration = statsCore.formatDurationText;
+      const labels = { windows: 'Windows', android: 'Android', other: '其他设备' };
+      $('#statsDeviceList').innerHTML = Object.entries(labels).filter(([id]) => info.devices[id]).map(([id, name]) => {
+        const sec = info.devices[id], pct = sec * 100 / report.totalSec;
+        return `<div class="stats-src-row">
+          <div class="stats-src-head"><span>${name}</span><small>${esc(duration(sec))} · ${Math.round(pct)}%</small></div>
+          <div class="stats-bar"><i style="width:${pct}%;background:var(--acInk)"></i></div>
+        </div>`;
+      }).join('');
+      $('#statsDailySummary').textContent = `活跃日平均 ${duration(Math.round(report.totalSec / report.activeDays))} · 单次平均 ${duration(Math.round(report.totalSec / report.totalPlays))} · 听得最久 ${info.peakDate}（${duration(info.peakSec)}）`;
+    }
   }
 
   // 音源分布

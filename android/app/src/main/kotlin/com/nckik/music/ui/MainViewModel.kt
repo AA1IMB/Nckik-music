@@ -592,7 +592,9 @@ class MainViewModel(
             val tracks = io {
                 val saf = scanner.scanSafFolders(application, folders)
                 val media = if (hasPermission) scanner.scanMediaStore(application) else emptyList()
-                (saf + media).distinctBy { it.id }.map { track ->
+                val importedAt = System.currentTimeMillis()
+                (saf + media).distinctBy { it.id }.map { scanned ->
+                    val track = scanned.copy(libraryAddedAt = cached[scanned.id]?.libraryAddedAt ?: importedAt)
                     val old = cached[track.id]
                     if (old?.replayGain != null && old.fileSize == track.fileSize &&
                         (track.replayGain == null || old.localGainOnly)) {

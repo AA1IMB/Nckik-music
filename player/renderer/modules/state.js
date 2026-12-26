@@ -338,6 +338,7 @@ function addTrack(t) {
   const i = S.tracks.findIndex(x => x.path === t.path);
   if (i >= 0) return i;
   trackSearchKey(t);
+  if (!t.libraryAddedAt) t.libraryAddedAt = Date.now();
   S.tracks.push(t);
   S.libIndex.set(t.path, t);        // 队列靠这张表解析曲目，新加的必须立刻可用
   S.libPosIndex.set(t.path, S.tracks.length - 1);

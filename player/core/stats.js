@@ -427,7 +427,7 @@
     hiddenTracks = [],
     hiddenSources = [],
     year = null,
-    topLimit = 10
+    topLimit = 10, includeInsights = false
   } = {}) {
     const cleanRange = RANGES.includes(range) ? range : 'all';
     const limit = Number.isInteger(topLimit) && topLimit > 0 ? Math.min(50, topLimit) : 10;
@@ -555,6 +555,18 @@
       }
     }
 
+    // 复用已去重、已筛选的记录，避免跨设备同步后重复累计。
+    let insights;
+    if (includeInsights) {
+      const devices = {};
+      for (const ev of events) devices[ev.device] = (devices[ev.device] || 0) + ev.listenedSec;
+      let peak = null, peakSec = 0;
+      for (const [day, { sec }] of dayTotals) {
+        if (sec > peakSec || (sec === peakSec && day > peak)) { peak = day; peakSec = sec; }
+      }
+      const date = peak === null ? null : civilFromDays(peak);
+      insights = { devices, peakSec, peakDate: date && formatDateKey(date.year, date.month, date.day) };
+    }
     const daySet = new Set(dayTotals.keys());
     const { currentStreak, longestStreak } = computeStreaks(daySet, nowParts.dayIndex);
 
@@ -638,6 +650,7 @@
       year: targetYear,
       totalPlays,
       totalSec,
+      ...(includeInsights ? { insights } : {}),
       uniqueTracks: trackMap.size,
       uniqueArtists: artistMap.size,
       uniqueAlbums: albumMap.size,

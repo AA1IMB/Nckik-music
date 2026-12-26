@@ -613,7 +613,13 @@ object ListeningStats {
         val tracks: HashSet<String> = HashSet(),
     )
 
-    fun aggregateStats(rawEvents: Iterable<PlayEvent>, options: FilterOptions = FilterOptions()): StatsReport {
+    data class Insights(val devices: Map<String, Long>, val peakDate: String?, val peakSec: Long)
+    data class Dashboard(val report: StatsReport, val insights: Insights)
+
+    fun aggregateStats(rawEvents: Iterable<PlayEvent>, options: FilterOptions = FilterOptions()): StatsReport =
+        dashboard(rawEvents, options).report
+
+    fun dashboard(rawEvents: Iterable<PlayEvent>, options: FilterOptions = FilterOptions()): Dashboard {
         val cleanRange = if (options.range in RANGES) options.range else "all"
         val limit = if (options.topLimit > 0) min(50, options.topLimit) else 10
         val allNormalized = dedupeEvents(rawEvents, MAX_EVENTS)
@@ -644,6 +650,7 @@ object ListeningStats {
 
         val dayPlays = HashMap<Long, Int>()
         val daySec = HashMap<Long, Long>()
+        val devices = mutableMapOf<String, Long>()
         val sourcePlays = HashMap<String, Int>()
         val sourceSec = HashMap<String, Long>()
         val trackMap = LinkedHashMap<String, MutableTrack>()
@@ -673,6 +680,7 @@ object ListeningStats {
             monthSec[parts.month - 1] += ev.listenedSec
 
             dayPlays[parts.dayIndex] = (dayPlays[parts.dayIndex] ?: 0) + 1
+            devices[ev.device] = (devices[ev.device] ?: 0L) + ev.listenedSec
             daySec[parts.dayIndex] = (daySec[parts.dayIndex] ?: 0L) + ev.listenedSec
             sourcePlays[ev.source] = (sourcePlays[ev.source] ?: 0) + 1
             sourceSec[ev.source] = (sourceSec[ev.source] ?: 0L) + ev.listenedSec
@@ -801,7 +809,7 @@ object ListeningStats {
             hourly, sources, topTracks, longestStreak,
         )
 
-        return StatsReport(
+        val report = StatsReport(
             range = cleanRange,
             year = targetYear,
             totalPlays = totalPlays,
@@ -832,6 +840,12 @@ object ListeningStats {
             badges = badges,
             persona = persona,
         )
+        val peak = daySec.maxWithOrNull(compareBy<Map.Entry<Long, Long>> { it.value }.thenBy { it.key })
+        val date = peak?.let {
+            val (year, month, day) = civilFromDays(it.key)
+            formatDateKey(year, month, day)
+        }
+        return Dashboard(report, Insights(devices, date, peak?.value ?: 0L))
     }
 
     fun formatDurationText(sec: Long): String {

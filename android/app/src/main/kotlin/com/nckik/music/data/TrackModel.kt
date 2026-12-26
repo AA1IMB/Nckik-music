@@ -72,6 +72,7 @@ data class LocalTrack(
     val tagRevision: Long = 0,
     val localGainOnly: Boolean = false,
     val radioItem: Boolean = false,
+    val libraryAddedAt: Long = 0,
 ) {
     val isOnline: Boolean
         get() = sourceId != "local" || id.trackSourceId() != "local"

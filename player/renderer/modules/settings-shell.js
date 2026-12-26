@@ -510,6 +510,7 @@ function mergeTracks(scanned, opt = {}) {
     if (!t || !t.path || known.has(t.path)) continue;
     known.add(t.path);
     delete t.cover;                 // 扫描结果不带封面，这里再兜一次底
+    t.libraryAddedAt = Date.now();
     S.tracks.push(t);
     added++;
   }
@@ -606,6 +607,7 @@ function applyLocalLibraryChanges(tracks, removedPaths = [], baseline = null) {
     const existing = local.get(key);
     if (!existing) {
       const track = stripHeavy(incoming);
+      track.libraryAddedAt = Date.now();
       S.tracks.push(track);
       local.set(key, track);
       changed.set(key, track);

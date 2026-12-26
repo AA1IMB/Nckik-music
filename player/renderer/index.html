@@ -326,7 +326,7 @@
       <input id="q" placeholder="搜索曲名 / 艺人 / 专辑">
     </div>
     <nav id="localViews" aria-label="本地曲库视图" hidden>
-      <button data-view="songs">歌曲</button><button data-view="albums">专辑</button><button data-view="artists">歌手</button><button data-view="folders">文件夹</button><button data-view="hires">Hi-Res</button>
+      <button data-view="songs">歌曲</button><button data-view="albums">专辑</button><button data-view="artists">歌手</button><button data-view="folders">文件夹</button><button data-view="hires">Hi-Res</button><button data-view="smart">智能</button>
     </nav>
     <div class="dr-actions" id="localActions">
       <button class="ghost" id="btnAddFiles" title="导入文件 (Ctrl+O)">导入文件</button>
@@ -1087,6 +1087,11 @@
         <div class="stats-kpi"><span>有效播放</span><strong id="stTotalPlays">0 次</strong><small id="stPlaysSub">活跃 0 天</small></div>
         <div class="stats-kpi"><span>连续听歌</span><strong id="stStreak">0 天</strong><small id="stStreakSub">最长 0 天</small></div>
         <div class="stats-kpi"><span>Hi-Res 占比</span><strong id="stHiRes">0%</strong><small id="stHiResSub">无损 0%</small></div>
+      </div>
+      <div class="stats-card" id="statsDevices" hidden>
+        <div class="stats-card-title">设备时长</div>
+        <div id="statsDeviceList"></div>
+        <small id="statsDailySummary"></small>
       </div>
       <div class="stats-charts-grid">
         <div class="stats-card">

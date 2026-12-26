@@ -140,3 +140,34 @@ test('音译和译文独立保留', () => {
   assert.equal(line.tr, '译文');
   assert.equal(line.roma, 'jia');
 });
+
+test('智能歌单按本地记录、标签和新增日期分组，尊重隐私筛选', () => {
+  const { smartTracks } = require('../core/library-index');
+  const now = Date.UTC(2025, 0, 1);
+  const a = { path: 'a', title: 'ABC', artist: '歌手', album: '专辑', duration: 120 };
+  const b = { ...a, path: 'b', title: 'B', album: '', libraryAddedAt: now };
+  const tracks = [a, b, { ...b, path: 'ne:1' }];
+  const e = { ...a, title: 'abc', trackKey: 'local:a', playedAt: now - 31 * 86400000, source: 'local' };
+  const group = (mode, options) => smartTracks(tracks, [e], mode, { now, ...options });
+  for (const id of ['top', 'rediscover']) assert.deepEqual(group(id), [a]);
+  for (const id of ['added', 'unplayed', 'tags']) assert.deepEqual(group(id), [b]);
+  const copy = { ...a, path: 'c' };
+  assert.deepEqual(smartTracks([...tracks, copy], [], 'duplicates'), [a, copy]);
+  assert.deepEqual(group('top', { hiddenTracks: [e.trackKey] }), []);
+  assert.deepEqual(group('unplayed', { hiddenSources: ['local'] }), []);
+  const all = Array.from({ length: 55 }, (_, i) => ({ ...a, title: String(i) }));
+  assert.equal(smartTracks(all, all.map(t => ({ ...e, title: t.title })), 'top', { now }).length, 50);
+});
+
+test('按设备汇总只统计筛选后的唯一记录，最长听歌日按本地时间计算', () => {
+  const { aggregateStats } = require('../core/stats');
+  const nowMs = Date.UTC(2025, 0, 1);
+  const a = { id: 'event1234', title: 'abc', trackKey: 'local:a', playedAt: nowMs - 31 * 86400000,
+    source: 'local', device: 'android', listenedSec: 60, durationSec: 120 };
+  const b = { ...a, id: 'event5678', trackKey: 'local:b', device: 'windows', playedAt: nowMs - 60000, listenedSec: 90 };
+  const report = options => aggregateStats([a, b, b], { nowMs, tzOffsetMin: 480, includeInsights: true, ...options });
+  assert.equal(report().totalSec, 150);
+  assert.deepEqual(report().insights, { devices: { windows: 90, android: 60 }, peakDate: '2025-01-01', peakSec: 90 });
+  assert.deepEqual(report({ hiddenTracks: [b.trackKey] }).insights.devices, { android: 60 });
+  assert.equal(report({ hiddenSources: ['local'] }).insights.peakDate, null);
+});

@@ -134,8 +134,8 @@ fun StatsReportSheet(
     val effectiveYear = if (selectedYear in availableYears) selectedYear else availableYears.first()
     val nowMs = remember(statsStore.updatedAt) { System.currentTimeMillis() }
 
-    val report = remember(statsStore.events, range, effectiveYear, hiddenTracks, hiddenSources, tzOffsetMin, nowMs) {
-        ListeningStats.aggregateStats(
+    val (report, insights) = remember(statsStore.events, range, effectiveYear, hiddenTracks, hiddenSources, tzOffsetMin, nowMs) {
+        ListeningStats.dashboard(
             statsStore.events,
             ListeningStats.FilterOptions(
                 range = range,
@@ -257,6 +257,7 @@ fun StatsReportSheet(
 
                 if (tab == StatsSheetTab.Dashboard) {
                     DashboardContent(
+                        insights = insights,
                         report = report,
                         rankTab = rankTab,
                         onRankTab = { rankTab = it },
@@ -325,6 +326,7 @@ fun StatsReportSheet(
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun DashboardContent(
+    insights: ListeningStats.Insights,
     report: ListeningStats.StatsReport,
     rankTab: StatsRankTab,
     onRankTab: (StatsRankTab) -> Unit,
@@ -373,6 +375,29 @@ private fun DashboardContent(
         KpiCard("连续听歌", "${report.currentStreak} 天", "最长 ${report.longestStreak} 天", Modifier.weight(1f))
         KpiCard("Hi-Res 占比", "${(report.hiResRatio * 100.0).roundToInt()}%",
             "无损 ${(report.losslessRatio * 100.0).roundToInt()}%", Modifier.weight(1f))
+    }
+
+    if (report.totalSec > 0) GlassSection("设备时长") {
+        val names = mapOf("windows" to "Windows", "android" to "Android", "other" to "其他设备")
+        names.forEach { (id, name) ->
+            val seconds = insights.devices[id] ?: return@forEach
+            val fraction = seconds.toFloat() / report.totalSec
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = tokens.fg)
+                    Text("${ListeningStats.formatDurationText(seconds)} · ${(fraction * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+                }
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(tokens.fg.copy(alpha = .08f))) {
+                    Box(Modifier.fillMaxWidth(fraction).height(6.dp).clip(CircleShape).background(tokens.acInk))
+                }
+            }
+        }
+        fun average(n: Int) = ListeningStats.formatDurationText((report.totalSec + n / 2) / n)
+        Text("活跃日平均 ${average(report.activeDays)} · 单次平均 ${average(report.totalPlays)}",
+            style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+        Text("听得最久 ${insights.peakDate}（${ListeningStats.formatDurationText(insights.peakSec)}）",
+            style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
     }
 
     // 24 小时时段分布曲线（Compose 原生 Canvas）

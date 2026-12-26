@@ -2101,3 +2101,11 @@ body.low-motion .cover-tilt > .rhy-ring { transition: none; }
 #settingsOptions .active { background: var(--cardHover); }
 #settingsOptions [aria-disabled=true] { color: var(--fg3); cursor: default; }
 #radioHistoryRow .ghost { min-width: 84px; }
+
+#localDetail button[aria-pressed=true] { color: var(--fg); background: var(--cardHover); border-color: var(--fg3); }
+#localDetail .smart-hint { flex-basis: 100%; padding: 4px 3px; color: var(--fg2); }
+#localViews button { white-space: nowrap; min-width: 0; }
+
+#statsDevices[hidden] { display: none; }
+#statsDeviceList { display: grid; gap: 10px; }
+#statsDailySummary { display: block; margin-top: 12px; line-height: 1.6; color: var(--fg2); }

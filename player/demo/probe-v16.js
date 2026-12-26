@@ -184,6 +184,29 @@ async function probeLayout() {
   const buttons = await js(`$$('.bar button, .stage button, .ctrl button').map(el => el.id)`);
   check('主界面按钮清单与本地曲库入口符合基线', isDeepStrictEqual(buttons, stageButtons)
     && await js("plSources()[0].name === '本地曲库'"), buttons);
+  await click('#btnLib');
+  await click('#localViews [data-view="smart"]');
+  check('智能歌单包含六个筛选项', await js("$$('#localDetail [aria-pressed]').length === 6"));
+  await click('#localDetail button:nth-child(3)');
+  check('从未听过显示测试曲目', await js("$('#localDetail [aria-pressed=true]').textContent === '从未听过' && $('#libCount').textContent === '1 首'"));
+  await click('#localViews [data-view="songs"]');
+  await click('#dLib [data-close]');
+  await sleep(420);
+  check('设备时长按平台显示并在无记录时隐藏', await js(`(() => {
+    const previous = S.stats;
+    try {
+      S.stats = { events: ['android', 'windows'].map((device, i) => ({
+        device, title: '测试', trackKey: 'local:' + i, playedAt: Date.now() - 1000,
+        source: 'local', listenedSec: 60, durationSec: 120
+      })) };
+      renderDashboardPane(buildStatsReport({ range: 'all' }));
+      const shown = !$('#statsDevices').hidden && $$('#statsDeviceList .stats-src-row').length === 2
+        && $('#statsDailySummary').textContent.includes('活跃日平均 2 分钟');
+      S.stats = { events: [] };
+      renderDashboardPane(buildStatsReport({ range: 'all' }));
+      return shown && $('#statsDevices').hidden;
+    } finally { S.stats = previous; }
+  })()`));
   await click('#npAlbum');
   check('专辑面板显示当前专辑和可用音轨', await js("$('#artistPanel').open && $('#artistName').textContent === '测试专辑' && $('#artistSongs .artist-row') !== null"));
   await click('#artistClose');

@@ -753,6 +753,26 @@ function localRows(query) {
     $('#dLib .dr-body').scrollTop = 0;
     renderLibrary();
   };
+  if (mode === 'smart') {
+    const groups = { top: '常听前 50', added: '近 30 天新增', unplayed: '从未听过', rediscover: '久未听过',
+      duplicates: '疑似重复', tags: '标签不全' };
+    const selected = localView.smart || 'top';
+    for (const [id, label] of Object.entries(groups)) {
+      button(label, () => { localView.smart = id; enter(''); });
+      head.lastChild.setAttribute('aria-pressed', String(id === selected));
+    }
+    const smart = core.smartTracks(S.tracks, currentStatsStore().events, selected, statsUi);
+    const matches = new Set(hits);
+    tracks = smart.filter(t => matches.has(t));
+    if (tracks.length) button('播放全部', () => playGroup(tracks, groups[selected]));
+    if (['duplicates', 'tags', 'added'].includes(selected)) {
+      const hint = document.createElement('small');
+      hint.className = 'smart-hint';
+      hint.textContent = selected === 'duplicates' ? '歌名、歌手、专辑和时长相同，仅供核对。'
+        : selected === 'tags' ? '缺少歌手或专辑，可在曲目菜单中编辑。' : '从本版本起记录导入日期。';
+      head.append(hint);
+    }
+  }
   if (mode === 'songs') ({ tracks } = core.groupBySongs(hits));
   if (mode === 'hires') tracks = core.filterHiRes(hits);
   if (mode === 'albums' || mode === 'artists') {
@@ -802,7 +822,7 @@ function localRows(query) {
   function playGroup(items, name) {
     plReplace(plNormalize(items.map(plToItem)), name, true);
   }
-  $('#libCount').textContent = (query ? hits.length + ' / ' + S.tracks.length : tracks.length) + ' 首';
+  $('#libCount').textContent = (query ? (mode === 'smart' ? tracks.length : hits.length) + ' / ' + S.tracks.length : tracks.length) + ' 首';
   if (groups?.length && !detail) {
     libVirt.active = false;
     fillThumbs(list);
@@ -1028,7 +1048,14 @@ function renderLibrary() {
     const i = Number(el.dataset.i);
     const menu = e.target.closest('[data-tags]');
     if (menu) return localMenu(S.tracks[i], menu);
-    if (!clickItemAction(e, S.tracks[i])) playIndex(i);
+    if (clickItemAction(e, S.tracks[i])) return;
+    if (localView.mode !== 'smart') return playIndex(i);
+    const items = plNormalize(filtered.map(row => plToItem(row.t)));
+    const at = items.findIndex(item => item.id === S.tracks[i].path);
+    if (at < 0) return;
+    window.PersonalMusic?.replaceQueue();
+    plCommitOrder(items);
+    void playAt(at);
   };
 
   if (!filtered.length) {

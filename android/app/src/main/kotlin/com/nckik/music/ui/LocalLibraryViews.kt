@@ -27,7 +27,7 @@ import com.nckik.music.ui.theme.LocalNckikTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val labels = listOf("歌曲", "专辑", "歌手", "文件夹", "Hi-Res")
+private val labels = listOf("歌曲", "专辑", "歌手", "文件夹", "Hi-Res", "智能")
 private fun List<LibraryTrack>.originals() = map { it["track"] as LocalTrack }
 internal fun localSearch(tracks: List<LocalTrack>, query: String) =
     LibraryIndex.searchLocalTracks(tracks.map { it.indexEntry() }, query).originals()
@@ -70,6 +70,7 @@ internal fun LocalLibraryViews(
 ) {
     val tokens = LocalNckikTheme.current
     var mode by rememberSaveable { mutableIntStateOf(0) }
+    var smart by rememberSaveable { mutableStateOf(SmartGroup.Top) }
     var path by rememberSaveable { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<Pair<String, List<LocalTrack>>?>(null) }
     var adding by remember { mutableStateOf<LocalTrack?>(null) }
@@ -81,26 +82,48 @@ internal fun LocalLibraryViews(
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)
             .glassSurface(tokens.capsuleShape).padding(3.dp)) {
             labels.forEachIndexed { i, label ->
-                val selected = mode == i
+                val tab = if (i == 5) 6 else i
+                val selected = mode == tab
                 Box(Modifier.weight(if (i == 3 || i == 4) 1.2f else 1f)
                     .background(if (selected) tokens.panel else androidx.compose.ui.graphics.Color.Transparent,
-                        tokens.capsuleShape).clickable { mode = i }.padding(vertical = 10.dp), Alignment.Center) {
+                        tokens.capsuleShape).clickable { mode = tab }.padding(vertical = 10.dp), Alignment.Center) {
                     Text(label, color = if (selected) tokens.acInk else tokens.ctl,
                         style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
             }
         }
-        key(mode, path) {
+        if (mode == 6) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                SmartGroup.entries.forEach { item ->
+                    GlassTextButton({ smart = item }) {
+                        Text(item.title, color = if (smart == item) tokens.acInk else tokens.ctl,
+                            fontWeight = if (smart == item) androidx.compose.ui.text.font.FontWeight.Bold else null)
+                    }
+                }
+            }
+            smart.hint?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = tokens.ctl, style = MaterialTheme.typography.bodySmall) }
+        }
+        key(mode, path, smart) {
             var rows by remember { mutableStateOf<LocalRows?>(null) }
-            LaunchedEffect(entries) {
+            if (mode == 6) {
+                LaunchedEffect(state.tracks, state.listeningStats, state.hiddenStatsTracks, state.hiddenStatsSources) {
+                    rows = withContext(Dispatchers.Default) {
+                        LocalRows(smartTracks(state.tracks, state.listeningStats.events, smart,
+                            state.hiddenStatsTracks, state.hiddenStatsSources))
+                    }
+                }
+            } else LaunchedEffect(entries) {
                 rows = if (mode == 5) LocalRows()
                 else withContext(Dispatchers.Default) { localRows(entries, mode, path) }
             }
             val currentRows = rows ?: LocalRows()
             val all = if (mode == 3) currentRows.directoryTracks else currentRows.tracks
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (all.isNotEmpty()) GlassTextButton({ model.playAll(all) }) { Text("播放全部 (${all.size})") }
-                Spacer(Modifier.weight(1f))
+                if (mode == 6 && all.isNotEmpty()) {
+                    GlassTextButton({ model.playAll(all.shuffled()) }) { Text("随机播放") }
+                    GlassTextButton({ model.enqueueAll(all) }) { Text("加入队列") }
+                }
                 GlassTextButton({ mode = if (mode == 5) 0 else 5 }) { Text(if (mode == 5) "返回歌曲" else "歌单与精选") }
                 var menu by remember { mutableStateOf(false) }
                 Box {

@@ -269,7 +269,45 @@
     }).join('\n');
   }
 
-  return { INDEX_LETTERS, VIEW_MODES, pinyinInitial, pinyinInitials, isHiResTrack, isLosslessTrack,
+  // 双端本地播放标识不同，按元数据匹配同步记录。重复项仅展示，永不改动文件。
+  function smartTracks(tracks, events, mode, { now = Date.now(), hiddenTracks = [], hiddenSources = [] } = {}) {
+    const normalize = value => String(value || '').normalize('NFC').trim().toLowerCase();
+    const key = t => JSON.stringify([normalize(t.title), normalize(t.artist), normalize(t.album),
+      Math.round(Number(t.durationSec || t.duration || 0))]);
+    const local = tracks.filter(t => !t.source || t.source === 'local').filter(t => !/^(ne|qq|bil|kg|nd|wd|lan):/i.test(t.path || ''));
+    const cutoff = now - 30 * 86400000;
+    if (mode === 'added') return local.filter(t => t.libraryAddedAt > 0 && t.libraryAddedAt >= cutoff && t.libraryAddedAt <= now)
+      .sort((a,b) => b.libraryAddedAt - a.libraryAddedAt);
+    if (mode === 'tags') return local.filter(t => !normalize(t.album) || !normalize(t.artist));
+    if (mode === 'duplicates') {
+      const groups = new Map();
+      for (const t of local) {
+        if (!normalize(t.title) || !(t.duration > 0)) continue;
+        const k = key(t);
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(t);
+      }
+      return [...groups.values()].filter(g => g.length > 1).flat();
+    }
+    if (new Set(hiddenSources).has('local')) return [];
+    const excluded = new Set(hiddenTracks), blocked = new Set(), history = new Map();
+    for (const e of events) {
+      if (e.source !== 'local' || e.playedAt > now) continue;
+      const k = key(e);
+      if (excluded.has(e.trackKey)) { blocked.add(k); continue; }
+      const entry = history.get(k) || { plays: 0, last: 0 };
+      entry.plays++;
+      entry.last = Math.max(entry.last, e.playedAt);
+      history.set(k, entry);
+    }
+    const rows = local.map(t => ({ t, key: key(t) })).filter(row => !blocked.has(row.key))
+      .map(row => ({ t: row.t, ...history.get(row.key) }));
+    if (mode === 'unplayed') return rows.filter(r => !r.plays).map(r => r.t);
+    if (mode === 'rediscover') return rows.filter(r => r.plays && r.last < cutoff).sort((a,b) => a.last - b.last).map(r => r.t);
+    return rows.filter(r => r.plays).sort((a,b) => b.plays - a.plays || b.last - a.last).slice(0, 50).map(r => r.t);
+  }
+
+  return { smartTracks, INDEX_LETTERS, VIEW_MODES, pinyinInitial, pinyinInitials, isHiResTrack, isLosslessTrack,
     normalizeFolderPath, groupBySongs, groupByAlbums, groupByArtists, buildFolderTree, filterHiRes,
     searchLocalTracks, buildExportLrc };
 });
