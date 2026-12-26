@@ -158,12 +158,16 @@ class AppUpdateActions(
     val onOpenUrl: (String) -> Unit,
 )
 
-private enum class Category(val label: String, val description: String, val icon: ImageVector) {
-    Appearance("外观", "主题、字体与音乐律动", NckikIcons.Sun),
-    Account("账号", "平台账号与兼容网关", NckikIcons.Account),
-    Playback("播放", "声音、在线音源与桌面歌词", NckikIcons.Play),
-    Storage("存储", "本地目录与跨端迁移", NckikIcons.Folder),
-    Updates("更新", "版本与开源组件", NckikIcons.Refresh),
+private enum class Category(val label: String, val icon: ImageVector) {
+    Appearance("外观", NckikIcons.Sun),
+    Playback("播放", NckikIcons.Play),
+    Audio("音频", NckikIcons.MusicNote),
+    Lyrics("歌词", NckikIcons.Lyrics),
+    Library("曲库", NckikIcons.SourceLibrary),
+    Account("账号", NckikIcons.Account),
+    Link("设备互联", NckikIcons.QrCode),
+    Storage("存储与备份", NckikIcons.Folder),
+    Updates("关于", NckikIcons.Refresh),
 }
 
 @Composable
@@ -202,96 +206,83 @@ fun SettingsSheet(
     onOpenLanTransfer: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val tokens = LocalNckikTheme.current
-    var category by rememberSaveable(initialAccountCategory) {
-        mutableStateOf<Category?>(if (initialAccountCategory) Category.Account else null)
-    }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    GlassModalSheet(
-        handleDragOnly = true,
-        onHandleDismiss = onDismiss,
-        onDismissRequest = {
-            if (category == null) {
-                onDismiss()
-            } else {
-                category = null
-                scope.launch { sheetState.show() }
-            }
-        },
-        sheetState = sheetState,
-    ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.86f)) {
-            GlassSheetHeader(
-                category?.label ?: "设置",
-                onBack = category?.let { { category = null } },
-                onDismiss = onDismiss,
-            )
-            key(category) {
-                Column(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                        .padding(horizontal = NckikSpacing.page).padding(top = NckikSpacing.sm, bottom = NckikSpacing.page),
-                    verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
-                ) {
-                    when (category) {
-                        null -> Category.entries.forEach { item ->
-                            GlassCard {
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { category = item }
-                                        .heightIn(min = 76.dp).padding(horizontal = NckikSpacing.sm, vertical = NckikSpacing.sm),
-                                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        Modifier.size(NckikSpacing.hero).background(tokens.badgeFill, tokens.controlShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(item.icon, null, Modifier.size(22.dp), tint = tokens.acInk)
-                                    }
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
-                                        Text(item.label, style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold)
-                                        Text(item.description, color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    Icon(NckikIcons.ChevronRight, null, Modifier.size(18.dp), tint = tokens.ctl)
-                                }
+    com.nckik.music.ui.theme.GlassRegion("settings") {
+        val tokens = LocalNckikTheme.current
+        var category by rememberSaveable(initialAccountCategory) {
+            mutableStateOf<Category?>(if (initialAccountCategory) Category.Account else null)
+        }
+        val homeScroll = rememberScrollState()
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val scope = rememberCoroutineScope()
+        GlassModalSheet(
+            handleDragOnly = true,
+            onHandleDismiss = onDismiss,
+            onDismissRequest = {
+                if (category == null) {
+                    onDismiss()
+                } else {
+                    category = null
+                    scope.launch { sheetState.show() }
+                }
+            },
+            sheetState = sheetState,
+        ) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.86f)) {
+                GlassSheetHeader(
+                    category?.label ?: "设置",
+                    onBack = category?.let { { category = null } },
+                    onDismiss = onDismiss,
+                )
+                key(category) {
+                    Column(
+                        Modifier.fillMaxWidth().weight(1f).verticalScroll(if (category == null) homeScroll else rememberScrollState())
+                            .padding(horizontal = NckikSpacing.page).padding(top = NckikSpacing.sm, bottom = NckikSpacing.page),
+                        verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
+                    ) {
+                        when (category) {
+                            null -> Category.entries.forEach { item ->
+                                ActionRow(item.label, item.icon, {
+                                    if (item == Category.Link) onOpenLanTransfer() else category = item
+                                })
                             }
-                        }
-                        Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
-                        Category.Account -> {
-                            AccountSettings(
-                                accounts, libraryModel, settings, onBrowse,
-                                onGatewayEnabled, onGatewayUrl, onLogin, onLogout,
-                            )
-                            ActionRow("电脑互联 · 串流、遥控与统计同步", NckikIcons.QrCode, onOpenLanTransfer)
-                        }
-                        Category.Playback -> {
-                            PlaybackSettings(onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
-                            UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
-                        }
-                        Category.Storage -> {
-                            StatsStorageSection(
-                                stats = listeningStats,
-                                includeInBackup = settings.backupIncludeStats,
-                                onOpenStats = onOpenStats,
-                                onToggleIncludeInBackup = { checked -> onUpdate { it.copy(backupIncludeStats = checked) } },
-                                onClearStats = onClearStats,
-                            )
-                            ActionRow("电脑互联 · 串流、遥控与统计同步", NckikIcons.QrCode, onOpenLanTransfer)
-                            ActionRow("私有曲库 · Navidrome / WebDAV", NckikIcons.Folder,
-                                { onBrowse(settings.webdav.enabled && !settings.navidrome.enabled) })
-                            GlassSection("在线音频边听边存", formatStorageBytes(streamCacheBytes)) {
-                                GlassChoiceRow("缓存上限", settings.streamCacheLimit.mb,
-                                    StreamCacheLimit.entries.map { it.mb to it.label }, columns = 2) { mb ->
-                                    onUpdate { it.copy(streamCacheLimitMb = mb) }
-                                }
-                                Text("达到上限时优先清理最久未使用的音频。本地文件不会重复缓存。",
-                                    style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
-                                ActionRow("清理在线缓存", NckikIcons.Refresh, onClearStreamCache, enabled = streamCacheBytes > 0)
+                            Category.Link -> Unit
+                            Category.Library -> {
+                                ActionRow("私有曲库", NckikIcons.Folder,
+                                    { onBrowse(settings.webdav.enabled && !settings.navidrome.enabled) })
+                                LibrarySettings(settings.safFolderUris, scanning, actions)
                             }
-                            StorageSettings(settings.safFolderUris, scanning, actions, onOpenLanTransfer)
+                            Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
+                            Category.Account -> {
+                                AccountSettings(
+                                    accounts, libraryModel, settings, onBrowse,
+                                    onGatewayEnabled, onGatewayUrl, onLogin, onLogout,
+                                )
+                            }
+                            Category.Playback, Category.Audio, Category.Lyrics -> {
+                                PlaybackSettings(requireNotNull(category), onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
+                                if (category == Category.Audio) UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
+                            }
+                            Category.Storage -> {
+                                StatsStorageSection(
+                                    stats = listeningStats,
+                                    includeInBackup = settings.backupIncludeStats,
+                                    onOpenStats = onOpenStats,
+                                    onToggleIncludeInBackup = { checked -> onUpdate { it.copy(backupIncludeStats = checked) } },
+                                    onClearStats = onClearStats,
+                                )
+                                GlassSection("音频缓存", formatStorageBytes(streamCacheBytes)) {
+                                    GlassChoiceRow("缓存上限", settings.streamCacheLimit.mb,
+                                        StreamCacheLimit.entries.map { it.mb to it.label }, columns = 2) { mb ->
+                                        onUpdate { it.copy(streamCacheLimitMb = mb) }
+                                    }
+                                    Text("缓存满后自动清理最久未听的歌曲。",
+                                        style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+                                    ActionRow("清理在线缓存", NckikIcons.Refresh, onClearStreamCache, enabled = streamCacheBytes > 0)
+                                }
+                                BackupSettings(actions)
+                            }
+                            Category.Updates -> UpdateSettings(appUpdateState, appUpdateActions)
                         }
-                        Category.Updates -> UpdateSettings(appUpdateState, appUpdateActions)
                     }
                 }
             }
@@ -342,11 +333,6 @@ private fun GlassMaterialPreviewCard(material: GlassStyle) {
             }
             Column(Modifier.weight(1f)) {
                 Text(material.label, style = MaterialTheme.typography.titleSmall, color = tokens.fg, maxLines = 1)
-                Text(
-                    if (material == GlassStyle.Liquid) "通透强度 ${tokens.liquidLevel}%" else "柔和磨砂 · 漫反射",
-                    style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .82f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -372,8 +358,8 @@ private fun AppearanceSettings(
     var blur by remember(theme.lyricBlur) { mutableFloatStateOf(theme.lyricBlur.toFloat()) }
     var scale by remember(theme.fontScale) { mutableFloatStateOf(theme.fontScale.toFloat()) }
     var clarity by remember(settings.liquidLevel) { mutableFloatStateOf(settings.liquidLevel.coerceIn(0, 100).toFloat()) }
-    val preview = remember(tokens, radius, blur, scale, clarity) {
-        tokens.copy(liquidLevel = clarity.toInt(), radiusDp = radius.dp, blurScale = blur, fontScale = scale)
+    val preview = remember(tokens, radius, blur, scale, clarity, settings.glassStyle) {
+        tokens.copy(glassStyle = GlassStyle.fromId(settings.glassStyle), liquidLevel = clarity.toInt(), radiusDp = radius.dp, blurScale = blur, fontScale = scale)
     }
     val typography = remember(scale, tokens.fontFamily) { systemTypography(scale, tokens.fontFamily) }
     GlassSection("主题与配色") {
@@ -393,6 +379,23 @@ private fun AppearanceSettings(
             SettingSlider("通透强度", settings.liquidLevel.coerceIn(0, 100).toDouble(), 0f..100f,
                 "%.0f%%", steps = 99, onPreview = { clarity = kotlin.math.round(it) }) { value ->
                 onUpdate { it.copy(liquidLevel = kotlin.math.round(value).toInt().coerceIn(0, 100)) }
+            }
+            GlassChoiceRow("应用范围", settings.glassScope,
+                listOf("all" to "全部界面", "dock" to "仅悬浮栏", "custom" to "自定义")) { scope ->
+                onUpdate { it.copy(glassScope = scope) }
+            }
+            if (settings.glassScope == "custom") {
+                listOf("dock" to "悬浮栏", "player" to "播放页控件", "queue" to "播放队列",
+                    "library" to "曲库与歌手页", "settings" to "设置页面", "popup" to "菜单与弹窗")
+                    .forEach { (id, label) ->
+                        SwitchRow(label, id in settings.glassAreas) { enabled ->
+                            onUpdate { it.copy(glassAreas = if (enabled) it.glassAreas + id else it.glassAreas - id) }
+                        }
+                    }
+            }
+            GlassChoiceRow("渲染质量", settings.glassQuality,
+                listOf("auto" to "自动", "standard" to "标准", "high" to "高画质")) { quality ->
+                onUpdate { it.copy(glassQuality = quality) }
             }
         }
         if (material == GlassStyle.Liquid && (Build.VERSION.SDK_INT < 33 || settings.lowMotion)) {
@@ -457,30 +460,34 @@ private fun AppearanceSettings(
         SettingSlider("字号缩放", theme.fontScale, .85f..1.25f, "%.2f×", onPreview = { scale = it }) { value ->
             changeTheme { it.copy(fontScale = value) }
         }
-        SwitchRow("省电低动效", settings.lowMotion) { value -> onUpdate { it.copy(lowMotion = value) } }
+        SwitchRow("省电模式", settings.lowMotion) { value -> onUpdate { it.copy(lowMotion = value) } }
     }
     GlassSection("音乐律动") {
-        SwitchRow("总开关", theme.rhythm.enabled) { value -> changeRhythm { it.copy(enabled = value) } }
-        SwitchRow("氛围呼吸", theme.rhythm.effects.ambient) { value ->
-            changeRhythm { it.copy(effects = it.effects.copy(ambient = value)) }
-        }
-        SwitchRow("极简频谱", theme.rhythm.effects.bars) { value ->
-            changeRhythm { it.copy(effects = it.effects.copy(bars = value)) }
-        }
-        SwitchRow("封面微光环", theme.rhythm.effects.ring) { value ->
-            changeRhythm { it.copy(effects = it.effects.copy(ring = value)) }
-        }
-        SettingSlider("响应强度", theme.rhythm.intensity, .2f..1.5f, "%.2f") { intensity ->
-            changeRhythm { it.copy(intensity = intensity) }
-        }
-        SettingSlider("平滑阻尼", theme.rhythm.smoothing, 0.4f..0.92f, "%.2f") { smoothing ->
-            changeRhythm { it.copy(smoothing = smoothing) }
-        }
-        SettingSlider("高度倍率", theme.rhythm.barScale, .5f..2f, "%.2f") { scale ->
-            changeRhythm { it.copy(barScale = scale) }
-        }
-        SettingSlider("不透明度", theme.rhythm.barOpacity, .1f..1f, "%.2f") { opacity ->
-            changeRhythm { it.copy(barOpacity = opacity) }
+        SwitchRow("播放时显示", theme.rhythm.enabled) { value -> changeRhythm { it.copy(enabled = value) } }
+        if (theme.rhythm.enabled) {
+            SwitchRow("氛围呼吸", theme.rhythm.effects.ambient) { value ->
+                changeRhythm { it.copy(effects = it.effects.copy(ambient = value)) }
+            }
+            SwitchRow("极简频谱", theme.rhythm.effects.bars) { value ->
+                changeRhythm { it.copy(effects = it.effects.copy(bars = value)) }
+            }
+            SwitchRow("封面微光环", theme.rhythm.effects.ring) { value ->
+                changeRhythm { it.copy(effects = it.effects.copy(ring = value)) }
+            }
+            SettingSlider("灵敏度", theme.rhythm.intensity, .2f..1.5f, "%.2f") { intensity ->
+                changeRhythm { it.copy(intensity = intensity) }
+            }
+            SettingSlider("平滑度", theme.rhythm.smoothing, 0.4f..0.92f, "%.2f") { smoothing ->
+                changeRhythm { it.copy(smoothing = smoothing) }
+            }
+            if (theme.rhythm.effects.bars) {
+                SettingSlider("频谱高度", theme.rhythm.barScale * 100, 50f..200f, "%.0f%%", steps = 29) { scale ->
+                    changeRhythm { it.copy(barScale = scale / 100) }
+                }
+                SettingSlider("不透明度", theme.rhythm.barOpacity * 100, 10f..100f, "%.0f%%", steps = 17) { opacity ->
+                    changeRhythm { it.copy(barOpacity = opacity / 100) }
+                }
+            }
         }
     }
     GlassSection("主题分享") {
@@ -763,6 +770,7 @@ internal fun DeviceProfileSettings(settings: AppSettingsState, onUpdate: ((AppSe
 
 @Composable
 private fun PlaybackSettings(
+    page: Category,
     onResetRadio: () -> Unit,
     progress: com.nckik.music.audio.LoudnessScanProgress,
     scanGain: (Boolean) -> Unit,
@@ -774,122 +782,132 @@ private fun PlaybackSettings(
     onToggleDesktopLyrics: () -> Unit,
     onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
 ) {
-    GlassSection("个性电台", "按听歌记录和红心选歌，自动跳过电台已播歌曲") {
-        SwitchRow("启动时自动播放", settings.radioEnabled) { enabled ->
-            onUpdate { it.copy(radioEnabled = enabled) }
-        }
-        if (settings.radioEnabled) {
-            GlassChoiceRow("电台音源", settings.radioSource,
-                listOf("follow" to "跟随当前音源") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
-            ) { id -> onUpdate { it.copy(radioSource = id) } }
-            GlassTextButton(onResetRadio) { Text("重置电台已播记录") }
-        }
-    }
-    DeviceProfileSettings(settings, onUpdate)
-    GlassSection("声音与回放") {
-        ActionRow("PEQ 参数均衡 / AutoEQ", NckikIcons.MusicNote, onOpenPeq,
-            summary = if (settings.peq.enabled) peqName else "已关闭")
-        GlassChoiceRow("ReplayGain", settings.replayGain, listOf("off" to "关闭", "track" to "曲目", "album" to "专辑")) { gain ->
-            onUpdate { it.copy(replayGain = gain) }
-        }
-        GlassChoiceRow("目标响度", settings.rgTargetLufs, listOf(-18 to "-18 LUFS", -14 to "-14 LUFS")) { target ->
-            onUpdate { it.copy(rgTargetLufs = target) }
-        }
-        if (progress.running) {
-            Text("${progress.done}/${progress.total} · ${progress.currentTitle}", maxLines = 1)
-            androidx.compose.material3.LinearProgressIndicator(
-                progress = { progress.done.toFloat() / progress.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-            GlassTextButton(cancelGain) { Text("取消") }
-        } else {
-            Row {
-                GlassTextButton({ scanGain(true) }) { Text("扫描缺失响度") }
-                GlassTextButton({ scanGain(false) }) { Text("重扫全库") }
+    if (page == Category.Playback) {
+        GlassSection("个性电台", "按听歌记录和红心选歌，自动跳过电台已播歌曲") {
+            SwitchRow("启动时自动播放", settings.radioEnabled) { enabled ->
+                onUpdate { it.copy(radioEnabled = enabled) }
             }
-            if (progress.total > 0) Text("写入 ${progress.written} · 跳过写盘 ${progress.skipped} · 失败 ${progress.failed}")
+            if (settings.radioEnabled) {
+                GlassChoiceRow("电台音源", settings.radioSource,
+                    listOf("follow" to "跟随当前音源") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
+                ) { id -> onUpdate { it.copy(radioSource = id) } }
+                GlassTextButton(onResetRadio) { Text("重置已播记录") }
+            }
         }
-        progress.error?.let { Text(it) }
-        SettingSlider("平滑切歌过渡", settings.crossfadeSec.toDouble(), 0f..6f, "%.0f s", steps = 5) { seconds ->
-            onUpdate { it.copy(crossfadeSec = kotlin.math.round(seconds).toInt()) }
+        GlassSection("在线播放") {
+            GlassChoiceRow(
+                "歌曲无法播放时", settings.trackAction.id, UnplayableTrackAction.entries.map { it.id to it.label },
+            ) { value ->
+                onUpdate { it.withTrackAction(UnplayableTrackAction.fromSetting(value)) }
+            }
+            Text(
+                when (settings.trackAction) {
+                    UnplayableTrackAction.Fallback -> "遇到灰歌或试听片段时，从其他音源查找完整版。找不到时保留可用的试听片段。"
+                    UnplayableTrackAction.Skip -> "遇到灰歌、试听片段或取流失败时跳到下一首。单曲循环或没有可播曲目时停止。"
+                },
+                style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl,
+            )
         }
-        SwitchRow("同专辑无间隙优先", settings.crossfadeSameAlbumGapless) { enabled ->
-            onUpdate { it.copy(crossfadeSameAlbumGapless = enabled) }
-        }
-        SwitchRow("暂停与切歌微淡变", settings.fadeOnPause) { enabled -> onUpdate { it.copy(fadeOnPause = enabled) } }
-        SettingSlider("前级增益", settings.rgPreamp, -6f..6f, "%+.1f dB") { preamp ->
-            onUpdate { it.copy(rgPreamp = preamp) }
-        }
-        SwitchRow("无缝播放", settings.gapless) { value -> onUpdate { it.copy(gapless = value) } }
-        SwitchRow("实验性低延迟输出（AAudio 优先）", settings.lowLatencyAudio) { value ->
-            onUpdate { it.copy(lowLatencyAudio = value) }
-        }
-        Text(
-            "缩短音频缓冲并请求低延迟路径；受 Android 音频混音器限制，不等同于 Windows WASAPI 真位完美独占",
-            style = MaterialTheme.typography.bodySmall,
-            color = LocalNckikTheme.current.ctl,
-        )
-    }
-    GlassSection("在线音源与配词") {
-        GlassChoiceRow(
-            "不可播放曲目处理", settings.trackAction.id, UnplayableTrackAction.entries.map { it.id to it.label },
-        ) { value ->
-            onUpdate { it.withTrackAction(UnplayableTrackAction.fromSetting(value)) }
-        }
-        Text(
-            when (settings.trackAction) {
-                UnplayableTrackAction.Fallback -> "遇到灰歌或试听片段时，从其他音源查找完整版。找不到时保留可用的试听片段。"
-                UnplayableTrackAction.Skip -> "遇到灰歌、试听片段或取流失败时跳到下一首。单曲循环或没有可播曲目时停止。"
-            },
-            style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl,
-        )
-        SwitchRow("自动在线配词", settings.bilAutoLyric) { value ->
-            onUpdate { it.copy(bilAutoLyric = value) }
-        }
-        Text("为 B 站视频及无歌词曲目自动从网易云 / QQ 音乐匹配歌词",
-            style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
-        GlassChoiceRow("在线音质", settings.streamQuality, streamQualityOptions) { quality ->
-            onUpdate { it.copy(streamQuality = quality) }
+        GlassSection("系统通知") {
+            SwitchRow("实时播放通知", settings.liveUpdatesEnabled) { value ->
+                onUpdate { it.copy(liveUpdatesEnabled = value) }
+            }
+            Text(
+                "Android 16 及以上可在通知中查看播放进度。",
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalNckikTheme.current.ctl,
+            )
+            if (Build.VERSION.SDK_INT >= 36 && settings.liveUpdatesEnabled) {
+                LiveUpdatesPermissionButton()
+            }
         }
     }
-    val desktop = settings.desktopLyrics
-    GlassSection("桌面悬浮歌词", "首次开启需允许应用显示在其他应用上层") {
-        SwitchRow("桌面歌词", desktop.enabled) { onToggleDesktopLyrics() }
-        SwitchRow("锁定防误触", desktop.locked) { locked ->
-            onUpdateDesktopLyrics { it.copy(locked = locked) }
-        }
-        Text("锁定后触摸会穿透歌词，可在这里或播放页的「更多」中解锁。",
-            style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
-        SwitchRow("双语译文", desktop.showTranslation) { show ->
-            onUpdateDesktopLyrics { it.copy(showTranslation = show) }
-        }
-        SwitchRow("双行显示", desktop.twoLine) { twoLine ->
-            onUpdateDesktopLyrics { it.copy(twoLine = twoLine) }
-        }
-        SettingSlider("歌词字号", desktop.fontScale.toDouble(), .8f..1.5f, "%.2f×", steps = 13) { scale ->
-            onUpdateDesktopLyrics { it.copy(fontScale = scale.toFloat()) }
-        }
-        SettingSlider("背景透明度", desktop.bgAlpha * 100.0, 0f..90f, "%.0f%%", steps = 89) { percent ->
-            onUpdateDesktopLyrics { it.copy(bgAlpha = (percent / 100).toFloat()) }
-        }
-        GlassDivider()
-        DesktopLyricColorField("已唱高亮颜色", desktop.sungColor, sungColorPresets, LocalNckikTheme.current.ac) { color ->
-            onUpdateDesktopLyrics { it.copy(sungColor = color) }
-        }
-        GlassDivider()
-        DesktopLyricColorField("未唱文字颜色", desktop.unsungColor, unsungColorPresets, Color(0xB8FFFFFF)) { color ->
-            onUpdateDesktopLyrics { it.copy(unsungColor = color) }
+    if (page == Category.Audio) {
+        DeviceProfileSettings(settings, onUpdate)
+        GlassSection("声音与回放") {
+            ActionRow("均衡器", NckikIcons.MusicNote, onOpenPeq,
+                summary = if (settings.peq.enabled) peqName else "已关闭")
+            GlassChoiceRow("ReplayGain", settings.replayGain, listOf("off" to "关闭", "track" to "曲目", "album" to "专辑")) { gain ->
+                onUpdate { it.copy(replayGain = gain) }
+            }
+            GlassChoiceRow("目标响度", settings.rgTargetLufs, listOf(-18 to "-18 LUFS", -14 to "-14 LUFS")) { target ->
+                onUpdate { it.copy(rgTargetLufs = target) }
+            }
+            if (progress.running) {
+                Text("${progress.done}/${progress.total} · ${progress.currentTitle}", maxLines = 1)
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { progress.done.toFloat() / progress.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+                GlassTextButton(cancelGain) { Text("取消") }
+            } else {
+                Row {
+                    GlassTextButton({ scanGain(true) }) { Text("补扫响度") }
+                    GlassTextButton({ scanGain(false) }) { Text("重新扫描全部") }
+                }
+                if (progress.total > 0) Text("写入 ${progress.written} · 跳过 ${progress.skipped} · 失败 ${progress.failed}")
+            }
+            progress.error?.let { Text(it) }
+            SettingSlider("切歌淡入淡出", settings.crossfadeSec.toDouble(), 0f..6f, "%.0f s", steps = 5) { seconds ->
+                onUpdate { it.copy(crossfadeSec = kotlin.math.round(seconds).toInt()) }
+            }
+            SwitchRow("同专辑无间隙优先", settings.crossfadeSameAlbumGapless) { enabled ->
+                onUpdate { it.copy(crossfadeSameAlbumGapless = enabled) }
+            }
+            SwitchRow("暂停与切歌微淡变", settings.fadeOnPause) { enabled -> onUpdate { it.copy(fadeOnPause = enabled) } }
+            SettingSlider("前级增益", settings.rgPreamp, -6f..6f, "%+.1f dB") { preamp ->
+                onUpdate { it.copy(rgPreamp = preamp) }
+            }
+            SwitchRow("无缝播放", settings.gapless) { value -> onUpdate { it.copy(gapless = value) } }
+            SwitchRow("实验性低延迟输出（AAudio 优先）", settings.lowLatencyAudio) { value ->
+                onUpdate { it.copy(lowLatencyAudio = value) }
+            }
+            Text(
+                "缩短音频缓冲并请求低延迟路径；受 Android 音频混音器限制，不等同于 Windows WASAPI 真位完美独占",
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalNckikTheme.current.ctl,
+            )
+            GlassChoiceRow("在线音质", settings.streamQuality, streamQualityOptions) { quality ->
+                onUpdate { it.copy(streamQuality = quality) }
+            }
         }
     }
-    GlassSection("系统通知") {
-        SwitchRow("Android 16+ 实时状态通知（Live Updates）", settings.liveUpdatesEnabled) { value ->
-            onUpdate { it.copy(liveUpdatesEnabled = value) }
+    if (page == Category.Lyrics) {
+        GlassSection("歌词匹配") {
+            SwitchRow("自动在线配词", settings.bilAutoLyric) { value ->
+                onUpdate { it.copy(bilAutoLyric = value) }
+            }
+            Text("无歌词时，从网易云或 QQ 音乐匹配歌词。",
+                style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
         }
-        Text(
-            "在 Android 16 及以上以实时进度样式显示播放状态（节流刷新，不影响标准媒体通知）",
-            style = MaterialTheme.typography.bodySmall,
-            color = LocalNckikTheme.current.ctl,
-        )
-        if (Build.VERSION.SDK_INT >= 36 && settings.liveUpdatesEnabled) {
-            LiveUpdatesPermissionButton()
+        val desktop = settings.desktopLyrics
+        GlassSection("桌面歌词", "首次开启需允许应用显示在其他应用上层") {
+            SwitchRow("显示桌面歌词", desktop.enabled) { onToggleDesktopLyrics() }
+            if (desktop.enabled) {
+                SwitchRow("锁定防误触", desktop.locked) { locked ->
+                    onUpdateDesktopLyrics { it.copy(locked = locked) }
+                }
+                if (desktop.locked) Text("可在这里或播放页的「更多」中解锁。",
+                    style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
+                SwitchRow("双语译文", desktop.showTranslation) { show ->
+                    onUpdateDesktopLyrics { it.copy(showTranslation = show) }
+                }
+                SwitchRow("双行显示", desktop.twoLine) { twoLine ->
+                    onUpdateDesktopLyrics { it.copy(twoLine = twoLine) }
+                }
+                SettingSlider("歌词字号", desktop.fontScale.toDouble(), .8f..1.5f, "%.2f×", steps = 13) { scale ->
+                    onUpdateDesktopLyrics { it.copy(fontScale = scale.toFloat()) }
+                }
+                SettingSlider("背景透明度", desktop.bgAlpha * 100.0, 0f..90f, "%.0f%%", steps = 89) { percent ->
+                    onUpdateDesktopLyrics { it.copy(bgAlpha = (percent / 100).toFloat()) }
+                }
+                GlassDivider()
+                DesktopLyricColorField("已唱高亮颜色", desktop.sungColor, sungColorPresets, LocalNckikTheme.current.ac) { color ->
+                    onUpdateDesktopLyrics { it.copy(sungColor = color) }
+                }
+                GlassDivider()
+                DesktopLyricColorField("未唱文字颜色", desktop.unsungColor, unsungColorPresets, Color(0xB8FFFFFF)) { color ->
+                    onUpdateDesktopLyrics { it.copy(unsungColor = color) }
+                }
+            }
         }
     }
 }
@@ -940,7 +958,7 @@ private fun StatsStorageSection(
     GlassSection("听歌统计") {
         Text(summary, style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
         ActionRow("查看听歌统计与报告", NckikIcons.BarChart, onOpenStats)
-        SwitchRow("备份和局域网互传包含听歌统计", includeInBackup, onToggleIncludeInBackup)
+        SwitchRow("备份和互传时包含听歌记录", includeInBackup, onToggleIncludeInBackup)
         if (confirmingClear) {
             Text("清空本机听歌统计？红心和歌单会保留。", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
             Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
@@ -956,14 +974,13 @@ private fun StatsStorageSection(
 }
 
 @Composable
-private fun StorageSettings(
+private fun LibrarySettings(
     folders: List<String>,
     scanning: Boolean,
     actions: SettingsActions,
-    onOpenLanTransfer: () -> Unit,
 ) {
     GlassSection("本机曲库") {
-        ActionRow(if (scanning) "正在扫描" else "重新扫描本机音乐", NckikIcons.Refresh, actions.onScan, enabled = !scanning)
+        ActionRow(if (scanning) "正在扫描" else "重新扫描", NckikIcons.Refresh, actions.onScan, enabled = !scanning)
         GlassDivider()
         Text("已添加目录", style = MaterialTheme.typography.titleSmall)
         val tokens = LocalNckikTheme.current
@@ -980,10 +997,13 @@ private fun StorageSettings(
         }
         ActionRow("添加目录", NckikIcons.Folder, actions.onAddFolder)
     }
-    GlassSection("跨端备份与互传") {
+}
+
+@Composable
+private fun BackupSettings(actions: SettingsActions) {
+    GlassSection("备份") {
         ActionRow("导入备份", NckikIcons.ImportDoc, actions.onImportBackup)
         ActionRow("导出备份", NckikIcons.ExportDoc, actions.onExportBackup)
-        ActionRow("局域网互联（备份 / 串流 / 遥控）", NckikIcons.QrCode, onOpenLanTransfer)
     }
 }
 
@@ -1093,8 +1113,8 @@ private fun SettingSlider(
 ) {
     var position by remember(value) { mutableFloatStateOf(value.toFloat().coerceIn(range)) }
     Column {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             Text(String.format(Locale.ROOT, format, position), color = LocalNckikTheme.current.acInk)
         }
         GlassSlider(
@@ -1110,8 +1130,8 @@ private fun SettingSlider(
 
 @Composable
 internal fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, modifier = Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         GlassSwitch(checked, onChange, Modifier.semantics { contentDescription = label })
     }
 }
@@ -1122,7 +1142,7 @@ private fun ActionRow(label: String, icon: ImageVector, onClick: () -> Unit, ena
     Row(
         Modifier.fillMaxWidth().clip(tokens.controlShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp).padding(horizontal = NckikSpacing.xxs),
+            .heightIn(min = 56.dp).padding(horizontal = NckikSpacing.xxs),
         horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {

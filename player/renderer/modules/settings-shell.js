@@ -231,8 +231,8 @@ function showSettingsPane(secId) {
   const panes = $$('#popSet .set-pane');
   const target = panes.find(pane => pane.dataset.pane === secId);
   if (!target) return false;
+  if (secId === 'secLink' && typeof refreshLanStream === 'function') refreshLanStream();
   if (secId === 'secCache') {
-    if (typeof refreshLanStream === 'function') refreshLanStream();
     if (typeof refreshStatsStorageSummary === 'function') refreshStatsStorageSummary();
   }
   if (secId !== 'secPlay') cancelKeyRecording();
@@ -380,7 +380,7 @@ async function registerGlobalKeys(keyMap = S.settings.keyMap, changedId = '') {
     else if (!failed.length) setKeyStatus('已注册');
     else {
       setKeyStatus(`${failed.length} 个键位注册失败`, true);
-      if (!rejected) toast('快捷键注册失败：' + failed.map(item => formatKey(item.accel)).join('、'));
+      if (!rejected) toast('快捷键不可用：' + failed.map(item => formatKey(item.accel)).join('、') + '。请在播放设置中更换。');
     }
   } catch {
     if (keyMap !== oldMap) {
@@ -1555,6 +1555,14 @@ function bind() {
   if (btnLyrPlus) btnLyrPlus.onclick = () => setLyricOffset(curLyricOffset() + 0.5);
   if (btnLyrReset) btnLyrReset.onclick = () => setLyricOffset(0);
   bindLyricMatch();
+  bindSettingsSelects();
+  // 旧设置通过类名更新开关，同步键盘和读屏状态。
+  const syncSwitch = button => button.setAttribute('aria-checked', String(button.classList.contains('on')));
+  const observer = new MutationObserver(records => records.forEach(record => syncSwitch(record.target)));
+  for (const button of $$('#popSet [data-sync-switch]')) {
+    syncSwitch(button);
+    observer.observe(button, { attributes: true, attributeFilter: ['class'] });
+  }
 
   for (const button of $$('#setNav button[data-sec]')) {
     button.onclick = () => showSettingsPane(button.dataset.sec);
@@ -1967,5 +1975,125 @@ function bindAudioSettings() {
     const label = running ? '扫描中 ' + currentTitle : status === 'cancelled' ? '已取消' : '扫描完成';
     $('#scanText').textContent = label + ' · ' + done + '/' + total + ' · 写入 ' + written + ' · 跳过 ' + skipped + ' · 失败 ' + failed;
     if (!running) toast($('#scanText').textContent);
+  });
+}
+
+// 保留原生选择框作为唯一数据源。顶层列表避开滚动容器裁剪，也适用于动态生成的均衡器频段。
+function bindSettingsSelects() {
+  const root = $('#popSet');
+  if (!HTMLElement.prototype.showPopover) return;
+  const menu = document.createElement('div');
+  menu.id = 'settingsOptions';
+  menu.popover = 'manual';
+  menu.setAttribute('role', 'listbox');
+  $('#dSet').append(menu);
+  let field = null, active = -1, prefix = '', typedAt = 0;
+  const enabled = option => !option.matches(':disabled, [hidden]') && !option.closest('optgroup[hidden]');
+  const watch = new MutationObserver(() => {
+    if (field && (!$('#dSet').classList.contains('show') || !field.isConnected || !field.getClientRects().length || field.disabled)) close();
+  });
+  function close() {
+    if (!field) return;
+    watch.disconnect();
+    field.removeAttribute('aria-activedescendant');
+    field.removeAttribute('aria-controls');
+    field.setAttribute('aria-expanded', 'false');
+    field = null;
+    prefix = '';
+    menu.hidePopover();
+    menu.replaceChildren();
+  }
+  function highlight(index) {
+    const item = menu.children[index];
+    if (index === active || !item || item.getAttribute('aria-disabled') === 'true') return;
+    menu.children[active]?.classList.remove('active');
+    active = index;
+    item.classList.add('active');
+    field.setAttribute('aria-activedescendant', item.id);
+    item.scrollIntoView({ block: 'nearest' });
+  }
+  function commit() {
+    const target = field, option = menu.children[active]?.option;
+    close();
+    if (!option || !enabled(option) || !target.contains(option) || target.disabled || option.selected) return;
+    target.selectedIndex = option.index;
+    for (const type of ['input', 'change']) target.dispatchEvent(new Event(type, { bubbles: true }));
+  }
+  function open(select) {
+    close();
+    if (!select || select.disabled || select.multiple || select.size > 1) return;
+    select.focus({ preventScroll: true });
+    const choices = Array.from(select.options).filter(o => !o.hidden && !o.closest('optgroup[hidden]'));
+    if (!choices.some(enabled)) return;
+    field = select;
+    active = -1;
+    menu.setAttribute('aria-label', select.getAttribute('aria-label') || select.labels?.[0]?.querySelector('.k')?.textContent || '选项');
+    choices.forEach((option, index) => {
+      const row = document.createElement('div');
+      row.option = option;
+      row.id = 'settingsChoice' + index;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(option.selected));
+      row.setAttribute('aria-disabled', String(!enabled(option)));
+      row.textContent = option.label;
+      row.onpointermove = () => highlight(index);
+      row.onclick = () => { if (enabled(option)) { highlight(index); commit(); } };
+      menu.append(row);
+    });
+    select.setAttribute('aria-controls', menu.id);
+    select.setAttribute('aria-expanded', 'true');
+    const r = select.getBoundingClientRect();
+    menu.style.minWidth = Math.min(innerWidth - 24, Math.max(132, r.width)) + 'px';
+    menu.style.maxHeight = 'min(320px, calc(100vh - 24px))';
+    menu.showPopover();
+    const above = r.top - 16, below = innerHeight - r.bottom - 16;
+    const flip = menu.offsetHeight > below && above > below;
+    menu.style.maxHeight = Math.min(320, flip ? above : below) + 'px';
+    menu.style.left = Math.max(12, Math.min(r.right - menu.offsetWidth, innerWidth - 12 - menu.offsetWidth)) + 'px';
+    menu.style.top = (flip ? r.top - menu.offsetHeight - 5 : r.bottom + 5) + 'px';
+    const selected = choices.findIndex(o => o.selected && enabled(o));
+    highlight(selected < 0 ? choices.findIndex(enabled) : selected);
+    watch.observe($('#dSet'), { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'disabled', 'class'] });
+  }
+  root.addEventListener('mousedown', event => {
+    if (event.button || !event.target.matches('select:not([multiple])') || event.target.size > 1) return;
+    event.preventDefault();
+    if (event.target === field) close();
+    else open(event.target);
+  });
+  menu.addEventListener('mousedown', event => event.preventDefault());
+  document.addEventListener('pointerdown', event => {
+    if (field && field !== event.target && !menu.contains(event.target)) close();
+  }, true);
+  root.addEventListener('focusout', event => { if (event.target === field) close(); });
+  $('#setBody').addEventListener('scroll', close, true);
+  window.addEventListener('resize', close);
+  window.addEventListener('blur', close);
+  root.addEventListener('keydown', event => {
+    if (!event.target.matches('select') || event.ctrlKey || event.metaKey || event.isComposing) return;
+    if (!field) {
+      if (!['Enter', ' ', 'F4', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      open(event.target);
+      return;
+    }
+    if (event.key === 'Tab') { close(); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    if (['Escape', 'F4'].includes(event.key)) return close();
+    if (['Enter', ' '].includes(event.key)) return commit();
+    const rows = Array.from(menu.children);
+    const valid = rows.filter(row => enabled(row.option));
+    if (!valid.length) return close();
+    const pos = valid.indexOf(rows[active]);
+    const step = { ArrowDown: 1, ArrowUp: -1, Home: -valid.length, End: valid.length, PageDown: 7, PageUp: -7 }[event.key];
+    if (step) return highlight(rows.indexOf(valid[clamp(pos + step, 0, valid.length - 1)]));
+    if (event.key.length !== 1) return;
+    const now = performance.now();
+    prefix = (now - typedAt < 700 ? prefix : '') + event.key.toLowerCase();
+    typedAt = now;
+    const match = valid.find(row => row.textContent.toLowerCase().startsWith(prefix));
+    if (match) highlight(rows.indexOf(match));
   });
 }

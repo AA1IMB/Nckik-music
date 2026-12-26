@@ -163,295 +163,297 @@ fun LibraryQueueSheet(
     onAddFolder: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val tokens = LocalNckikTheme.current
-    val source = accounts.selectedSource()
-    val loginRevision = accounts.profiles[source.id]?.takeIf { it.loggedIn }?.updatedAtMs
     var tab by rememberSaveable { mutableIntStateOf(if (initialLibraryTab) 1 else 0) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var playlistId by rememberSaveable { mutableStateOf<String?>(null) }
-    var onlinePlaylist by remember(source, loginRevision) { mutableStateOf<OnlinePlaylist?>(null) }
-    var recentOnly by rememberSaveable { mutableStateOf(false) }
-    var addingTrack by remember { mutableStateOf<LocalTrack?>(null) }
-    var fallbackTrack by remember { mutableStateOf<LocalTrack?>(null) }
-    var creating by rememberSaveable { mutableStateOf(false) }
-    var renaming by rememberSaveable { mutableStateOf(false) }
-    var deleting by rememberSaveable { mutableStateOf(false) }
-    val favorites = remember(userLists) { userLists.rows("favorites") }
-    val favoriteIds = remember(favorites) { favorites.mapTo(hashSetOf()) { it.text("id") } }
-    val playlists = remember(userLists) { userLists.rows("playlists") }
-    val playlist = remember(playlistId, playlists) { playlists.firstOrNull { it.text("id") == playlistId } }
-    val tracksById = remember(library, queue) { (queue + library).associateBy { it.id } }
-    val rows = remember(tab, queue, library, userLists, playlist, tracksById) {
-        val references = when (tab) {
-            2 -> favorites
-            3 -> if (playlist == null) userLists.rows("history") else playlist.rows("tracks")
-            else -> emptyList()
+    com.nckik.music.ui.theme.GlassRegion(if (tab == 0) "queue" else "library") {
+        val tokens = LocalNckikTheme.current
+        val source = accounts.selectedSource()
+        val loginRevision = accounts.profiles[source.id]?.takeIf { it.loggedIn }?.updatedAtMs
+        var query by rememberSaveable { mutableStateOf("") }
+        var playlistId by rememberSaveable { mutableStateOf<String?>(null) }
+        var onlinePlaylist by remember(source, loginRevision) { mutableStateOf<OnlinePlaylist?>(null) }
+        var recentOnly by rememberSaveable { mutableStateOf(false) }
+        var addingTrack by remember { mutableStateOf<LocalTrack?>(null) }
+        var fallbackTrack by remember { mutableStateOf<LocalTrack?>(null) }
+        var creating by rememberSaveable { mutableStateOf(false) }
+        var renaming by rememberSaveable { mutableStateOf(false) }
+        var deleting by rememberSaveable { mutableStateOf(false) }
+        val favorites = remember(userLists) { userLists.rows("favorites") }
+        val favoriteIds = remember(favorites) { favorites.mapTo(hashSetOf()) { it.text("id") } }
+        val playlists = remember(userLists) { userLists.rows("playlists") }
+        val playlist = remember(playlistId, playlists) { playlists.firstOrNull { it.text("id") == playlistId } }
+        val tracksById = remember(library, queue) { (queue + library).associateBy { it.id } }
+        val rows = remember(tab, queue, library, userLists, playlist, tracksById) {
+            val references = when (tab) {
+                2 -> favorites
+                3 -> if (playlist == null) userLists.rows("history") else playlist.rows("tracks")
+                else -> emptyList()
+            }
+            when (tab) {
+                0 -> queue.mapIndexed { idx, it -> TrackRow(it, queueIndex = idx) }
+                1 -> library.map { TrackRow(it) }
+                else -> references.map { it.toTrackRow(tracksById) }
+            }
         }
-        when (tab) {
-            0 -> queue.mapIndexed { idx, it -> TrackRow(it, queueIndex = idx) }
-            1 -> library.map { TrackRow(it) }
-            else -> references.map { it.toTrackRow(tracksById) }
-        }
-    }
-    val discovery = tab == 1 && source != MusicSourceId.LOCAL
-    val playlistOverview = tab == 3 && playlist == null && onlinePlaylist == null && !recentOnly
-    val loadOnline = playlistOverview && source != MusicSourceId.LOCAL && loginRevision != null
-    var onlineRevision by remember(source, loginRevision) { mutableIntStateOf(0) }
-    val onlineLists = rememberOnlinePlaylists(source, loginRevision, loadOnline, onlineRevision, viewModel.sourceRegistry)
-    val playlistOverviewState = rememberLazyListState()
-    val search = query.trim()
-    val actions = TrackActions(
-        artist = viewModel::showArtist,
-        scanGain = { viewModel.scanLoudness(listOf(it)) },
-        edit = { viewModel.editTags(listOf(it)) },
-        play = { tracks, index -> onPlay(tracks, index, discovery) },
-        favorite = { viewModel.toggleFavorite(it) },
-        add = { addingTrack = it },
-        fallback = { fallbackTrack = it },
-        removeFavorite = viewModel::removeUnavailableFavorite,
-        removeFromPlaylist = playlistId?.takeIf { tab == 3 && playlist != null }?.let { id ->
-            { trackId -> viewModel.removeTrackFromCustomPlaylist(id, trackId) }
-        },
-        moveQueueItem = if (tab == 0 && search.isEmpty()) viewModel::moveQueueItem else null,
-        removeFromQueue = if (tab == 0) viewModel::removeQueueItem else null,
-    )
+        val discovery = tab == 1 && source != MusicSourceId.LOCAL
+        val playlistOverview = tab == 3 && playlist == null && onlinePlaylist == null && !recentOnly
+        val loadOnline = playlistOverview && source != MusicSourceId.LOCAL && loginRevision != null
+        var onlineRevision by remember(source, loginRevision) { mutableIntStateOf(0) }
+        val onlineLists = rememberOnlinePlaylists(source, loginRevision, loadOnline, onlineRevision, viewModel.sourceRegistry)
+        val playlistOverviewState = rememberLazyListState()
+        val search = query.trim()
+        val actions = TrackActions(
+            artist = viewModel::showArtist,
+            scanGain = { viewModel.scanLoudness(listOf(it)) },
+            edit = { viewModel.editTags(listOf(it)) },
+            play = { tracks, index -> onPlay(tracks, index, discovery) },
+            favorite = { viewModel.toggleFavorite(it) },
+            add = { addingTrack = it },
+            fallback = { fallbackTrack = it },
+            removeFavorite = viewModel::removeUnavailableFavorite,
+            removeFromPlaylist = playlistId?.takeIf { tab == 3 && playlist != null }?.let { id ->
+                { trackId -> viewModel.removeTrackFromCustomPlaylist(id, trackId) }
+            },
+            moveQueueItem = if (tab == 0 && search.isEmpty()) viewModel::moveQueueItem else null,
+            removeFromQueue = if (tab == 0) viewModel::removeQueueItem else null,
+        )
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val sheetScope = rememberCoroutineScope()
-    var closing by remember { mutableStateOf(false) }
-    val playAll: (List<LocalTrack>) -> Unit = { tracks ->
-        if (!closing && tracks.isNotEmpty()) {
-            closing = true
-            viewModel.playAll(tracks)
-            sheetScope.launch {
-                try {
-                    sheetState.hide()
-                } finally {
-                    if (!sheetState.isVisible) onDismiss()
-                    else closing = false
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetScope = rememberCoroutineScope()
+        var closing by remember { mutableStateOf(false) }
+        val playAll: (List<LocalTrack>) -> Unit = { tracks ->
+            if (!closing && tracks.isNotEmpty()) {
+                closing = true
+                viewModel.playAll(tracks)
+                sheetScope.launch {
+                    try {
+                        sheetState.hide()
+                    } finally {
+                        if (!sheetState.isVisible) onDismiss()
+                        else closing = false
+                    }
                 }
             }
         }
-    }
-    GlassModalSheet(
-        handleDragOnly = true,
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = NckikSpacing.page),
-            verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+        GlassModalSheet(
+            handleDragOnly = true,
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
         ) {
-            val segment = tokens.concentricShape(tokens.cardRadiusDp, NckikSpacing.xxs)
-            Row(
-                Modifier.fillMaxWidth().selectableGroup()
-                    .glassSurface(tokens.cardShape)
-                    .padding(NckikSpacing.xxs),
+            Column(
+                Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = NckikSpacing.page),
+                verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
             ) {
-                listOf("当前队列", if (source == MusicSourceId.LOCAL) "曲库" else "在线发现", "红心", "歌单")
-                    .forEachIndexed { index, label ->
-                        val selected = index == tab
-                        val fill by animateColorAsState(
-                            if (selected) tokens.acInk.copy(alpha = .16f) else Color.Transparent,
-                            if (tokens.lowMotion) snap() else tween(NckikMotion.SelectionDurationMs),
-                            label = "队列分类",
+                val segment = tokens.concentricShape(tokens.cardRadiusDp, NckikSpacing.xxs)
+                Row(
+                    Modifier.fillMaxWidth().selectableGroup()
+                        .glassSurface(tokens.cardShape)
+                        .padding(NckikSpacing.xxs),
+                ) {
+                    listOf("当前队列", if (source == MusicSourceId.LOCAL) "曲库" else "在线发现", "红心", "歌单")
+                        .forEachIndexed { index, label ->
+                            val selected = index == tab
+                            val fill by animateColorAsState(
+                                if (selected) tokens.acInk.copy(alpha = .16f) else Color.Transparent,
+                                if (tokens.lowMotion) snap() else tween(NckikMotion.SelectionDurationMs),
+                                label = "队列分类",
+                            )
+                            Box(
+                                Modifier.weight(1f)
+                                    .interactiveGlass(segment).clip(segment).background(fill)
+                                    .selectable(selected, role = Role.Tab) {
+                                        tab = index
+                                        query = ""
+                                        playlistId = null
+                                        onlinePlaylist = null
+                                        recentOnly = false
+                                    }
+                                    .heightIn(min = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1, color = if (selected) tokens.fg else tokens.ctl)
+                            }
+                        }
+                }
+                val selectedOnline = onlinePlaylist
+                if (discovery) {
+                    key(source, loginRevision) {
+                        OnlineDiscovery(
+                            source, loginRevision,
+                            viewModel, currentId, favoriteIds, actions, onLogin, playAll, closing,
+                            Modifier.weight(1f),
                         )
-                        Box(
-                            Modifier.weight(1f)
-                                .interactiveGlass(segment).clip(segment).background(fill)
-                                .selectable(selected, role = Role.Tab) {
-                                    tab = index
-                                    query = ""
-                                    playlistId = null
-                                    onlinePlaylist = null
-                                    recentOnly = false
-                                }
-                                .heightIn(min = 48.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1, color = if (selected) tokens.fg else tokens.ctl)
-                        }
                     }
-            }
-            val selectedOnline = onlinePlaylist
-            if (discovery) {
-                key(source, loginRevision) {
-                    OnlineDiscovery(
-                        source, loginRevision,
-                        viewModel, currentId, favoriteIds, actions, onLogin, playAll, closing,
-                        Modifier.weight(1f),
+                } else if (tab == 3 && selectedOnline != null) {
+                    OnlinePlaylistDetail(
+                        selectedOnline, source, loginRevision, viewModel, currentId, favoriteIds,
+                        actions, onLogin, playAll, closing, Modifier.weight(1f),
+                        onBack = { onlinePlaylist = null },
                     )
-                }
-            } else if (tab == 3 && selectedOnline != null) {
-                OnlinePlaylistDetail(
-                    selectedOnline, source, loginRevision, viewModel, currentId, favoriteIds,
-                    actions, onLogin, playAll, closing, Modifier.weight(1f),
-                    onBack = { onlinePlaylist = null },
-                )
-            } else {
-                if (tab == 3) {
-                    if (playlist != null) {
-                        val firstTrack = rows.firstOrNull()
-                        PlaylistHeader(
-                            playlist.text("name"), "自建歌单 · ${rows.size} 首曲目",
-                            coverUrl = playlist.text("coverUrl").ifBlank { firstTrack?.coverUrl },
-                            artworkTracks = remember(firstTrack) { listOfNotNull(firstTrack?.track) },
-                            onBack = { playlistId = null; query = "" },
-                        ) {
-                            var menu by remember(playlistId) { mutableStateOf(false) }
-                            Box {
-                                IconButton(onClick = { menu = true }) {
-                                    Icon(NckikIcons.More, "歌单操作", tint = tokens.ctl)
-                                }
-                                GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    GlassDropdownMenuItem("重命名歌单") {
-                                        menu = false
-                                        renaming = true
+                } else {
+                    if (tab == 3) {
+                        if (playlist != null) {
+                            val firstTrack = rows.firstOrNull()
+                            PlaylistHeader(
+                                playlist.text("name"), "自建歌单 · ${rows.size} 首曲目",
+                                coverUrl = playlist.text("coverUrl").ifBlank { firstTrack?.coverUrl },
+                                artworkTracks = remember(firstTrack) { listOfNotNull(firstTrack?.track) },
+                                onBack = { playlistId = null; query = "" },
+                            ) {
+                                var menu by remember(playlistId) { mutableStateOf(false) }
+                                Box {
+                                    IconButton(onClick = { menu = true }) {
+                                        Icon(NckikIcons.More, "歌单操作", tint = tokens.ctl)
                                     }
-                                    GlassDropdownMenuItem("删除歌单") {
-                                        menu = false
-                                        deleting = true
+                                    GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        GlassDropdownMenuItem("重命名歌单") {
+                                            menu = false
+                                            renaming = true
+                                        }
+                                        GlassDropdownMenuItem("删除歌单") {
+                                            menu = false
+                                            deleting = true
+                                        }
                                     }
                                 }
                             }
-                        }
-                    } else if (recentOnly) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { recentOnly = false; query = "" }) {
-                                Icon(NckikIcons.ArrowBack, "返回歌单")
+                        } else if (recentOnly) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { recentOnly = false; query = "" }) {
+                                    Icon(NckikIcons.ArrowBack, "返回歌单")
+                                }
+                                Text("最近播放", style = MaterialTheme.typography.titleMedium)
                             }
-                            Text("最近播放", style = MaterialTheme.typography.titleMedium)
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
+                                GlassTextButton(onClick = { creating = true }) { Text("新建歌单") }
+                                GlassTextButton(onClick = { recentOnly = true; query = "" }) { Text("最近播放") }
+                            }
                         }
-                    } else {
+                    }
+                    if (tab == 1 || tab == 2 || tab == 3 && playlist != null) {
+                        val playable = remember(rows) { viewModel.playablePlaylist(rows.mapNotNull { it.track }) }
+                        PlayAllButton(playable.size, enabled = !closing) { playAll(playable) }
+                    }
+                    GlassTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text(if (playlistOverview) "搜索歌单或最近播放" else "搜索曲名、艺人或专辑") },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            { IconButton(onClick = { query = "" }) { Icon(NckikIcons.Close, "清除搜索") } }
+                        } else null,
+                        shape = tokens.searchShape,
+                    )
+                    val radioEnabled = viewModel.uiState.collectAsState().value.settings.radioEnabled
+                    if (tab == 0 && radioEnabled) {
+                        val active by viewModel.radio.active.collectAsState()
+                        val starting by viewModel.radio.starting.collectAsState()
+                        GlassTextButton(onClick = {
+                            when {
+                                active -> viewModel.radio.restore()
+                                starting -> viewModel.radio.cancelStart()
+                                else -> viewModel.radio.start()
+                            }
+                        }) {
+                            Text(if (active) "返回原队列" else if (starting) "取消选曲" else "进入个性电台")
+                        }
+                    } else if (tab == 0 || tab == 1) {
                         Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
-                            GlassTextButton(onClick = { creating = true }) { Text("新建歌单") }
-                            GlassTextButton(onClick = { recentOnly = true; query = "" }) { Text("最近播放") }
+                            GlassTextButton(onClick = onScan, enabled = !scanning) {
+                                Icon(NckikIcons.Refresh, null)
+                                Text(if (scanning) " 正在扫描" else " 扫描本机音乐")
+                            }
+                            GlassTextButton(onClick = onAddFolder) {
+                                Icon(NckikIcons.Folder, null)
+                                Text(" 添加目录")
+                            }
                         }
                     }
-                }
-                if (tab == 1 || tab == 2 || tab == 3 && playlist != null) {
-                    val playable = remember(rows) { viewModel.playablePlaylist(rows.mapNotNull { it.track }) }
-                    PlayAllButton(playable.size, enabled = !closing) { playAll(playable) }
-                }
-                GlassTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text(if (playlistOverview) "搜索歌单或最近播放" else "搜索曲名、艺人或专辑") },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        { IconButton(onClick = { query = "" }) { Icon(NckikIcons.Close, "清除搜索") } }
-                    } else null,
-                    shape = tokens.searchShape,
-                )
-                val radioEnabled = viewModel.uiState.collectAsState().value.settings.radioEnabled
-                if (tab == 0 && radioEnabled) {
-                    val active by viewModel.radio.active.collectAsState()
-                    val starting by viewModel.radio.starting.collectAsState()
-                    GlassTextButton(onClick = {
-                        when {
-                            active -> viewModel.radio.restore()
-                            starting -> viewModel.radio.cancelStart()
-                            else -> viewModel.radio.start()
-                        }
-                    }) {
-                        Text(if (active) "返回原队列" else if (starting) "取消选曲" else "进入个性电台")
-                    }
-                } else if (tab == 0 || tab == 1) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
-                        GlassTextButton(onClick = onScan, enabled = !scanning) {
-                            Icon(NckikIcons.Refresh, null)
-                            Text(if (scanning) " 正在扫描" else " 扫描本机音乐")
-                        }
-                        GlassTextButton(onClick = onAddFolder) {
-                            Icon(NckikIcons.Folder, null)
-                            Text(" 添加目录")
-                        }
-                    }
-                }
-                val results = remember(rows, search) { rows.filter { it.matches(search) } }
-                key(tab, playlistId, recentOnly) {
-                    val listState = if (playlistOverview) playlistOverviewState else rememberLazyListState()
-                    val drag = remember(rows, search) { QueueDrag() }
-                    val reorder = if (actions.moveQueueItem != null && rows.size > 1) {
-                        queueDragModifier(listState, rows, drag, actions.moveQueueItem)
-                    } else Modifier
-                    SheetLazyColumn(Modifier.fillMaxWidth().weight(1f).then(reorder), state = listState) {
-                        if (playlistOverview) {
-                            items(playlists.filter { it.text("name").contains(search, ignoreCase = true) }) { list ->
-                                CustomPlaylistRow(list, tracksById) {
-                                    playlistId = list.text("id")
-                                    query = ""
+                    val results = remember(rows, search) { rows.filter { it.matches(search) } }
+                    key(tab, playlistId, recentOnly) {
+                        val listState = if (playlistOverview) playlistOverviewState else rememberLazyListState()
+                        val drag = remember(rows, search) { QueueDrag() }
+                        val reorder = if (actions.moveQueueItem != null && rows.size > 1) {
+                            queueDragModifier(listState, rows, drag, actions.moveQueueItem)
+                        } else Modifier
+                        SheetLazyColumn(Modifier.fillMaxWidth().weight(1f).then(reorder), state = listState) {
+                            if (playlistOverview) {
+                                items(playlists.filter { it.text("name").contains(search, ignoreCase = true) }) { list ->
+                                    CustomPlaylistRow(list, tracksById) {
+                                        playlistId = list.text("id")
+                                        query = ""
+                                    }
+                                }
+                                if (loadOnline) {
+                                    onlinePlaylistRows(onlineLists, search, source, loginRevision, viewModel,
+                                        onRetry = { onlineRevision++ }, onLogin = { onLogin(source) },
+                                    ) { onlinePlaylist = it }
+                                }
+                                item {
+                                    Text("最近播放", Modifier.padding(start = NckikSpacing.xs, top = NckikSpacing.md, bottom = NckikSpacing.xs),
+                                        style = MaterialTheme.typography.titleSmall)
                                 }
                             }
-                            if (loadOnline) {
-                                onlinePlaylistRows(onlineLists, search, source, loginRevision, viewModel,
-                                    onRetry = { onlineRevision++ }, onLogin = { onLogin(source) },
-                                ) { onlinePlaylist = it }
+                            if (results.isEmpty()) {
+                                item {
+                                    EmptyList(when {
+                                        search.isNotEmpty() -> "未找到匹配的曲目"
+                                        scanning && tab == 1 -> "正在扫描本机音乐"
+                                        tab == 0 -> "当前队列为空"
+                                        tab == 1 -> "本地曲库为空"
+                                        tab == 2 -> "还没有收藏歌曲"
+                                        playlist == null -> "暂无播放记录"
+                                        else -> "歌单为空"
+                                    })
+                                }
                             }
-                            item {
-                                Text("最近播放", Modifier.padding(start = NckikSpacing.xs, top = NckikSpacing.md, bottom = NckikSpacing.xs),
-                                    style = MaterialTheme.typography.titleSmall)
-                            }
+                            trackRows(results, rows, currentId, favoriteIds, actions, currentIndex = currentIndex, drag = drag)
                         }
-                        if (results.isEmpty()) {
-                            item {
-                                EmptyList(when {
-                                    search.isNotEmpty() -> "未找到匹配的曲目"
-                                    scanning && tab == 1 -> "正在扫描本机音乐"
-                                    tab == 0 -> "当前队列为空"
-                                    tab == 1 -> "本地曲库为空"
-                                    tab == 2 -> "还没有收藏歌曲"
-                                    playlist == null -> "暂无播放记录"
-                                    else -> "歌单为空"
-                                })
-                            }
-                        }
-                        trackRows(results, rows, currentId, favoriteIds, actions, currentIndex = currentIndex, drag = drag)
                     }
                 }
             }
-        }
 
-        addingTrack?.let { track ->
-            AddToPlaylistDialog(track, viewModel, onLogin, onDismiss = { addingTrack = null })
-        }
-        if (creating) {
-            NewLocalPlaylistDialog(onDismiss = { creating = false }) { name ->
-                viewModel.createCustomPlaylist(name)
-                creating = false
+            addingTrack?.let { track ->
+                AddToPlaylistDialog(track, viewModel, onLogin, onDismiss = { addingTrack = null })
             }
-        }
-        if (renaming && playlist != null) {
-            RenameLocalPlaylistDialog(
-                initialName = playlist.text("name"),
-                onDismiss = { renaming = false },
-            ) { name ->
-                viewModel.renameCustomPlaylist(playlist.text("id"), name)
-                renaming = false
+            if (creating) {
+                NewLocalPlaylistDialog(onDismiss = { creating = false }) { name ->
+                    viewModel.createCustomPlaylist(name)
+                    creating = false
+                }
             }
-        }
-        if (deleting && playlist != null) {
-            GlassDialog(
-                onDismissRequest = { deleting = false },
-                title = { Text("删除歌单") },
-                text = { Text("删除「${playlist.text("name")}」？", Modifier.verticalScroll(rememberScrollState())) },
-                confirmButton = {
-                    GlassTextButton(onClick = {
-                        viewModel.deleteCustomPlaylist(playlist.text("id"))
-                        playlistId = null
-                        deleting = false
-                    }) { Text("删除") }
-                },
-                dismissButton = { GlassTextButton(onClick = { deleting = false }) { Text("取消") } },
-            )
-        }
-        fallbackTrack?.let { track ->
-            key(track) {
-                FallbackPicker(track, viewModel.sourceRegistry, onDismiss = { fallbackTrack = null }) {
-                    fallbackTrack = null
-                    onPlay(listOf(it), 0, false)
+            if (renaming && playlist != null) {
+                RenameLocalPlaylistDialog(
+                    initialName = playlist.text("name"),
+                    onDismiss = { renaming = false },
+                ) { name ->
+                    viewModel.renameCustomPlaylist(playlist.text("id"), name)
+                    renaming = false
+                }
+            }
+            if (deleting && playlist != null) {
+                GlassDialog(
+                    onDismissRequest = { deleting = false },
+                    title = { Text("删除歌单") },
+                    text = { Text("删除「${playlist.text("name")}」？", Modifier.verticalScroll(rememberScrollState())) },
+                    confirmButton = {
+                        GlassTextButton(onClick = {
+                            viewModel.deleteCustomPlaylist(playlist.text("id"))
+                            playlistId = null
+                            deleting = false
+                        }) { Text("删除") }
+                    },
+                    dismissButton = { GlassTextButton(onClick = { deleting = false }) { Text("取消") } },
+                )
+            }
+            fallbackTrack?.let { track ->
+                key(track) {
+                    FallbackPicker(track, viewModel.sourceRegistry, onDismiss = { fallbackTrack = null }) {
+                        fallbackTrack = null
+                        onPlay(listOf(it), 0, false)
+                    }
                 }
             }
         }

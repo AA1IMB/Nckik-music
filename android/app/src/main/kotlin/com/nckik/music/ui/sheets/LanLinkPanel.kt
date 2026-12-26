@@ -34,7 +34,7 @@ internal fun LanLinkPanel(model: MainViewModel, settings: AppSettingsState, enab
                             val seconds = model.syncListeningStats()
                             task.message = "同步完成 · 累计 ${com.nckik.music.core.ListeningStats.formatDurationText(seconds)}"
                         }
-                    }, modifier = Modifier.fillMaxWidth(), enabled = enabled && !task.busy) { Text("双向同步听歌统计") }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = enabled && !task.busy) { Text("同步听歌记录") }
                     Text("合并手机和电脑的听歌记录，同一次播放只计一次。", style = MaterialTheme.typography.bodySmall)
                     GlassTextButton(onClick = {
                         task.run { model.configureLibrary(LAN_KEY, "") { it.copy(lanServer = LanServerConfig()) } }

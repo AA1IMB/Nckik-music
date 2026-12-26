@@ -3,8 +3,8 @@ package com.nckik.music.audio
 import com.nckik.music.core.Queue
 
 enum class UnplayableTrackAction(val id: String, val label: String) {
-    Fallback("fallback", "切换其他音源播放"),
-    Skip("skip", "直接跳过下一首");
+    Fallback("fallback", "尝试其他音源"),
+    Skip("skip", "播放下一首");
 
     companion object {
         fun fromSetting(rawAction: String?, legacyAutoFallback: Boolean = true): UnplayableTrackAction =

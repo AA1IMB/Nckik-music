@@ -91,9 +91,9 @@ private val liquidSpecs = mapOf(
     GlassLevel.Subtle to GlassSpec(.5.dp, .18f, .015f),
     GlassLevel.Card to GlassSpec(.5.dp, .32f, .035f),
     GlassLevel.Control to GlassSpec(.75.dp, .62f, .065f, blur = 3.dp, height = 8.dp, amount = 4.dp),
-    GlassLevel.Floating to GlassSpec(1.dp, .94f, .095f, .12f, 4.dp, 14.dp, 9.dp, .42f),
-    GlassLevel.Sheet to GlassSpec(.75.dp, .76f, .07f, windowBlurPx = 36),
-    GlassLevel.Elevated to GlassSpec(1.dp, .84f, .08f, .12f, windowBlurPx = 32),
+    GlassLevel.Floating to GlassSpec(1.dp, .96f, .065f, .105f, 4.dp, 16.dp, 10.dp, .28f),
+    GlassLevel.Sheet to GlassSpec(.75.dp, .72f, .05f, windowBlurPx = 36),
+    GlassLevel.Elevated to GlassSpec(1.dp, .88f, .06f, .10f, windowBlurPx = 36),
 )
 
 internal fun glassSpec(level: GlassLevel, liquid: Boolean): GlassSpec =
@@ -340,7 +340,12 @@ private fun Modifier.sampleBackdrop(
     // 播放进度等前景更新不应导致重新构建背景滤镜。
     val background = tokens.base
     // 毛玻璃高半径模糊采用 0.25 倍降采样，液态玻璃背景折射采用 0.5 倍降采样，前景文字始终保持原生分辨率。
-    val sampleScale = if (liquid) .5f else .25f
+    val sampleScale = when {
+        !liquid || tokens.glassQuality == "standard" -> .25f
+        tokens.glassQuality == "high" -> .75f
+        Build.VERSION.SDK_INT < 33 || Runtime.getRuntime().availableProcessors() <= 4 -> .33f
+        else -> .5f
+    }
     return then(remember(sample, cache, shape, source, spec, liquid, opacity, background, sampleScale) {
         Modifier.onGloballyPositioned {
             val origin = it.positionInRoot()

@@ -176,6 +176,12 @@ function syncThemeControls(tokens) {
   $('#btnThemeFontClear').disabled = !theme.fontFile;
   $('#btnThemeBgClear').disabled = !theme.bgImage;
   syncThemeButton($('#swRhythm'), theme.rhythm.enabled, 'aria-checked');
+  for (const id of ['segRhythmStyle', 'rngRhythmIntensity', 'rngRhythmSmooth', 'resetRhythm']) {
+    $('#' + id).closest('.line').hidden = !theme.rhythm.enabled;
+  }
+  for (const id of ['segRhythmBarsMode', 'rngRhythmSize', 'rngRhythmOpacity']) {
+    $('#' + id).closest('.line').hidden = !theme.rhythm.enabled || !theme.rhythm.effects.bars;
+  }
   syncThemeButton($('#swCover3d'), theme.cover3d, 'aria-checked');
   for (const button of $$('#segRhythmStyle button')) {
     syncThemeButton(button, theme.rhythm.effects[button.dataset.effect], 'aria-pressed');
@@ -231,6 +237,10 @@ function bindThemeSettings() {
   fontSelect.onchange = () => {
     resetThemeFont();
     commit({ ...S.settings.customTheme, fontFamily: fontSelect.value, fontFile: '' });
+  };
+  $('#resetRhythm').onclick = () => {
+    const theme = S.settings.customTheme;
+    commit({ ...theme, rhythm: { ...normalizeCustomTheme({}).rhythm, enabled: theme.rhythm.enabled } });
   };
   $('#swRhythm').onclick = () => change('enabled', !S.settings.customTheme.rhythm.enabled);
   $('#swCover3d').onclick = () => change('cover3d', !S.settings.customTheme.cover3d);
@@ -412,7 +422,7 @@ function ensureSharedSource() {
     try {
       rhythm.context = new AudioContext({ sinkId: audio.sinkId || '' });
       rhythm.analyser = rhythm.context.createAnalyser();
-      rhythm.analyser.fftSize = 256;
+      rhythm.analyser.fftSize = 2048;
       rhythm.analyser.smoothingTimeConstant = 0;
       rhythm.analyser.minDecibels = -90;
       rhythm.analyser.maxDecibels = -20;
@@ -528,6 +538,22 @@ function resetRhythmGlow() {
 
 function stopRhythm() {
   if (!rhythm.backend) return;
+  if (!isPlayerWindowBackground() && !S.settings.lowMotion && !window.P2?.state.mini &&
+      S.settings.customTheme.rhythm.enabled && pbPaused() && rhythm.pen && document.body.classList.contains('rhy-bars')) {
+    // 暂停时只缩放静态快照，立即释放音频分析器。
+    const canvas = rhythm.pen.canvas;
+    const tail = canvas.cloneNode(false);
+    tail.removeAttribute('id');
+    tail.classList.add('wave-tail');
+    const rect = canvas.getBoundingClientRect();
+    Object.assign(tail.style, { display: 'block', left: rect.left + 'px', top: rect.top + 'px',
+      width: rect.width + 'px', height: rect.height + 'px', transform: 'none',
+      transformOrigin: document.body.classList.contains('rhy-bars-backdrop') ? 'bottom' : 'center' });
+    tail.getContext('2d').drawImage(canvas, 0, 0);
+    canvas.after(tail);
+    tail.animate([{ transform: 'scaleY(1)', opacity: 1 }, { transform: 'scaleY(.05)', opacity: 0 }],
+      { duration: 340, easing: 'ease-out' }).finished.then(() => tail.remove(), () => tail.remove());
+  }
   const wasExclusive = rhythm.backend === 'exclusive';
   rhythm.backend = '';
   cancelAnimationFrame(rhythm.frame);
@@ -547,11 +573,14 @@ function sizeRhythmCanvas() {
   if (!document.body.classList.contains('rhy-bars')) return;
   const canvas = $('#rhyCanvas');
   const column = $('.lyrcol').getBoundingClientRect();
-  const dual = !document.body.classList.contains('no-lyr') && column.width > 0 &&
+  const dual = !$('.app').classList.contains('no-lyr') && column.width > 0 &&
     column.left >= $('.covercol').getBoundingClientRect().right - 1;
-  canvas.style.setProperty('--wave-center', dual ? (column.left + column.width / 2) + 'px' : '50%');
-  canvas.style.setProperty('--wave-base', (dual ? Math.min(column.width * .84, 580) : Math.min(innerWidth * .46, 460)) + 'px');
-  canvas.style.setProperty('--wave-max', (dual ? Math.max(160, column.width - 16) : Math.max(160, innerWidth - 48)) + 'px');
+  // 歌词与紧凑频谱共用左边界。没有歌词列时，沿用单栏居中布局。
+  const anchor = dual ? $('#lnInner').getBoundingClientRect().left : 0;
+  const widthLimit = dual ? Math.min(column.right - anchor, 580) : Math.min(innerWidth * .46, 460);
+  canvas.style.setProperty('--wave-left', dual ? anchor + 'px' : '50%');
+  canvas.style.setProperty('--wave-shift', dual ? '0%' : '-50%');
+  canvas.style.setProperty('--wave-base', Math.max(1, widthLimit) + 'px');
   const { width, height } = canvas.getBoundingClientRect();
   const pixelsWide = Math.round(width * devicePixelRatio), pixelsHigh = Math.round(height * devicePixelRatio);
   if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
@@ -560,11 +589,17 @@ function sizeRhythmCanvas() {
   paintRhythmBars(S.settings.customTheme.rhythm);
 }
 
+// 将布局写入放到下一帧，避免画布尺寸反过来触发同一轮观察回调。
+let waveLayoutFrame = 0, recenterLyrics = false;
 const waveObserver = new ResizeObserver(entries => {
-  sizeRhythmCanvas();
-  if (S.lastLy >= 0 && entries.some(entry => entry.target === $('.lyrcol') && entry.contentRect.width)) {
-    centerLine(S.lastLy);
-  }
+  recenterLyrics ||= entries.some(entry => entry.target === $('.lyrcol') && entry.contentRect.width);
+  if (waveLayoutFrame) return;
+  waveLayoutFrame = requestAnimationFrame(() => {
+    waveLayoutFrame = 0;
+    sizeRhythmCanvas();
+    if (recenterLyrics && S.lastLy >= 0) centerLine(S.lastLy);
+    recenterLyrics = false;
+  });
 });
 waveObserver.observe($('.lyrcol'));
 waveObserver.observe($('#rhyCanvas'));
@@ -573,6 +608,7 @@ function syncRhythm(resizeBars = false) {
   const backend = activeRhythmBackend();
   if (backend !== rhythm.backend) {
     stopRhythm();
+    if (backend) document.querySelector('.wave-tail')?.remove();
     rhythm.backend = backend;
     if (backend === 'exclusive') window.api.exclTelemetry(true).catch(() => {});
     else if (backend === 'shared') setSharedAnalysis(true);
@@ -607,7 +643,14 @@ function readSharedRhythm(ambient) {
   if (!rhythm.analysing || rhythm.context.state !== 'running') return;
   const { analyser, frequency, target } = rhythm;
   analyser.getByteFrequencyData(frequency);
-  rhythm.targetBass = Math.max(frequency[1], frequency[2]) / 255;
+  const binHz = rhythm.context.sampleRate / analyser.fftSize;
+  let bass = 0;
+  for (let i = 1; i <= Math.ceil(160 / binHz); i++) bass = Math.max(bass, frequency[i]);
+  // 低频较少的人声与弦乐也保留轻微起伏，避免微光环完全消失。
+  for (let i = Math.ceil(160 / binHz) + 1; i <= Math.ceil(450 / binHz); i++) {
+    bass = Math.max(bass, frequency[i] * .32);
+  }
+  rhythm.targetBass = bass / 255;
   if (ambient) {
     const samples = rhythm.samples ||= new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(samples);
@@ -615,9 +658,14 @@ function readSharedRhythm(ambient) {
     for (const sample of samples) power += sample * sample;
     rhythm.targetLevel = Math.min(1, Math.sqrt(power / samples.length));
   }
+  // 对数频带按实际采样率划分，低频保留足够分辨率。
+  let start = 1;
+  const ratio = (Math.min(18000, rhythm.context.sampleRate / 2) / 40) ** (1 / 16);
   for (let band = 0; band < 16; band++) {
+    const end = Math.min(frequency.length, Math.max(start + 1, Math.round(40 * ratio ** (band + 1) / binHz)));
     let peak = 0;
-    for (let bin = Math.max(1, band * 8); bin < (band + 1) * 8; bin++) peak = Math.max(peak, frequency[bin]);
+    for (let bin = start; bin < end; bin++) peak = Math.max(peak, frequency[bin]);
+    start = end;
     target[band] = peak / 255;
   }
 }
@@ -637,7 +685,7 @@ function paintRhythmBars(settings) {
   const { bands } = rhythm;
   if (!backdrop) {
     const dpr = devicePixelRatio;
-    const count = clamp(Math.round(width / dpr / 7.8), 52, 68);
+    const count = clamp(Math.round(width / dpr / 7), 16, 96);
     const pitch = width / count;
     const w = Math.min(pitch * .64, clamp(pitch * .48, 2.2 * dpr, 3.2 * dpr));
     pen.clearRect(0, 0, width, height);
@@ -662,8 +710,8 @@ function paintRhythmBars(settings) {
         rightIdx[i] = Math.min(j + 1, bands.length - 1);
         weights[i] = .5 - .5 * Math.cos(Math.PI * (band - j));
         envelopes[i] = (.24 + .76 * Math.sin(Math.PI * x) ** .68)
-          * (.82 + .12 * Math.cos(i * .88) + .06 * Math.sin(i * 2.37));
-        xs[i] = (i + .5) * pitch - w / 2;
+          * (.94 + .06 * Math.cos(i * .48));
+        xs[i] = i * (width - w) / (count - 1);
       }
       compactWaveCache = { width, height, count, ink, pen, gloss, envelopes, leftIdx, rightIdx, weights, xs };
     }
@@ -674,7 +722,7 @@ function paintRhythmBars(settings) {
     const minH = w * 1.35, radius = w / 2;
     for (let i = 0; i < count; i++) {
       const mix = weights[i];
-      const energy = bands[leftIdx[i]] * (1 - mix) + bands[rightIdx[i]] * mix;
+      const energy = smoothRhythmBand(bands, leftIdx[i]) * (1 - mix) + smoothRhythmBand(bands, rightIdx[i]) * mix;
       const barH = Math.min(height, minH + height * envelopes[i] * Math.sqrt(Math.max(0, energy)));
       pen.roundRect(xs[i], (height - barH) / 2, w, barH, radius);
     }
@@ -695,7 +743,7 @@ function paintRhythmBars(settings) {
     const left = Math.floor(band), right = Math.min(left + 1, bands.length - 1);
     const mix = band - left;
     const energy = smoothRhythmBand(bands, left) * (1 - mix) + smoothRhythmBand(bands, right) * mix;
-    const h = energy * height;
+    const h = energy * height * (.18 + .82 * Math.sin(Math.PI * (i + .5) / count));
     if (h < height * .016) continue;
     const barHeight = Math.max(h, minHeight);
     const top = height - barHeight;
@@ -707,6 +755,12 @@ function paintRhythmBars(settings) {
     pen.roundRect((i + .5) * pitch - radius, top, barWidth, barHeight, Math.min(radius, barHeight / 2));
     pen.fill();
   }
+}
+
+// 软压缩峰值，强拍比弱拍更快起振，回落由实际帧间隔决定。
+function followEnergy(previous, input, gain, attack, release) {
+  const value = Math.tanh(Math.max(0, input) * gain * 1.25);
+  return value + (previous - value) * (value > previous ? attack : release);
 }
 
 function drawRhythm(now) {
@@ -724,10 +778,11 @@ function drawRhythm(now) {
   const smoothing = clamp(settings.smoothing, .4, .92);
   const frameSpan = rhythm.lastFrame ? (now - rhythm.lastFrame) / 16.7 : 1;
   rhythm.lastFrame = now;
-  const keep = Math.pow(smoothing, frameSpan);
-  rhythm.bass = rhythm.bass * keep + clamp(rhythm.targetBass * intensity, 0, 1) * (1 - keep);
+  const attack = Math.exp(-frameSpan * 16.7 / (20 + smoothing * 60));
+  const release = Math.exp(-frameSpan * 16.7 / (100 + smoothing * 300));
+  rhythm.bass = followEnergy(rhythm.bass, rhythm.targetBass, intensity, attack, release);
   for (let i = 0; i < 16; i++) {
-    rhythm.bands[i] = rhythm.bands[i] * keep + clamp(rhythm.target[i] * intensity, 0, 1) * (1 - keep);
+    rhythm.bands[i] = followEnergy(rhythm.bands[i], rhythm.target[i], intensity, attack, release);
   }
   if (effects.ring) document.body.style.setProperty('--rhy-bass', rhythm.bass.toFixed(3));
   if (effects.ambient) {
@@ -737,7 +792,7 @@ function drawRhythm(now) {
     rhythm.glowBaseline = energy + (baseline - energy) * Math.pow(.98, frameSpan);
     const target = clamp((Math.pow(energy, 1.25) * .52 + (energy - baseline) * 2.4) * intensity, 0, 1);
     // 起拍快速展开，回落按平滑阻尼收拢。按帧间隔计算，保持不同刷新率下的节奏。
-    const glowKeep = Math.pow(target > rhythm.glow ? .35 : .74 + smoothing * .21, frameSpan);
+    const glowKeep = Math.pow(target > rhythm.glow ? .68 : .82 + smoothing * .14, frameSpan);
     rhythm.glow = target + (rhythm.glow - target) * glowKeep;
     document.body.style.setProperty('--rhy-glow', rhythm.glow < .0005 ? '0' : rhythm.glow.toFixed(3));
   }

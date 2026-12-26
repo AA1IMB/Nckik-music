@@ -70,13 +70,16 @@ test('高分屏波形对称、间隔、透明度及歌词显隐定位', () => {
   canvas.getBoundingClientRect = () => ({ width: 340, height: 54 });
   get('.covercol').getBoundingClientRect = () => ({ right: 320 });
   document.body.classList.contains = k => k === 'rhy-bars';
-  get('.lyrcol').getBoundingClientRect = () => ({ left: 380, width: 660 });
+  get('.lyrcol').getBoundingClientRect = () => ({ left: 380, right: 1040, width: 660 });
+  get('#lnInner').getBoundingClientRect = () => ({ left: 392 });
   for (const energy of [0, .15, .8]) {
     run('rhythm.bands.fill(' + energy + '); sizeRhythmCanvas()');
-    assert.equal(canvas.style['--wave-center'], '710px');
+    assert.equal(canvas.style['--wave-left'], '392px');
+    assert.equal(rects[0][0], 0);
+    assert.equal(canvas.style['--wave-shift'], '0%');
     assert.equal(canvas.width, 680);
     assert.equal(pen.globalAlpha, .75);
-    assert.ok(rects.length >= 52 && rects.length <= 68);
+    assert.equal(rects.length, Math.round(340 / 7));
     let edge = -1;
     for (const [x, y, w, h, r] of rects) {
       assert.ok(x > edge && w >= 4.4 && w <= 6.4 && h >= w && r === w / 2);
@@ -86,7 +89,8 @@ test('高分屏波形对称、间隔、透明度及歌词显隐定位', () => {
   }
   get('.lyrcol').getBoundingClientRect = () => ({ left: 0, width: 0 });
   run('sizeRhythmCanvas()');
-  assert.equal(canvas.style['--wave-center'], '50%');
+  assert.equal(canvas.style['--wave-left'], '50%');
+  assert.equal(canvas.style['--wave-shift'], '-50%');
   run("paintRhythmBars({barsMode:'backdrop',barOpacity:.5})");
   assert.equal(rects.length, 32);
   assert.ok(rects.every(([, y, , h]) => y + h === canvas.height));
@@ -114,4 +118,19 @@ test('播放中先释放文件，写回成功或失败均从原进度恢复', as
   events.length = 0;
   await assert.rejects(run('updateLocalTags(S.tracks[0],{})'), /占用/);
   assert.deepEqual(events, ['暂停', '移除', '释放', '写入', [0, 7.25, true]]);
+});
+
+test('律动按时间平滑，跨刷新率一致且回落慢于起振', () => {
+  const follow = run('followEnergy');
+  const values = [60, 120, 144].map(hz => {
+    const attack = Math.exp(-1000 / hz / 60);
+    const release = Math.exp(-1000 / hz / 300);
+    let y = 0;
+    for (let i = 0; i < hz / 2; i++) y = follow(y, .85, 1, attack, release);
+    const peak = y;
+    for (let i = 0; i < hz / 2; i++) y = follow(y, 0, 1, attack, release);
+    assert.ok(peak > .7 && peak < 1 && y > .1 && y < .2);
+    return y;
+  });
+  assert.ok(Math.max(...values) - Math.min(...values) < 1e-6);
 });

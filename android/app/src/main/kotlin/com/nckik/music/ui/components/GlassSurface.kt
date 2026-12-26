@@ -461,18 +461,20 @@ internal fun GlassDialog(
     properties: DialogProperties = DialogProperties(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val tokens = LocalNckikTheme.current
-    Dialog(onDismissRequest = onDismissRequest, properties = properties) {
-        GlassWindowBlur(GlassLevel.Elevated)
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect { window?.setDimAmount(tokens.glassScrim.alpha) }
-        CompositionLocalProvider(LocalContentColor provides tokens.fg, LocalLiquidBackdrop provides null) {
-            Column(
-                Modifier.fillMaxWidth().glassSurface(
-                    tokens.dialogShape, level = GlassLevel.Elevated,
-                ),
-                content = content,
-            )
+    com.nckik.music.ui.theme.GlassRegion("popup") {
+        val tokens = LocalNckikTheme.current
+        Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+            GlassWindowBlur(GlassLevel.Elevated)
+            val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect { window?.setDimAmount(tokens.glassScrim.alpha) }
+            CompositionLocalProvider(LocalContentColor provides tokens.fg, LocalLiquidBackdrop provides null) {
+                Column(
+                    Modifier.fillMaxWidth().glassSurface(
+                        tokens.dialogShape, level = GlassLevel.Elevated,
+                    ),
+                    content = content,
+                )
+            }
         }
     }
 }
@@ -509,17 +511,19 @@ internal fun GlassDropdownMenu(
     onDismissRequest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val tokens = LocalNckikTheme.current
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        modifier = Modifier.glassSurface(tokens.controlShape, level = GlassLevel.Elevated, backdrop = null),
-        shape = tokens.controlShape,
-        containerColor = Color.Transparent,
-        shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
-        content = content,
-    )
+    com.nckik.music.ui.theme.GlassRegion("popup") {
+        val tokens = LocalNckikTheme.current
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            modifier = Modifier.glassSurface(tokens.controlShape, level = GlassLevel.Elevated, backdrop = null),
+            shape = tokens.controlShape,
+            containerColor = Color.Transparent,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            content = content,
+        )
+    }
 }
 
 @Composable

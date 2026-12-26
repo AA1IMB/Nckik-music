@@ -36,15 +36,15 @@
   }
 
   function makeCard(def) {
-    const card = h('section', 'acccard');
+    const card = h('section', 'group acccard');
     card.dataset.p = def.id;
-    const name = h('h3', 'acctitle-name', def.title);
+    const name = h('div', 'lbl', def.title);
     name.id = 'acctitle-' + def.id;
     card.setAttribute('aria-labelledby', name.id);
 
     const head = h('div', 'line');
     const k = h('div', 'k', '登录状态');
-    k.appendChild(h('small', null, '手机 App 扫码；凭据用系统密钥库加密，只存在本机'));
+    k.appendChild(h('small', null, '使用 QQ 音乐扫码，登录凭据仅保存在本机。'));
     const state = h('div', 'v accstate', '未登录');
     head.append(k, state);
 
@@ -52,38 +52,6 @@
     const btnQr = h('button', 'ghost', '扫码登录');
     const btnCancel = h('button', 'ghost mini', '取消');
     row.append(btnQr, btnCancel);
-
-    /* 合规上游：留空就走本地免费链路；填了就走你自己的网关（VIP 由网关身份决定） */
-    let upRow = null;
-    if (def.id === 'kugou') {
-      upRow = h('div', 'line col uprow');
-      const lab = h('div', 'k', '上游网关');
-      lab.appendChild(h('small', null, '可选：填自建/本地的酷狗 API 地址（如 http://127.0.0.1:3000）；留空则只放免费曲'));
-      const ibox = h('div', 'authrow');
-      const inp = h('input', 'upinput');
-      inp.type = 'text';
-      inp.placeholder = 'http://127.0.0.1:3000';
-      const save = h('button', 'ghost mini', '保存');
-      save.onclick = async () => {
-        try {
-          const st = (await window.api.getSettings()) || {};
-          st.upstream = Object.assign({}, st.upstream || {}, { kugou: String(inp.value || '').trim() });
-          await window.api.setSettings(st);
-          window.__accToast && window.__accToast('已保存酷狗上游地址');
-        } catch (e) {
-          window.__accToast && window.__accToast('保存失败：' + (e && e.message ? e.message : e));
-        }
-      };
-      ibox.append(inp, save);
-      upRow.append(lab, ibox);
-      /* 打开面板时把已保存的值回填 */
-      (async () => {
-        try {
-          const st = (await window.api.getSettings()) || {};
-          inp.value = (st.upstream && st.upstream.kugou) || '';
-        } catch { /* 读不到就留空 */ }
-      })();
-    }
 
     const wrap = h('div', 'qrwrap');
     const box = h('div', 'qrbox');
@@ -100,27 +68,21 @@
     const list = h('div', 'acc-list');
 
     const upLine = h('div', 'line');
-    const upK = h('div', 'k', '取流');
-    upK.appendChild(h('small', null, '需要配置合规上游网关；未配置时只做登录与账号管理'));
+    const upK = h('div', 'k', '播放网关');
+    upK.appendChild(h('small', null, '未配置时仅支持登录和管理账号。'));
     const upV = h('div', 'v dim', '未配置');
     upLine.append(upK, upV);
-
-    const title = h('div', 'acctitle');
-    title.append(name);
-    if (def.id !== 'kugou') title.append(h('span', 'acctitle-tag', '官方 App 扫码'));
 
     /* 酷狗暂时关闭登录入口。
      * 已登录的凭据仍在本地（不清除），只是不再从界面发起新的登录。 */
     if (def.id === 'kugou') {
-      const coming = h('div', 'acc-coming');
-      coming.append(
-        h('div', 'acc-coming-t', '暂不支持登录'),
-        h('small', null, '仍可在曲库试听免费歌曲。')
-      );
-      card.append(title, coming);
+      k.querySelector('small').textContent = '可在曲库试听免费歌曲。';
+      state.textContent = '暂不支持登录';
+      state.classList.add('dim');
+      card.append(head);
       return {
         def: Object.assign({}, def, { disabled: true }),
-        card,
+        name, card,
         state,
         btnQr,
         btnCancel,
@@ -139,14 +101,13 @@
       };
     }
 
-    const kids = [title, head, row, wrap];
-    if (upRow) kids.push(upRow);
-    kids.push(list, upLine);
-    card.append(...kids);
+    const actions = h('div', 'line col');
+    actions.append(row);
+    card.append(head, actions, wrap, list, upLine);
 
     return {
       def,
-      card,
+      name, card,
       state,
       btnQr,
       btnCancel,
@@ -172,7 +133,7 @@
   function createPanel(mount) {
     const cards = CARDS.map(def => {
       const c = makeCard(def);
-      mount.appendChild(c.card);
+      mount.append(c.name, c.card);
       bind(c);
       return c;
     });
@@ -193,7 +154,9 @@
       c.box.classList.remove('dead', 'ok');
       c.mask.textContent = '';
       c.wrap.classList.add('show');
-      const res = await fn(c.def.id);
+      const attempt = c.attempt = (c.attempt || 0) + 1;
+      const res = await fn(c.def.id).catch(error => ({ ok: false, error }));
+      if (attempt !== c.attempt) return;
       if (!res || !res.ok) {
         fail(c, res && res.error);
         return;
@@ -203,12 +166,14 @@
 
     async function cancel(c) {
       stopTimer(c);
+      c.attempt++;
       const fn = api().accCancel;
-      if (fn) await fn(c.def.id).catch(() => null);
       c.img.textContent = '';
       c.shownSrc = '';
-      c.box.classList.remove('dead', 'ok', 'show');
+      c.box.classList.remove('dead', 'ok');
+      c.wrap.classList.remove('show');
       c.qrState.textContent = '已取消';
+      if (fn) await fn(c.def.id).catch(() => null);
       c.mask.textContent = '';
     }
 
@@ -225,7 +190,9 @@
     async function poll(c) {
       const fn = api().accPoll;
       if (!fn) return;
-      const res = await fn(c.def.id);
+      const attempt = c.attempt = (c.attempt || 0) + 1;
+      const res = await fn(c.def.id).catch(error => ({ ok: false, error }));
+      if (attempt !== c.attempt) return;
       if (!res || !res.ok) {
         fail(c, res && res.error);
         return;
@@ -259,6 +226,7 @@
       c.qrState.classList.toggle('bad', phase === 'failed' || phase === 'expired');
 
       if (phase === 'confirmed') {
+        c.wrap.classList.remove('show');
         stopTimer(c);
         api().accStatus(c.def.id).then(r => {
           if (r && r.ok) paintState(c, r.data);
@@ -327,7 +295,6 @@
     function paintList(c, accounts) {
       c.list.replaceChildren();
       if (!accounts.length) {
-        c.list.appendChild(h('div', 'acc-empty', '这个平台还没有登录过账号。'));
         return;
       }
       for (const acc of accounts) {

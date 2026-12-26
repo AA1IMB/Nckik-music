@@ -126,7 +126,7 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
     'playback-engine', 'stats-view', 'settings-shell', 'settings-tools', 'personal-music'
   ]);
   assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
-    ['secTheme', 'secAcc', 'secPlay', 'secCache', 'secAbout']);
+    ['secTheme', 'secPlay', 'secAudio', 'secLyrics', 'secLibrary', 'secAcc', 'secLink', 'secCache', 'secAbout']);
   assert.deepEqual([...html.matchAll(/data-s="(\w+)"/g)].map(m => m[1]), ['local', 'net', 'bil', 'qqapp', 'kugou']);
   const noop = () => {};
   const targets = [];

@@ -20,7 +20,7 @@ object MiniPlayerMetrics {
     val inset = (height - cover) / 2
     val progress = 2.dp
     val sourceHeight = 58.dp
-    val safeGap = 10.dp
+    val safeGap = 12.dp
     val stackHeight = height + NckikSpacing.xs + sourceHeight + safeGap
 }
 

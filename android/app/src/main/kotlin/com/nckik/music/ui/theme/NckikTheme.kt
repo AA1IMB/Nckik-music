@@ -77,6 +77,7 @@ data class NckikUiTokens(
     val lowMotion: Boolean = false,
     val glassStyle: GlassStyle = GlassStyle.Frosted,
     val liquidLevel: Int = 65,
+    val glassQuality: String = "auto",
     val fontFamily: FontFamily = FontFamily.SansSerif,
 ) {
     val isLiquidGlass: Boolean get() = glassStyle == GlassStyle.Liquid
@@ -194,7 +195,7 @@ fun NckikTheme(
     ) { if (it == GlassStyle.Liquid) 1f else 0f }
     val blending = !settings.lowMotion && (transition.currentState != requested || transition.isRunning)
     val material = if (blending) GlassStyle.Liquid else requested
-    val tokens = remember(settings.customTheme, settings.lowMotion, settings.liquidLevel, material, resolvedMode, coverAccentHex, customFontFamily) {
+    val tokens = remember(settings.customTheme, settings.lowMotion, settings.liquidLevel, settings.glassQuality, material, resolvedMode, coverAccentHex, customFontFamily) {
         val resolved = Theme.resolveThemeTokens(settings.customTheme, resolvedMode, coverAccentHex)
         val dark = resolved.mode == "dark"
         fun color(hex: String) = Color(android.graphics.Color.parseColor(hex))
@@ -215,6 +216,7 @@ fun NckikTheme(
             isDark = dark,
             lowMotion = settings.lowMotion,
             glassStyle = material,
+            glassQuality = settings.glassQuality,
             liquidLevel = settings.liquidLevel.coerceIn(0, 100),
             radiusDp = resolved.radius.dp,
             blurScale = resolved.lyricBlur.toFloat(),
@@ -262,8 +264,13 @@ fun NckikTheme(
     val blend = if (blending) remember(tokens, progress) {
         GlassBlend(tokens.copy(glassStyle = GlassStyle.Frosted), progress)
     } else null
-    CompositionLocalProvider(LocalNckikTheme provides tokens, LocalGlassBlend provides blend) {
-        MaterialTheme(colorScheme = scheme, typography = typography, content = content)
+    val areas = remember(settings.glassScope, settings.glassAreas) {
+        listOf("player", "dock", "library", "queue", "settings", "popup").filter { settings.liquidIn(it) }.toSet()
+    }
+    CompositionLocalProvider(LocalGlassRoot provides GlassRoot(tokens, blend, areas)) {
+        GlassRegion("player") {
+            MaterialTheme(colorScheme = scheme, typography = typography, content = content)
+        }
     }
 }
 
@@ -297,4 +304,20 @@ internal fun systemTypography(scale: Float, fontFamily: FontFamily = FontFamily.
         labelMedium = style(12, 16, FontWeight.Medium),
         labelSmall = style(11, 14, FontWeight.Medium),
     )
+}
+
+private data class GlassRoot(val tokens: NckikUiTokens, val blend: GlassBlend?, val areas: Set<String>)
+private val LocalGlassRoot = staticCompositionLocalOf<GlassRoot?> { null }
+
+// 嵌套弹窗从根主题解析，避免父级的磨砂设置覆盖独立分区。
+@Composable
+internal fun GlassRegion(area: String, content: @Composable () -> Unit) {
+    val root = LocalGlassRoot.current
+    if (root == null) { content(); return }
+    val active = area in root.areas
+    val tokens = remember(root.tokens, active) {
+        if (active) root.tokens else root.tokens.copy(glassStyle = GlassStyle.Frosted)
+    }
+    CompositionLocalProvider(LocalNckikTheme provides tokens,
+        LocalGlassBlend provides if (active) root.blend else null, content = content)
 }

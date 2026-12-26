@@ -38,108 +38,110 @@ internal fun artistNames(value: String, source: String): List<String> =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewModel, close: () -> Unit) {
-    val source = track.toOnlineTrack().sourceId
-    val revision = state.accounts.profiles[source]?.updatedAtMs
-    val names by produceState<List<ArtistIdentity>?>(null, track, revision) {
-        value = null
-        val resolved = if (source == "netease") withTimeoutOrNull(6000) {
-            vm.sourceRegistry.neteasePerformers(track.id).data
-        } else null
-        value = resolved.orEmpty().ifEmpty { artistNames(track.artist, source).map { ArtistIdentity(it) } }
-    }
-    var selected by remember(track, revision) { mutableStateOf<ArtistIdentity?>(null) }
-    val person = selected ?: names?.singleOrNull()
-    val name = person?.name
-    val tokens = LocalNckikTheme.current
-    var avatar by remember(track, person, revision) { mutableStateOf<String?>(null) }
-    var hot by remember(track, person, revision) { mutableStateOf(false) }
-    var songs by remember(track, person, revision) { mutableStateOf<List<LocalTrack>?>(null) }
-    var ranked by remember(name) { mutableStateOf(false) }
-    val favoriteIds = remember(state.userLists) { state.userLists.rows("favorites").map { it.text("id") }.toSet() }
-    LaunchedEffect(track, person, revision) {
-        if (name == null) return@LaunchedEffect
-        val provider = MusicSourceId.entries.find { it.id == source && source != "local" }
-        val details = person.id?.let { id ->
-            withTimeoutOrNull(8000) { vm.sourceRegistry.neteaseArtist(id).data }
+    com.nckik.music.ui.theme.GlassRegion("library") {
+        val source = track.toOnlineTrack().sourceId
+        val revision = state.accounts.profiles[source]?.updatedAtMs
+        var names by remember(track, revision) { mutableStateOf<List<ArtistIdentity>?>(null) }
+        LaunchedEffect(track, revision) {
+            val resolved = if (source == "netease") withTimeoutOrNull(6000) {
+                vm.sourceRegistry.neteasePerformers(track.id).data
+            } else null
+            names = resolved.orEmpty().ifEmpty { artistNames(track.artist, source).map { ArtistIdentity(it) } }
         }
-        avatar = details?.avatar
-        val popular = details?.hotSongs.orEmpty().filter { it.playable && !it.isTrial }.distinctBy { it.id }
-        if (popular.isNotEmpty()) {
-            hot = true
-            songs = popular.map { it.toPlayableTrack() }
-            return@LaunchedEffect
-        }
-        val remote = if (provider == null) emptyList() else withTimeoutOrNull(12000) {
-            vm.sourceRegistry.search(provider, name, 60).data.orEmpty().map { it.toPlayableTrack() }
-        }.orEmpty()
-        val result = withContext(Dispatchers.Default) {
-            val matches = (sequenceOf(track) + remote.asSequence() + state.tracks.asSequence() + state.playback.queue.asSequence())
-                .filter { it.playable && !it.isTrial && it.toOnlineTrack().sourceId == source &&
-                    artistNames(it.artist, source).any { part -> part.equals(name, true) } }
-                .distinctBy { it.id }.toList()
-            val counts = if (source == "local") vm.artistPlayCounts(matches, state) else emptyMap()
-            matches.sortedByDescending { counts[it.id] ?: 0 } to counts.values.any { it > 0 }
-        }
-        ranked = result.second
-        songs = result.first
-    }
-    GlassModalSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(true)) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).padding(horizontal = NckikSpacing.page)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                RemoteCoverThumbnail(avatar, Modifier.size(54.dp).clip(CircleShape)
-                    .background(tokens.acInk.copy(alpha = .12f))) {
-                    Text(name?.let { String(Character.toChars(it.codePointAt(0))) } ?: "♪",
-                        style = MaterialTheme.typography.headlineSmall, color = tokens.acInk)
-                }
-                Text(name ?: if (names == null) track.artist else "选择歌手", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                IconButton(onClick = close) { Icon(NckikIcons.Close, "关闭") }
+        var selected by remember(track, revision) { mutableStateOf<ArtistIdentity?>(null) }
+        val person = selected ?: names?.singleOrNull()
+        val name = person?.name
+        val tokens = LocalNckikTheme.current
+        var avatar by remember(track, person, revision) { mutableStateOf<String?>(null) }
+        var hot by remember(track, person, revision) { mutableStateOf(false) }
+        var songs by remember(track, person, revision) { mutableStateOf<List<LocalTrack>?>(null) }
+        var ranked by remember(name) { mutableStateOf(false) }
+        val favoriteIds = remember(state.userLists) { state.userLists.rows("favorites").map { it.text("id") }.toSet() }
+        LaunchedEffect(track, person, revision) {
+            if (name == null) return@LaunchedEffect
+            val provider = MusicSourceId.entries.find { it.id == source && source != "local" }
+            val details = person.id?.let { id ->
+                withTimeoutOrNull(8000) { vm.sourceRegistry.neteaseArtist(id).data }
             }
-            if (name == null) {
-                SheetLazyColumn(Modifier.fillMaxSize()) {
-                    items(names.orEmpty()) { choice ->
-                        Text(choice.name, Modifier.fillMaxWidth().clickable { selected = choice }.padding(vertical = 16.dp))
+            avatar = details?.avatar
+            val popular = details?.hotSongs.orEmpty().filter { it.playable && !it.isTrial }.distinctBy { it.id }
+            if (popular.isNotEmpty()) {
+                hot = true
+                songs = popular.map { it.toPlayableTrack() }
+                return@LaunchedEffect
+            }
+            val remote = if (provider == null) emptyList() else withTimeoutOrNull(12000) {
+                vm.sourceRegistry.search(provider, name, 60).data.orEmpty().map { it.toPlayableTrack() }
+            }.orEmpty()
+            val result = withContext(Dispatchers.Default) {
+                val matches = (sequenceOf(track) + remote.asSequence() + state.tracks.asSequence() + state.playback.queue.asSequence())
+                    .filter { it.playable && !it.isTrial && it.toOnlineTrack().sourceId == source &&
+                        artistNames(it.artist, source).any { part -> part.equals(name, true) } }
+                    .distinctBy { it.id }.toList()
+                val counts = if (source == "local") vm.artistPlayCounts(matches, state) else emptyMap()
+                matches.sortedByDescending { counts[it.id] ?: 0 } to counts.values.any { it > 0 }
+            }
+            ranked = result.second
+            songs = result.first
+        }
+        GlassModalSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(true)) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).padding(horizontal = NckikSpacing.page)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RemoteCoverThumbnail(avatar, Modifier.size(54.dp).clip(CircleShape)
+                        .background(tokens.acInk.copy(alpha = .12f))) {
+                        Text(name?.let { String(Character.toChars(it.codePointAt(0))) } ?: "♪",
+                            style = MaterialTheme.typography.headlineSmall, color = tokens.acInk)
+                    }
+                    Text(name ?: if (names == null) track.artist else "选择歌手", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = close) { Icon(NckikIcons.Close, "关闭") }
+                }
+                if (name == null) {
+                    SheetLazyColumn(Modifier.fillMaxSize()) {
+                        items(names.orEmpty()) { choice ->
+                            Text(choice.name, Modifier.fillMaxWidth().clickable { selected = choice }.padding(vertical = 16.dp))
+                        }
+                    }
+                    return@Column
+                }
+                val rows = songs.orEmpty()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(when {
+                        hot -> "热门歌曲"
+                        ranked -> "我常听的"
+                        source == "local" -> "本地歌曲"
+                        source == "bilibili" -> "相关投稿"
+                        else -> "相关歌曲"
+                    }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    GlassTextButton(onClick = { vm.playAll(rows); close() }, enabled = rows.isNotEmpty()) {
+                        Text("播放全部")
                     }
                 }
-                return@Column
-            }
-            val rows = songs.orEmpty()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(when {
-                    hot -> "热门歌曲"
-                    ranked -> "我常听的"
-                    source == "local" -> "本地歌曲"
-                    source == "bilibili" -> "相关投稿"
-                    else -> "相关歌曲"
-                }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                GlassTextButton(onClick = { vm.playAll(rows); close() }, enabled = rows.isNotEmpty()) {
-                    Text("播放全部")
-                }
-            }
-            if (rows.isEmpty()) Text(if (songs == null) "正在加载…" else "暂无可播放的歌曲")
-            SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                items(rows.size, key = { rows[it].id }) { i ->
-                    val item = rows[i]
-                    val favorite = item.id in favoriteIds
-                    var expanded by remember { mutableStateOf(false) }
-                    Row(Modifier.fillMaxWidth().trackHighlight(item.id == state.playback.currentTrack?.id)
-                        .clickable { vm.playTrackInQueue(rows, i); close() }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        TrackCover(item)
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(item.album.ifBlank { item.artist }, color = tokens.ctl, maxLines = 1,
-                                style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
-                        }
-                        IconButton(onClick = { vm.toggleFavorite(item) }) {
-                            Icon(if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
-                                if (favorite) "取消红心" else "添加红心", tint = if (favorite) tokens.acInk else tokens.ctl)
-                        }
-                        Box {
-                            IconButton(onClick = { expanded = true }) { Icon(NckikIcons.More, "曲目操作") }
-                            GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                                GlassDropdownMenuItem("下一首播放") { expanded = false; vm.enqueue(item, true) }
-                                GlassDropdownMenuItem("加入队列") { expanded = false; vm.enqueue(item, false) }
+                if (rows.isEmpty()) Text(if (songs == null) "正在加载…" else "暂无可播放的歌曲")
+                SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    items(rows.size, key = { rows[it].id }) { i ->
+                        val item = rows[i]
+                        val favorite = item.id in favoriteIds
+                        var expanded by remember { mutableStateOf(false) }
+                        Row(Modifier.fillMaxWidth().trackHighlight(item.id == state.playback.currentTrack?.id)
+                            .clickable { vm.playTrackInQueue(rows, i); close() }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            TrackCover(item)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.album.ifBlank { item.artist }, color = tokens.ctl, maxLines = 1,
+                                    style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { vm.toggleFavorite(item) }) {
+                                Icon(if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
+                                    if (favorite) "取消红心" else "添加红心", tint = if (favorite) tokens.acInk else tokens.ctl)
+                            }
+                            Box {
+                                IconButton(onClick = { expanded = true }) { Icon(NckikIcons.More, "曲目操作") }
+                                GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                    GlassDropdownMenuItem("下一首播放") { expanded = false; vm.enqueue(item, true) }
+                                    GlassDropdownMenuItem("加入队列") { expanded = false; vm.enqueue(item, false) }
+                                }
                             }
                         }
                     }

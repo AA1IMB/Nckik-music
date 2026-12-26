@@ -574,7 +574,7 @@ function renderUp(provider) {
     return;
   }
   if (st.status === 'error' || st.status === 'idle') {
-    const msg = st.err || (label + '：还没有登录账号（设置 → 播放账号）');
+    const msg = st.err || (label + '：还没有登录账号（设置 → 账号）');
     list.innerHTML = emptyRow(msg);
     $('#libCount').textContent = '';
     list.onclick = null;

@@ -726,7 +726,7 @@ function idnPaint() {
   } else {
     box.textContent = ch || '·';
   }
-  if (now) now.textContent = a ? (a.name + ' · ' + label) : '未登录（点设置里的播放账号登录）';
+  if (now) now.textContent = a ? (a.name + ' · ' + label) : '未登录，请前往「设置 → 账号」登录';
 }
 
 function idnRenderList() {
@@ -739,7 +739,7 @@ function idnRenderList() {
     rows.push('<div class="idn-sec' + (cur ? ' on' : '') + '">' + esc(p.label)
       + '<small>' + (accs.length ? accs.length + ' 个账号' : (p.error ? '读取失败' : '未登录')) + '</small></div>');
     if (!accs.length) {
-      rows.push('<div class="idn-empty">在「设置 → 播放账号」里扫码登录</div>');
+      rows.push('<div class="idn-empty">在「设置 → 账号」里扫码登录</div>');
       continue;
     }
     for (const a of accs) {
@@ -1075,7 +1075,11 @@ function bindPeqSettings() {
     } catch (error) { $('#peqStatus').textContent = '导出失败 · ' + error.message; }
   };
   renderPeqSettings(effectivePeq(S.settings.usbExclusive));
-  new ResizeObserver(drawPeqCurve).observe($('#peqCurveCanvas'));
+  let curveFrame = 0;
+  new ResizeObserver(() => {
+    if (curveFrame) return;
+    curveFrame = requestAnimationFrame(() => { curveFrame = 0; drawPeqCurve(); });
+  }).observe($('#peqCurveCanvas'));
 }
 
 function bindPrivateSources() {

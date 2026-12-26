@@ -111,6 +111,7 @@ class PeqAudioProcessor : BaseAudioProcessor() {
     override fun onReset() = clearDelays()
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 internal fun ByteBuffer.readSample(encoding: Int): Double = when (encoding) {
     C.ENCODING_PCM_16BIT -> short / 32768.0
     C.ENCODING_PCM_24BIT -> {
@@ -121,6 +122,7 @@ internal fun ByteBuffer.readSample(encoding: Int): Double = when (encoding) {
     else -> float.toDouble()
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 internal fun ByteBuffer.writeSample(encoding: Int, x: Double) {
     when (encoding) {
         C.ENCODING_PCM_16BIT -> putShort((x * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())

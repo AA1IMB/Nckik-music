@@ -38,7 +38,7 @@ const fontSamples = {
     'HEsXU+ful2VM8k9UVMHyBdr2vFj0nBWyLEaJnCNX2nVi6AH/BnKLVW00ABKeOBzjBgilZrkBAAA='
   ].join(''),
 };
-const sections = ['secTheme', 'secAcc', 'secPlay', 'secCache', 'secAbout'];
+const sections = ['secTheme', 'secPlay', 'secAudio', 'secLyrics', 'secLibrary', 'secAcc', 'secLink', 'secCache', 'secAbout'];
 const stageButtons = [
   'btnLib', 'btnIdn', 'btnSet', 'btnMini', 'wFs', 'wMin', 'wMax', 'wClose',
   'btnLyrEmptyMatch', 'btnLyrMinus', 'btnLyrReset', 'btnLyrPlus', 'btnLyrMatch',
@@ -184,12 +184,14 @@ async function probeLayout() {
   check('主界面按钮清单与本地曲库入口符合基线', isDeepStrictEqual(buttons, stageButtons)
     && await js("plSources()[0].name === '本地曲库'"), buttons);
   await click('#btnSet');
-  check('侧栏保持五个分区', isDeepStrictEqual(await js("$$('#setNav button[data-sec]').map(el => el.dataset.sec)"), sections));
+  check('侧栏九个分区', isDeepStrictEqual(await js("$$('#setNav button[data-sec]').map(el => el.dataset.sec)"), sections));
   for (const id of sections) {
     await click(`#setNav button[data-sec="${id}"]`);
     check('切换到设置分区 ' + id, await js(`$('#setNav [aria-current]').dataset.sec === ${json(id)}
       && $$('.set-pane.active').length === 1 && $('.set-pane.active').dataset.pane === ${json(id)}`));
   }
+  check('设置开关支持键盘操作并同步读屏状态', await js(`$$('#popSet button.sw').every(el =>
+    el.getAttribute('role') === 'switch' && el.getAttribute('aria-checked') === String(el.classList.contains('on')))`));
   await js("$('#setNav .on').focus(); showSettingsPane('secTheme'); void 0");
   check('脚本切页撤掉旧侧栏按钮焦点', await js("!$('#setNav [data-sec=secAbout]').matches(':focus')"));
   const [width, height] = win.getMinimumSize();
@@ -198,9 +200,27 @@ async function probeLayout() {
     const panel = $('#dSet').getBoundingClientRect(), nav = $('#setNav').getBoundingClientRect(), body = $('#setBody');
     const area = body.getBoundingClientRect(), last = $('#segThemePreset button:last-child').getBoundingClientRect();
     return Math.abs(innerWidth - ${width}) <= 4 && Math.abs(innerHeight - ${height}) <= 4 && panel.top >= 0 && panel.left >= 0
+      && Math.abs(panel.left + panel.right - innerWidth) <= 1 && Math.abs(panel.top + panel.bottom - innerHeight) <= 1
       && panel.right <= innerWidth && panel.bottom <= innerHeight && nav.right <= area.left + 1
       && last.right <= area.right && body.scrollHeight > body.clientHeight && body.scrollWidth <= body.clientWidth;
   })()`);
+  await click('#setNav [data-sec=secAudio]');
+  const selectTest = await js(`(() => {
+    const field = $('#setRgMode'), menu = $('#settingsOptions'), old = field.value;
+    const key = key => field.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}));
+    field.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));
+    const r = menu.getBoundingClientRect();
+    const fits = r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+    key('End'); key('Escape');
+    const cancelled = !menu.matches(':popover-open') && field.value === old && $('#dSet').classList.contains('show');
+    key(' '); key('End'); key('Enter');
+    const changed = field.value === 'album' && S.settings.replayGain === 'album';
+    key(' '); menu.children[0].click();
+    return {fits, cancelled, changed, restored:field.value === 'off' && S.settings.replayGain === 'off'};
+  })()`);
+  check('设置下拉菜单避开窗口边缘，支持键盘取消、确认及鼠标选择', Object.values(selectTest).every(Boolean), selectTest);
+  await click('#setNav [data-sec=secTheme]');
+
 }
 
 async function probeAccountCards() {
@@ -218,38 +238,24 @@ async function probeAccountCards() {
     await click('#segTheme [data-t=' + mode + ']');
     await click('#setNav [data-sec=secAcc]');
     const layout = await js(String.raw`(() => {
-      const mount = $('#accCards'), [qq, kugou] = mount.children, body = $('#setBody');
-      const cards = [qq, kugou].map(card => {
-        const rect = card.getBoundingClientRect(), style = getComputedStyle(card);
-        const contrastOnWhite = el => {
-          const [r, g, b, alpha = 1] = getComputedStyle(el).color.match(/[\d.]+/g).map(Number);
-          const hex = '#' + [r,g,b].map(c => Math.round(c * alpha + 255 * (1 - alpha)).toString(16).padStart(2, '0')).join('');
-          return contrast(hex, '#ffffff');
-        };
-        const text = '.acctitle-name, .acctitle-tag, .line .k, .line small, .line .v, .authrow button, .qrhelp, '
-          + '.qracts button, .acc-name, .acc-sub, .acc-rowacts button, .acc-coming-t, .acc-coming small';
+      const body = $('#setBody'), ref = getComputedStyle($('#pane-secAcc .group'));
+      const cards = $$('#accCards .acccard').map(card => {
+        const style = getComputedStyle(card), label = card.previousElementSibling;
         return {
-          provider: card.dataset.p, top: rect.top, bottom: rect.bottom,
-          white: style.backgroundColor === 'rgb(255, 255, 255)', radius: parseFloat(style.borderTopLeftRadius),
-          contrast: Math.min(...$$(text, card).map(contrastOnWhite)),
-          padded: ['.acctitle', '.line', '.authrow', '.qrwrap', '.acc-list', '.acc-coming'].every(sel => {
-            const el = $(sel, card);
-            if (!el) return true;
-            const cs = getComputedStyle(el);
-            return parseFloat(cs.paddingLeft) >= 14 && cs.paddingRight === cs.paddingLeft;
-          }),
-          inBounds: rect.left >= body.getBoundingClientRect().left && rect.right <= body.getBoundingClientRect().right
-            && card.scrollWidth <= card.clientWidth
+          provider: card.dataset.p, title: label.textContent,
+          matches: label.matches('.lbl') && label.id === card.getAttribute('aria-labelledby')
+            && style.backgroundColor === ref.backgroundColor && style.borderRadius === ref.borderRadius
+            && style.color === ref.color && card.scrollWidth <= card.clientWidth,
+          padded: parseFloat(getComputedStyle($('.line', card)).paddingLeft) >= 14
         };
       });
-      return { cards, gap: cards[1].top - cards[0].bottom, bodyFits: body.scrollWidth <= body.clientWidth,
-        hasAccount: !!$('.acc-row', qq), statusNoWrap: getComputedStyle($('.accstate', qq)).whiteSpace === 'nowrap',
-        separate: !mount.classList.contains('group') && mount.children.length === 2 && document.body.dataset.theme === ${json(mode)} };
+      return { cards, bodyFits: body.scrollWidth <= body.clientWidth, theme: document.body.dataset.theme,
+        hasAccount: !!$('#accCards .acc-row'), statusNoWrap: getComputedStyle($('#accCards .accstate')).whiteSpace === 'nowrap' };
     })()`);
-    check('最小窗口的' + (mode === 'dark' ? '深色' : '浅色') + '主题中，两张白卡独立、有间距且文字对比度达标',
-      layout.separate && layout.gap >= 14 && layout.bodyFits && layout.hasAccount && layout.statusNoWrap
-        && layout.cards.map(card => card.provider).join() === 'qqapp,kugou'
-        && layout.cards.every(card => card.white && card.radius > 0 && card.padded && card.inBounds && card.contrast >= 4.5), layout);
+    check('最小窗口的' + (mode === 'dark' ? '深色' : '浅色') + '主题中，平台独立且与网易云共用卡片样式',
+      layout.theme === mode && layout.bodyFits && layout.hasAccount && layout.statusNoWrap
+        && layout.cards.map(card => card.title).join() === 'QQ 音乐,酷狗音乐'
+        && layout.cards.every(card => card.matches && card.padded), layout);
   }
   await js("$('.acccard[data-p=qqapp] .qrwrap').classList.remove('show'); void 0");
   await click('#setNav [data-sec=secTheme]');
@@ -576,6 +582,7 @@ async function probeCoverTilt() {
     await expect('页面恢复后响应新的封面指针事件', tilted);
     await click('#btnMini');
     await expect('进入迷你模式时复位封面并停止 rAF', `window.P2.state.mini && (${resting})`);
+    await moveMouse(4, 70);
     await click('#miniExpand');
     await expect('退出迷你模式后封面保持静止', `!window.P2.state.mini && (${resting}) && innerHeight > 400`);
     await hover(.76, .76);
@@ -596,7 +603,8 @@ async function probeRhythm() {
     && rhythm.glow === 0 && rhythm.glowBaseline === null`;
   const sleeping = `!rhythm.frame && !rhythm.analysing && !activeRhythmBackend() && (${effectClasses([])})
     && (${ambientHidden}) && +${css('rhy-bass')} === 0`;
-  check('频谱滑块标签使用「频谱不透明度」', await js("$('#rngRhythmOpacity').labels[0]?.textContent.trim() === '频谱不透明度'"));
+  check('频谱滑块标签使用「不透明度」', await js("$('#rngRhythmOpacity').labels[0]?.textContent.trim() === '不透明度'"));
+  check('律动关闭时收起关联选项', await js("$('#segRhythmStyle').closest('.line').hidden && $('#rngRhythmSize').closest('.line').hidden"));
   await js('void playAt(0)');
   await expect('默认关闭时真实混音播放，未创建 AudioContext', "audio.currentTime > .1 && !pbPaused() && !rhythm.context && !rhythm.frame");
   await toggleEffect('ambient');
@@ -636,14 +644,14 @@ async function probeRhythm() {
   ];
   for (const [effect, selected] of combinations) {
     await toggleEffect(effect);
-    const backend = selected.length ? "rhythm.backend === 'shared' && rhythm.context?.state === 'running' && rhythm.analyser?.fftSize === 256" : sleeping;
+    const backend = selected.length ? "rhythm.backend === 'shared' && rhythm.context?.state === 'running' && rhythm.analyser?.fftSize === 2048" : sleeping;
     await expect('真实混音驱动特效组合 ' + (selected.join(' + ') || '全关'), `(${backend}) && (${renderedEffects(selected)})`);
   }
 
   await toggleEffect('bars');
   const canvasGeometry = `(() => {
     const canvas = $('#rhyCanvas'), rect = canvas.getBoundingClientRect();
-    return { width: rect.width, height: rect.height, innerWidth, pixelsWide: canvas.width, pixelsHigh: canvas.height,
+    return { aligned: Math.abs(rect.left + compactWaveCache.xs[0] / devicePixelRatio - $('.ln-inner').getBoundingClientRect().left) <= 1, width: rect.width, height: rect.height, innerWidth, pixelsWide: canvas.width, pixelsHigh: canvas.height,
       fullWidth: Math.abs(rect.width - innerWidth) <= 1 && Math.abs(rect.left) <= 1 && Math.abs(rect.bottom - innerHeight) <= 1,
       sharp: canvas.width === Math.round(rect.width * devicePixelRatio) && canvas.height === Math.round(rect.height * devicePixelRatio),
       safe: rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= $('.ctrl').getBoundingClientRect().top + 1 };
@@ -654,9 +662,9 @@ async function probeRhythm() {
     && await js(`${css('rhy-bar-scale')} === '0.5' && $('#rngRhythmSize').nextElementSibling.value === '50%'`), smaller);
   await input('rngRhythmSize', 180);
   const larger = await js(canvasGeometry);
-  check('180% 频谱等比放大并保持清晰、避开控制栏', larger.sharp && larger.safe
-    && Math.abs(larger.width / smaller.width - 3.6) < .05 && Math.abs(larger.height / smaller.height - 3.6) < .05
-    && larger.pixelsWide > smaller.pixelsWide && larger.pixelsHigh > smaller.pixelsHigh
+  check('180% 只改变频谱高度，左侧保持对齐', larger.sharp && larger.safe
+    && larger.width === smaller.width && larger.aligned && smaller.aligned && Math.abs(larger.height / smaller.height - 3.6) < .05
+    && larger.pixelsWide === smaller.pixelsWide && larger.pixelsHigh > smaller.pixelsHigh
     && await js(`${css('rhy-bar-scale')} === '1.8' && $('#rngRhythmSize').nextElementSibling.value === '180%'`), { smaller, larger });
   await expect('放大后的画布仍在绘制频谱', `${barAlpha} > 0`);
   await input('rngRhythmSize', 200);
@@ -731,7 +739,7 @@ async function probeRhythm() {
     finally { style.setProperty('--rhy-glow', previous); }
   })()`);
   check('封面后方呼吸光晕随包络扩张并提亮，外缘辉光同步变化', bright.scale - dim.scale > .15
-    && bright.opacity - dim.opacity > .45 && bright.shadow !== dim.shadow, { dim, bright });
+    && Math.abs(bright.opacity - dim.opacity - .6 * .62) < .01 && bright.shadow !== dim.shadow, { dim, bright });
   check('整屏两团径向光晕均响应包络', dim.background.length === 3 && bright.background.length === 3
     && bright.background[0] !== dim.background[0] && bright.background[1] !== dim.background[1]
     && bright.background[2] === dim.background[2], { dim, bright });

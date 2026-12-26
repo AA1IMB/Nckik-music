@@ -83,19 +83,21 @@ internal fun TrackList(tracks: List<LocalTrack>, onPlay: (Int) -> Unit) {
 @Composable
 internal fun PrivateLibrarySheet(model: MainViewModel, settings: AppSettingsState, initialDav: Boolean,
     onDismiss: () -> Unit, onPlayed: () -> Unit) {
-    var dav by remember { mutableStateOf(initialDav) }
-    GlassModalSheet(onDismiss, rememberModalBottomSheetState(skipPartiallyExpanded = true), handleDragOnly = true) {
-        GlassSheetHeader("私有曲库", onDismiss = onDismiss)
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassChoiceRow("音源", dav, listOf(false to "Navidrome", true to "WebDAV")) { dav = it }
-            key(dav) {
-                if (if (dav) settings.webdav.enabled else settings.navidrome.enabled) {
-                    LibraryBrowser(model, settings, dav) { tracks, index ->
-                        model.playTrackInQueue(tracks, index)
-                        onPlayed()
-                    }
-                } else Text("请先在设置 → 账号中连接曲库")
+    com.nckik.music.ui.theme.GlassRegion("library") {
+        var dav by remember { mutableStateOf(initialDav) }
+        GlassModalSheet(onDismiss, rememberModalBottomSheetState(skipPartiallyExpanded = true), handleDragOnly = true) {
+            GlassSheetHeader("私有曲库", onDismiss = onDismiss)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassChoiceRow("音源", dav, listOf(false to "Navidrome", true to "WebDAV")) { dav = it }
+                key(dav) {
+                    if (if (dav) settings.webdav.enabled else settings.navidrome.enabled) {
+                        LibraryBrowser(model, settings, dav) { tracks, index ->
+                            model.playTrackInQueue(tracks, index)
+                            onPlayed()
+                        }
+                    } else Text("请先在设置 → 账号中连接曲库")
+                }
             }
         }
     }

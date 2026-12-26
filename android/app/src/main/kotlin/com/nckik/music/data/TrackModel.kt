@@ -166,6 +166,9 @@ data class AppSettingsState(
     val liveUpdatesEnabled: Boolean = true,
     val glassStyle: String = "frosted",
     val liquidLevel: Int = 65,
+    val glassScope: String = "all",
+    val glassAreas: Set<String> = setOf("dock", "player"),
+    val glassQuality: String = "auto",
     val unplayableAction: String = "",
     val customFontName: String = "",
     val customFontFile: String = "",
@@ -186,7 +189,15 @@ data class AppSettingsState(
     internal fun withTrackAction(action: UnplayableTrackAction) =
         copy(unplayableAction = action.id, autoFallback = action == UnplayableTrackAction.Fallback)
 
+    fun liquidIn(area: String) = when (glassScope) {
+        "dock" -> area == "dock"
+        "custom" -> area in glassAreas
+        else -> true
+    }
+
     internal fun normalizedSettings() = copy(
+        glassScope = glassScope.takeIf { it in setOf("dock", "custom", "all") } ?: "all",
+        glassQuality = glassQuality.takeIf { it in setOf("auto", "standard", "high") } ?: "auto",
         liquidLevel = liquidLevel.coerceIn(0, 100),
         peq = Peq.normalizePeqConfig(peq),
         rgTargetLufs = if (rgTargetLufs == -14) -14 else -18,

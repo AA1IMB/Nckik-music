@@ -84,7 +84,7 @@ window.PersonalMusic = (() => {
   function paint() {
     $('#radioEnabled').checked = enabled();
     $('#radioSourceRow').hidden = !enabled();
-    $('#radioReset').hidden = !enabled();
+    $('#radioHistoryRow').hidden = !enabled();
     $('#radioSource').value = allowed(S.settings.radioSource) ? S.settings.radioSource : 'follow';
     $('#radioQueue').hidden = !enabled();
     $('#radioQueue').textContent = pending ? '取消选曲' : saved ? '返回原队列' : '进入个性电台';

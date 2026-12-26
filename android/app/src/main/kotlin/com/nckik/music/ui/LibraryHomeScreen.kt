@@ -151,179 +151,181 @@ internal fun LibraryHomeScreen(
     onManageLocal: () -> Unit,
     onExpand: () -> Unit,
 ) {
-    val tokens = LocalNckikTheme.current
-    val focus = LocalFocusManager.current
-    val accountPage = librarySources.indexOf(state.accounts.selectedSource()).let { if (it < 0) librarySources.lastIndex else it }
-    val pager = rememberPagerState(initialPage = accountPage) { librarySources.size }
-    val activeSource = librarySources[pager.currentPage]
-    val scrollStates = librarySources.map { source -> key(source) { rememberLazyListState() } }
-    var draft by rememberSaveable { mutableStateOf("") }
-    var submitted by rememberSaveable { mutableStateOf("") }
-    var searchedSource by rememberSaveable { mutableStateOf<MusicSourceId?>(null) }
-    var searchRevision by rememberSaveable { mutableIntStateOf(0) }
-    val refreshes = remember { mutableStateMapOf<MusicSourceId, Int>() }
-    val playlists = remember { mutableStateMapOf<MusicSourceId, Pair<LibraryPageKey, SourceResult<List<OnlinePlaylist>>>>() }
-    val recommendations = remember {
-        mutableStateMapOf<MusicSourceId, Pair<LibraryPageKey, SourceResult<List<RecommendationCard>>>>()
-    }
-    val currentAccountPage by rememberUpdatedState(accountPage)
-    val isLoading by rememberUpdatedState(state.loading)
-    LaunchedEffect(accountPage, state.loading) {
-        if (!state.loading && !pager.isScrollInProgress && pager.currentPage != accountPage) {
-            pager.scrollToPage(accountPage)
+    com.nckik.music.ui.theme.GlassRegion("library") {
+        val tokens = LocalNckikTheme.current
+        val focus = LocalFocusManager.current
+        val accountPage = librarySources.indexOf(state.accounts.selectedSource()).let { if (it < 0) librarySources.lastIndex else it }
+        val pager = rememberPagerState(initialPage = accountPage) { librarySources.size }
+        val activeSource = librarySources[pager.currentPage]
+        val scrollStates = librarySources.map { source -> key(source) { rememberLazyListState() } }
+        var draft by rememberSaveable { mutableStateOf("") }
+        var submitted by rememberSaveable { mutableStateOf("") }
+        var searchedSource by rememberSaveable { mutableStateOf<MusicSourceId?>(null) }
+        var searchRevision by rememberSaveable { mutableIntStateOf(0) }
+        val refreshes = remember { mutableStateMapOf<MusicSourceId, Int>() }
+        val playlists = remember { mutableStateMapOf<MusicSourceId, Pair<LibraryPageKey, SourceResult<List<OnlinePlaylist>>>>() }
+        val recommendations = remember {
+            mutableStateMapOf<MusicSourceId, Pair<LibraryPageKey, SourceResult<List<RecommendationCard>>>>()
         }
-    }
-    LaunchedEffect(pager) {
-        snapshotFlow { pager.settledPage }.collect { page ->
-            if (!isLoading && page != currentAccountPage) viewModel.selectMusicSource(librarySources[page])
+        val currentAccountPage by rememberUpdatedState(accountPage)
+        val isLoading by rememberUpdatedState(state.loading)
+        LaunchedEffect(accountPage, state.loading) {
+            if (!state.loading && !pager.isScrollInProgress && pager.currentPage != accountPage) {
+                pager.scrollToPage(accountPage)
+            }
         }
-    }
-    val submit: () -> Unit = {
-        focus.clearFocus()
-        submitted = draft.trim()
-        searchedSource = activeSource
-        searchRevision++
-    }
-    val greeting by produceState(greetingFor(LocalTime.now().hour)) {
-        while (true) {
-            value = greetingFor(LocalTime.now().hour)
-            delay(30_000)
+        LaunchedEffect(pager) {
+            snapshotFlow { pager.settledPage }.collect { page ->
+                if (!isLoading && page != currentAccountPage) viewModel.selectMusicSource(librarySources[page])
+            }
         }
-    }
-    val searchStates = key(draft.trim(), searchRevision) { librarySources.map { rememberLazyListState() } }
-    val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else searchStates[pager.currentPage]
-    val navigationBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
-    val searching = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val compact = configuration.screenHeightDp < 520 && configuration.screenWidthDp >= 520
-    val controlsHeight = if (compact) MiniPlayerMetrics.height + MiniPlayerMetrics.safeGap else MiniPlayerMetrics.stackHeight
-    val bottomPadding = NckikSpacing.section + if (searching) 0.dp else navigationBottom + controlsHeight
-    val listBackdrop = rememberGlassBackdrop()
+        val submit: () -> Unit = {
+            focus.clearFocus()
+            submitted = draft.trim()
+            searchedSource = activeSource
+            searchRevision++
+        }
+        val greeting by produceState(greetingFor(LocalTime.now().hour)) {
+            while (true) {
+                value = greetingFor(LocalTime.now().hour)
+                delay(30_000)
+            }
+        }
+        val searchStates = key(draft.trim(), searchRevision) { librarySources.map { rememberLazyListState() } }
+        val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else searchStates[pager.currentPage]
+        val navigationBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        val searching = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+        val compact = configuration.screenHeightDp < 520 && configuration.screenWidthDp >= 520
+        val controlsHeight = if (compact) MiniPlayerMetrics.height + MiniPlayerMetrics.safeGap else MiniPlayerMetrics.stackHeight
+        val bottomPadding = NckikSpacing.section + if (searching) 0.dp else navigationBottom + controlsHeight
+        val listBackdrop = rememberGlassBackdrop()
 
-    Box(Modifier.fillMaxSize().background(tokens.base).drawWithCache {
-        val strength = if (tokens.isDark) .38f else .3f
-        val glow = Brush.radialGradient(
-            colors = listOf(tokens.ac.copy(alpha = (tokens.acA1 * strength).coerceAtMost(.16f)), Color.Transparent),
-            center = Offset(size.width * .85f, 0f),
-            radius = size.minDimension * 1.1f,
-        )
-        onDrawBehind { drawRect(glow) }
-    }) {
-        // 底部留给浮动栏，列表内容可以从栏下方滚过。
-        Column(Modifier.fillMaxSize().imePadding()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-            val searchBar: @Composable (Modifier) -> Unit = { modifier ->
-                LibrarySearchBar(
-                    source = activeSource,
-                    query = draft,
-                    onChange = { draft = it.take(240) },
-                    onSubmit = submit,
-                    onClear = {
-                        draft = ""
-                        submitted = ""
-                        searchedSource = null
-                        focus.clearFocus()
-                    },
-                    modifier = modifier,
-                )
-            }
-            if (compact) {
-                Row(
-                    Modifier.padding(horizontal = NckikSpacing.page),
-                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    searchBar(Modifier.weight(1f))
-                    GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
-                    GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
+        Box(Modifier.fillMaxSize().background(tokens.base).drawWithCache {
+            val strength = if (tokens.isDark) .38f else .3f
+            val glow = Brush.radialGradient(
+                colors = listOf(tokens.ac.copy(alpha = (tokens.acA1 * strength).coerceAtMost(.16f)), Color.Transparent),
+                center = Offset(size.width * .85f, 0f),
+                radius = size.minDimension * 1.1f,
+            )
+            onDrawBehind { drawRect(glow) }
+        }) {
+            // 底部留给浮动栏，列表内容可以从栏下方滚过。
+            Column(Modifier.fillMaxSize().imePadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+                val searchBar: @Composable (Modifier) -> Unit = { modifier ->
+                    LibrarySearchBar(
+                        source = activeSource,
+                        query = draft,
+                        onChange = { draft = it.take(240) },
+                        onSubmit = submit,
+                        onClear = {
+                            draft = ""
+                            submitted = ""
+                            searchedSource = null
+                            focus.clearFocus()
+                        },
+                        modifier = modifier,
+                    )
                 }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs),
-                    horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(greeting, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = tokens.fg)
-                    GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
-                    GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
+                if (compact) {
+                    Row(
+                        Modifier.padding(horizontal = NckikSpacing.page),
+                        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        searchBar(Modifier.weight(1f))
+                        GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
+                        GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page, vertical = NckikSpacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(greeting, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = tokens.fg)
+                        GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
+                        GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
+                    }
+                    searchBar(Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page))
                 }
-                searchBar(Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page))
-            }
-            ScrollEdgeBlur(
-                activeList, Modifier.weight(1f).fillMaxWidth(),
-                backdrop = listBackdrop,
-            ) {
-                HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { librarySources[it].id }) { page ->
-                    val source = librarySources[page]
-                    val profile = state.accounts.profiles[source.id]?.takeIf { it.loggedIn }
-                    val refresh = refreshes[source] ?: 0
-                    val pageKey = LibraryPageKey(source, profile?.updatedAtMs, refresh)
-                    val playlistResult = playlists[source]?.takeIf { it.first == pageKey }?.second
-                    val recommendationResult = recommendations[source]?.takeIf { it.first == pageKey }?.second
-                    val query = draft.trim()
-                    if (query.isNotEmpty()) {
-                        val requested = submitted.takeIf { searchedSource == source && it == query }.orEmpty()
-                        LibrarySearchResults(source, query, requested, searchRevision, state.tracks,
-                            bottomPadding, searchStates[page], viewModel, onLogin)
-                    } else {
-                        LaunchedEffect(pageKey, state.loading) {
-                            if (!state.loading && source != MusicSourceId.LOCAL) {
-                                if (profile != null && playlistResult == null) launch {
-                                    playlists[source] = pageKey to libraryRequest { viewModel.sourceRegistry.userPlaylists(source) }
-                                }
-                                if (recommendationResult == null) launch {
-                                    recommendations[source] = pageKey to libraryRequest {
-                                        viewModel.sourceRegistry.fetchRecommendations(source)
+                ScrollEdgeBlur(
+                    activeList, Modifier.weight(1f).fillMaxWidth(),
+                    backdrop = listBackdrop,
+                ) {
+                    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { librarySources[it].id }) { page ->
+                        val source = librarySources[page]
+                        val profile = state.accounts.profiles[source.id]?.takeIf { it.loggedIn }
+                        val refresh = refreshes[source] ?: 0
+                        val pageKey = LibraryPageKey(source, profile?.updatedAtMs, refresh)
+                        val playlistResult = playlists[source]?.takeIf { it.first == pageKey }?.second
+                        val recommendationResult = recommendations[source]?.takeIf { it.first == pageKey }?.second
+                        val query = draft.trim()
+                        if (query.isNotEmpty()) {
+                            val requested = submitted.takeIf { searchedSource == source && it == query }.orEmpty()
+                            LibrarySearchResults(source, query, requested, searchRevision, state.tracks,
+                                bottomPadding, searchStates[page], viewModel, onLogin)
+                        } else {
+                            LaunchedEffect(pageKey, state.loading) {
+                                if (!state.loading && source != MusicSourceId.LOCAL) {
+                                    if (profile != null && playlistResult == null) launch {
+                                        playlists[source] = pageKey to libraryRequest { viewModel.sourceRegistry.userPlaylists(source) }
+                                    }
+                                    if (recommendationResult == null) launch {
+                                        recommendations[source] = pageKey to libraryRequest {
+                                            viewModel.sourceRegistry.fetchRecommendations(source)
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if (source == MusicSourceId.LOCAL) {
-                            LocalLibraryViews(state, viewModel, bottomPadding, onScan, onManageLocal, onLogin) {
-                                LibrarySourcePage(source, null, state, null, null, viewModel,
-                                    bottomPadding, scrollStates[page], onLogin, {}, onManageLocal,
-                                    onOpen = { if (it.kind == RecommendationKind.Scan) onScan() else viewModel.openRecommendation(it) })
-                            }
-                        } else LibrarySourcePage(
-                            source, profile?.updatedAtMs, state, playlistResult, recommendationResult, viewModel,
-                            bottomPadding, scrollStates[page], onLogin,
-                            onRefresh = { refreshes[source] = refresh + 1 },
-                            onManageLocal = onManageLocal,
-                            onOpen = { card ->
-                                when {
-                                    card.kind == RecommendationKind.Scan -> if (!state.scanning) onScan()
-                                    profile == null && card.kind in setOf(RecommendationKind.Daily, RecommendationKind.PrivateFm) ->
-                                        onLogin(source)
-                                    else -> viewModel.openRecommendation(card)
+                            if (source == MusicSourceId.LOCAL) {
+                                LocalLibraryViews(state, viewModel, bottomPadding, onScan, onManageLocal, onLogin) {
+                                    LibrarySourcePage(source, null, state, null, null, viewModel,
+                                        bottomPadding, scrollStates[page], onLogin, {}, onManageLocal,
+                                        onOpen = { if (it.kind == RecommendationKind.Scan) onScan() else viewModel.openRecommendation(it) })
                                 }
-                            },
-                        )
+                            } else LibrarySourcePage(
+                                source, profile?.updatedAtMs, state, playlistResult, recommendationResult, viewModel,
+                                bottomPadding, scrollStates[page], onLogin,
+                                onRefresh = { refreshes[source] = refresh + 1 },
+                                onManageLocal = onManageLocal,
+                                onOpen = { card ->
+                                    when {
+                                        card.kind == RecommendationKind.Scan -> if (!state.scanning) onScan()
+                                        profile == null && card.kind in setOf(RecommendationKind.Daily, RecommendationKind.PrivateFm) ->
+                                            onLogin(source)
+                                        else -> viewModel.openRecommendation(card)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
-        }
-        if (!searching) {
-            val controls = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = NckikSpacing.md).padding(bottom = MiniPlayerMetrics.safeGap)
-            val mini: @Composable () -> Unit = {
-                FloatingMiniPlayer(
-                    playback = state.playback,
-                    backdrop = listBackdrop,
-                    onExpand = { focus.clearFocus(); onExpand() },
-                    onPlayPause = viewModel::togglePlayPause,
-                    onNext = viewModel::skipNext,
-                )
-            }
-            if (compact) {
-                Row(controls, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { mini() }
-                    Box(Modifier.weight(1f)) { FloatingSourceBar(pager, listBackdrop) { focus.clearFocus() } }
+            if (!searching) {
+                val controls = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal = NckikSpacing.md).padding(bottom = MiniPlayerMetrics.safeGap)
+                val mini: @Composable () -> Unit = {
+                    FloatingMiniPlayer(
+                        playback = state.playback,
+                        backdrop = listBackdrop,
+                        onExpand = { focus.clearFocus(); onExpand() },
+                        onPlayPause = viewModel::togglePlayPause,
+                        onNext = viewModel::skipNext,
+                    )
                 }
-            } else Column(controls, verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
-                mini()
-                FloatingSourceBar(pager, listBackdrop) { focus.clearFocus() }
+                if (compact) {
+                    Row(controls, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { mini() }
+                        Box(Modifier.weight(1f)) { FloatingSourceBar(pager, listBackdrop) { focus.clearFocus() } }
+                    }
+                } else Column(controls, verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
+                    mini()
+                    FloatingSourceBar(pager, listBackdrop) { focus.clearFocus() }
+                }
             }
         }
     }
@@ -336,7 +338,7 @@ private fun Modifier.libraryGlassInk(): Modifier {
     val blend = LocalGlassBlend.current
     if (!tokens.isLiquidGlass || tokens.lowMotion) return this
     return drawWithCache {
-        val opacity = if (tokens.isDark) .42f else .36f
+        val opacity = (if (tokens.isDark) .42f else .36f) + (.65f - tokens.liquidLevel / 100f) * .22f
         val tone = tokens.base.copy(alpha = opacity)
         val wash = Brush.verticalGradient(
             0f to Color.Transparent, .22f to tone, .78f to tone, 1f to Color.Transparent,
@@ -352,95 +354,102 @@ internal fun sourceWeight(position: Float, index: Int) = 1f - abs(position - ind
 
 @Composable
 private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clearFocus: () -> Unit) {
-    val tokens = LocalNckikTheme.current
-    val shape = tokens.capsuleShape
-    val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
-    var direct by remember { mutableStateOf<Float?>(null) }
-    var dragging by remember { mutableStateOf(false) }
-    var motion by remember { mutableStateOf<Job?>(null) }
-    val release by rememberUpdatedState<(Int) -> Unit> { target ->
-        clearFocus()
-        val start = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
-        dragging = false
-        motion?.cancel()
-        motion = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            val curve = if (tokens.lowMotion) snap<Float>() else spring(dampingRatio = .86f, stiffness = 480f)
-            coroutineScope {
-                launch {
-                    animate(start, target.toFloat(), animationSpec = curve) { value, _ ->
-                        direct = sourcePosition(0, value)
+    com.nckik.music.ui.theme.GlassRegion("dock") {
+        val tokens = LocalNckikTheme.current
+        val shape = tokens.capsuleShape
+        val scope = rememberCoroutineScope()
+        val haptic = LocalHapticFeedback.current
+        var direct by remember { mutableStateOf<Float?>(null) }
+        var dragging by remember { mutableStateOf(false) }
+        var motion by remember { mutableStateOf<Job?>(null) }
+        val release by rememberUpdatedState<(Int) -> Unit> { target ->
+            clearFocus()
+            val start = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
+            dragging = false
+            motion?.cancel()
+            motion = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val curve = if (tokens.lowMotion) snap<Float>() else spring(dampingRatio = .86f, stiffness = 480f)
+                coroutineScope {
+                    launch {
+                        animate(start, target.toFloat(), animationSpec = curve) { value, _ ->
+                            direct = sourcePosition(0, value)
+                        }
+                    }
+                    launch {
+                        if (tokens.lowMotion) pager.scrollToPage(target)
+                        else pager.animateScrollToPage(target, animationSpec = curve)
                     }
                 }
-                launch {
-                    if (tokens.lowMotion) pager.scrollToPage(target)
-                    else pager.animateScrollToPage(target, animationSpec = curve)
-                }
-            }
-        }.also { job -> job.invokeOnCompletion { if (motion === job && !dragging) direct = null } }
-        motion?.start()
-    }
-    val lift by animateFloatAsState(if (dragging) 1f else 0f,
-        if (tokens.lowMotion) snap() else spring(.72f, 560f), label = "玻璃按压")
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().height(MiniPlayerMetrics.sourceHeight)
-            .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
-            .libraryGlassInk().padding(NckikSpacing.xxs).selectableGroup()
-            .pointerInput(pager, haptic) {
-                fun rawSlot(x: Float) = x * sourceLabels.size / size.width - .5f
-                var grabOffset = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        dragging = true
-                        motion?.cancel()
-                        val cur = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
-                        val pointerSlot = rawSlot(it.x)
-                        // 起手落在当前焦点框内部时保留相对抓握偏移，避免拖动开始瞬间发生跳变。
-                        grabOffset = if (abs(pointerSlot - cur) <= .55f) cur - pointerSlot else 0f
-                        direct = sourcePosition(0, pointerSlot + grabOffset)
-                    },
-                    onDragCancel = { dragging = false; direct = null },
-                    onDragEnd = { direct?.let { release(it.roundToInt()) } },
-                ) { change, _ ->
-                    change.consume()
-                    val next = sourcePosition(0, rawSlot(change.position.x) + grabOffset)
-                    if (next.roundToInt() != direct?.roundToInt()) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }.also { job -> job.invokeOnCompletion { if (motion === job && !dragging) direct = null } }
+            motion?.start()
+        }
+        val lift by animateFloatAsState(if (dragging) 1f else 0f,
+            if (tokens.lowMotion) snap() else spring(.72f, 560f), label = "玻璃按压")
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().height(MiniPlayerMetrics.sourceHeight)
+                .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
+                .libraryGlassInk().padding(NckikSpacing.xxs).selectableGroup()
+                .pointerInput(pager, haptic) {
+                    fun rawSlot(x: Float) = x * sourceLabels.size / size.width - .5f
+                    var grabOffset = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            dragging = true
+                            motion?.cancel()
+                            val cur = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
+                            val pointerSlot = rawSlot(it.x)
+                            // 起手落在当前焦点框内部时保留相对抓握偏移，避免拖动开始瞬间发生跳变。
+                            grabOffset = if (abs(pointerSlot - cur) <= .55f) cur - pointerSlot else 0f
+                            direct = sourcePosition(0, pointerSlot + grabOffset)
+                        },
+                        onDragCancel = { dragging = false; direct = null },
+                        onDragEnd = { direct?.let { release(it.roundToInt()) } },
+                    ) { change, _ ->
+                        change.consume()
+                        val next = sourcePosition(0, rawSlot(change.position.x) + grabOffset)
+                        if (next.roundToInt() != direct?.roundToInt()) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        direct = next
                     }
-                    direct = next
-                }
-            },
-    ) {
-        val slotWidth = maxWidth / sourceLabels.size
-        val position = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
-        val rimTint = if (tokens.isDark) Color.White else tokens.fg
-        val light = rimTint.copy(alpha = (if (tokens.isDark) .36f else .22f) + lift * .20f)
-        val rim = if (tokens.isLiquidGlass) Brush.linearGradient(listOf(light, Color.Transparent, light.copy(.23f)))
-            else Brush.verticalGradient(listOf(light, Color.Transparent))
-        Box(Modifier.width(slotWidth).fillMaxHeight().graphicsLayer {
-            translationX = slotWidth.toPx() * position
-            scaleX = 1f + .05f * lift
-            scaleY = 1f + .03f * lift
-        }.clip(shape).background(tokens.panel.copy(alpha = if (tokens.isLiquidGlass) .52f else .82f))
-            .background(if (tokens.isLiquidGlass) Brush.linearGradient(listOf(Color.White.copy(if (tokens.isDark) .19f else .34f),
-                Color.Transparent, tokens.ac.copy(.12f), Color.White.copy(.1f)))
-                else Brush.verticalGradient(listOf(Color.White.copy(if (tokens.isDark) .08f else .22f), Color.Transparent)))
-            .border(.8.dp, rim, shape))
-        Row(Modifier.fillMaxSize()) {
-            sourceLabels.forEachIndexed { index, label ->
-                val weight = sourceWeight(position, index)
-                val ink = lerp(tokens.fg.copy(alpha = .94f), tokens.acInk, weight)
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().clip(shape)
-                        .selectable(position.roundToInt() == index, remember { MutableInteractionSource() },
-                            indication = null, role = Role.Tab) { release(index) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(sourceIcons[index], null, Modifier.size(22.dp), tint = ink)
-                    Text(label, color = ink, style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (weight > .5f) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+        ) {
+            val slotWidth = maxWidth / sourceLabels.size
+            val position = direct ?: sourcePosition(pager.currentPage, pager.currentPageOffsetFraction)
+            val rimTint = if (tokens.isDark) Color.White else tokens.fg
+            val light = rimTint.copy(alpha = (if (tokens.isDark) .36f else .22f) + lift * .20f)
+            val rim = if (tokens.isLiquidGlass) Brush.linearGradient(listOf(light, Color.Transparent, light.copy(.23f)))
+                else Brush.verticalGradient(listOf(light, Color.Transparent))
+            Box(Modifier.width(slotWidth).fillMaxHeight().graphicsLayer {
+                translationX = slotWidth.toPx() * position
+                scaleX = 1f + .05f * lift
+                scaleY = 1f + .055f * lift
+                translationY = -1.5.dp.toPx() * lift
+            }.then(
+                if (tokens.isLiquidGlass && !tokens.lowMotion && lift > .01f)
+                    Modifier.glassSurface(shape, Color.Transparent, level = GlassLevel.Control, backdrop = backdrop)
+                else Modifier
+            ).clip(shape).background(tokens.panel.copy(alpha = if (tokens.isLiquidGlass) .48f - lift * .24f else .82f))
+                .background(if (tokens.isLiquidGlass) Brush.linearGradient(listOf(Color.White.copy(if (tokens.isDark) .19f else .34f),
+                    Color.Transparent, tokens.ac.copy(.12f), Color.White.copy(.1f)))
+                    else Brush.verticalGradient(listOf(Color.White.copy(if (tokens.isDark) .08f else .22f), Color.Transparent)))
+                .border(.8.dp, rim, shape))
+            Row(Modifier.fillMaxSize()) {
+                sourceLabels.forEachIndexed { index, label ->
+                    val weight = sourceWeight(position, index)
+                    val ink = lerp(tokens.fg.copy(alpha = .94f), tokens.acInk, weight)
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().clip(shape)
+                            .selectable(position.roundToInt() == index, remember { MutableInteractionSource() },
+                                indication = null, role = Role.Tab) { release(index) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(sourceIcons[index], null, Modifier.size(22.dp), tint = ink)
+                        Text(label, color = ink, style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (weight > .5f) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -785,102 +794,104 @@ private fun FloatingMiniPlayer(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
 ) {
-    val tokens = LocalNckikTheme.current
-    val shape = tokens.miniPlayerShape
-    val source = remember { MutableInteractionSource() }
-    val cover = remember(playback.cover) { playback.cover?.asImageBitmap() }
-    val expand by rememberUpdatedState(onExpand)
-    val track = playback.currentTrack
-    val progress = if (playback.durationSec > 0) {
-        (playback.positionSec / playback.durationSec).toFloat().coerceIn(0f, 1f)
-    } else 0f
-    Box(
-        Modifier.fillMaxWidth().height(MiniPlayerMetrics.height)
-            .interactiveGlass(shape, source)
-            .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
-            .libraryGlassInk()
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val velocity = VelocityTracker()
-                    velocity.addPosition(down.uptimeMillis, Offset.Zero)
-                    val slop = viewConfiguration.touchSlop
-                    var total = Offset.Zero
-                    var intercepted = false
-                    var multiTouch = false
-                    var released = false
-                    while (true) {
-                        // 在 Initial 阶段监听：位移未超过 touchSlop 时完全放行点击和按钮；
-                        // 一旦超过 touchSlop 或多指触控则消费移动与抬手，彻底阻止 clickable 误触发打开播放页。
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.changes.size > 1) {
-                            multiTouch = true
-                            intercepted = true
-                        }
-                        if (event.changes.none { it.pressed }) {
+    com.nckik.music.ui.theme.GlassRegion("dock") {
+        val tokens = LocalNckikTheme.current
+        val shape = if (tokens.isLiquidGlass) tokens.capsuleShape else tokens.miniPlayerShape
+        val source = remember { MutableInteractionSource() }
+        val cover = remember(playback.cover) { playback.cover?.asImageBitmap() }
+        val expand by rememberUpdatedState(onExpand)
+        val track = playback.currentTrack
+        val progress = if (playback.durationSec > 0) {
+            (playback.positionSec / playback.durationSec).toFloat().coerceIn(0f, 1f)
+        } else 0f
+        Box(
+            Modifier.fillMaxWidth().height(MiniPlayerMetrics.height)
+                .interactiveGlass(shape, source)
+                .glassSurface(shape, level = GlassLevel.Floating, backdrop = backdrop)
+                .libraryGlassInk()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val velocity = VelocityTracker()
+                        velocity.addPosition(down.uptimeMillis, Offset.Zero)
+                        val slop = viewConfiguration.touchSlop
+                        var total = Offset.Zero
+                        var intercepted = false
+                        var multiTouch = false
+                        var released = false
+                        while (true) {
+                            // 在 Initial 阶段监听：位移未超过 touchSlop 时完全放行点击和按钮；
+                            // 一旦超过 touchSlop 或多指触控则消费移动与抬手，彻底阻止 clickable 误触发打开播放页。
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.size > 1) {
+                                multiTouch = true
+                                intercepted = true
+                            }
+                            if (event.changes.none { it.pressed }) {
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (intercepted) event.changes.forEach { it.consume() }
+                                if (change != null && !multiTouch) released = true
+                                break
+                            }
                             val change = event.changes.firstOrNull { it.id == down.id }
-                            if (intercepted) event.changes.forEach { it.consume() }
-                            if (change != null && !multiTouch) released = true
-                            break
+                            if (change == null) {
+                                multiTouch = true
+                                intercepted = true
+                                event.changes.forEach { it.consume() }
+                                continue
+                            }
+                            if (change.isConsumed) return@awaitEachGesture
+                            val delta = change.positionChange()
+                            total += delta
+                            velocity.addPosition(change.uptimeMillis, total)
+                            if (!intercepted && total.getDistance() > slop) {
+                                intercepted = true
+                            }
+                            if (intercepted) {
+                                event.changes.forEach { it.consume() }
+                            }
                         }
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null) {
-                            multiTouch = true
-                            intercepted = true
-                            event.changes.forEach { it.consume() }
-                            continue
-                        }
-                        if (change.isConsumed) return@awaitEachGesture
-                        val delta = change.positionChange()
-                        total += delta
-                        velocity.addPosition(change.uptimeMillis, total)
-                        if (!intercepted && total.getDistance() > slop) {
-                            intercepted = true
-                        }
-                        if (intercepted) {
-                            event.changes.forEach { it.consume() }
-                        }
+                        if (released && intercepted && !multiTouch &&
+                            shouldExpandMiniPlayer(total.x, total.y, velocity.calculateVelocity().y, density)
+                        ) expand()
                     }
-                    if (released && intercepted && !multiTouch &&
-                        shouldExpandMiniPlayer(total.x, total.y, velocity.calculateVelocity().y, density)
-                    ) expand()
                 }
-            }
-            .clickable(source, indication = null, role = Role.Button, onClickLabel = "打开播放页", onClick = onExpand),
-    ) {
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-            .padding(horizontal = tokens.miniPlayerRadiusDp).padding(bottom = MiniPlayerMetrics.progress)
-            .height(MiniPlayerMetrics.progress).clip(tokens.capsuleShape).background(tokens.fg.copy(alpha = .13f))) {
-            Box(Modifier.fillMaxWidth(progress).height(MiniPlayerMetrics.progress).background(tokens.acInk, tokens.capsuleShape))
-        }
-        Row(
-            Modifier.fillMaxSize().padding(start = MiniPlayerMetrics.inset, end = NckikSpacing.xxs),
-            horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
+                .clickable(source, indication = null, role = Role.Button, onClickLabel = "打开播放页", onClick = onExpand),
         ) {
-            Box(
-                Modifier.size(MiniPlayerMetrics.cover)
-                    .clip(tokens.concentricShape(tokens.miniPlayerRadiusDp, MiniPlayerMetrics.inset))
-                    .background(tokens.ac.copy(alpha = .16f)),
-                contentAlignment = Alignment.Center,
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(horizontal = tokens.miniPlayerRadiusDp).padding(bottom = MiniPlayerMetrics.progress)
+                .height(MiniPlayerMetrics.progress).clip(tokens.capsuleShape).background(tokens.fg.copy(alpha = .13f))) {
+                Box(Modifier.fillMaxWidth(progress).height(MiniPlayerMetrics.progress).background(tokens.acInk, tokens.capsuleShape))
+            }
+            Row(
+                Modifier.fillMaxSize().padding(start = MiniPlayerMetrics.inset, end = NckikSpacing.xxs),
+                horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (cover != null) Image(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else Icon(NckikIcons.MusicNote, null, tint = tokens.acInk)
-            }
-            Column(Modifier.weight(1f)) {
-                Text(track?.title?.ifBlank { "未知曲目" } ?: "未播放", style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold, color = tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (track == null) "上滑打开播放页" else track.artist.ifBlank { "未知艺人" },
-                    style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val playing = playback.playWhenReady
-                IconButton(onClick = onPlayPause, enabled = track != null, modifier = Modifier.size(48.dp)) {
-                    Icon(if (playing) NckikIcons.Pause else NckikIcons.Play, if (playing) "暂停" else "播放",
-                        tint = if (track == null) tokens.ctl else tokens.fg)
+                Box(
+                    Modifier.size(MiniPlayerMetrics.cover)
+                        .clip(tokens.concentricShape(tokens.miniPlayerRadiusDp, MiniPlayerMetrics.inset))
+                        .background(tokens.ac.copy(alpha = .16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (cover != null) Image(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else Icon(NckikIcons.MusicNote, null, tint = tokens.acInk)
                 }
-                IconButton(onClick = onNext, enabled = track != null, modifier = Modifier.size(48.dp)) {
-                    Icon(NckikIcons.SkipNext, "下一首", tint = if (track == null) tokens.ctl else tokens.fg)
+                Column(Modifier.weight(1f)) {
+                    Text(track?.title?.ifBlank { "未知曲目" } ?: "未播放", style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold, color = tokens.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (track == null) "上滑打开播放页" else track.artist.ifBlank { "未知艺人" },
+                        style = MaterialTheme.typography.labelMedium, color = tokens.fg.copy(alpha = .72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val playing = playback.playWhenReady
+                    IconButton(onClick = onPlayPause, enabled = track != null, modifier = Modifier.size(48.dp).interactiveGlass(tokens.capsuleShape, enabled = tokens.isLiquidGlass && track != null)) {
+                        Icon(if (playing) NckikIcons.Pause else NckikIcons.Play, if (playing) "暂停" else "播放",
+                            tint = if (track == null) tokens.ctl else tokens.fg)
+                    }
+                    IconButton(onClick = onNext, enabled = track != null, modifier = Modifier.size(48.dp)) {
+                        Icon(NckikIcons.SkipNext, "下一首", tint = if (track == null) tokens.ctl else tokens.fg)
+                    }
                 }
             }
         }

@@ -40,7 +40,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     constructor(context: Context) : this(context.filesDir)
 
     fun loadSettings(): AppSettingsState = synchronized(lock) {
-        read(SETTINGS, AppSettingsState.serializer())?.normalizedSettings() ?: AppSettingsState()
+        read(SETTINGS, AppSettingsState.serializer())?.normalizedSettings() ?: AppSettingsState(glassScope = "dock")
     }
 
     fun saveSettings(settings: AppSettingsState) = synchronized(lock) {

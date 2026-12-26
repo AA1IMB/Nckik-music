@@ -25,7 +25,8 @@ class NckikUiTokensTest {
             assertEquals(height, cover + inset * 2)
             assertEquals(19.dp, theme.concentricRadius(theme.miniPlayerRadiusDp, inset))
             assertTrue(sourceHeight - NckikSpacing.xxs * 2 >= 48.dp)
-            assertEquals(140.dp, stackHeight)
+            assertEquals(12.dp, safeGap)
+            assertEquals(142.dp, stackHeight)
             assertTrue(progress * 2 < inset)
         }
     }

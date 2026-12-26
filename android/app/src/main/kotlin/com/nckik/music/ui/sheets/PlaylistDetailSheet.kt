@@ -50,78 +50,80 @@ internal fun PlaylistDetailSheet(
     currentId: String?,
     onLogin: (MusicSourceId) -> Unit,
 ) {
-    val tokens = LocalNckikTheme.current
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    var closing by remember { mutableStateOf(false) }
-    var addingTrack by remember(detail.card) { mutableStateOf<LocalTrack?>(null) }
-    val playable = remember(detail.tracks) { viewModel.playablePlaylist(detail.tracks) }
-    fun finish(action: () -> Unit) {
-        if (closing) return
-        closing = true
-        action()
-        scope.launch {
-            try {
-                sheet.hide()
-            } finally {
-                if (!sheet.isVisible) viewModel.dismissPlaylistDetail()
-                else closing = false
+    com.nckik.music.ui.theme.GlassRegion("library") {
+        val tokens = LocalNckikTheme.current
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val scope = rememberCoroutineScope()
+        var closing by remember { mutableStateOf(false) }
+        var addingTrack by remember(detail.card) { mutableStateOf<LocalTrack?>(null) }
+        val playable = remember(detail.tracks) { viewModel.playablePlaylist(detail.tracks) }
+        fun finish(action: () -> Unit) {
+            if (closing) return
+            closing = true
+            action()
+            scope.launch {
+                try {
+                    sheet.hide()
+                } finally {
+                    if (!sheet.isVisible) viewModel.dismissPlaylistDetail()
+                    else closing = false
+                }
             }
         }
-    }
-    GlassModalSheet(
-        handleDragOnly = true,
-        onDismissRequest = viewModel::dismissPlaylistDetail,
-        sheetState = sheet,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = NckikSpacing.page),
-            verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
+        GlassModalSheet(
+            handleDragOnly = true,
+            onDismissRequest = viewModel::dismissPlaylistDetail,
+            sheetState = sheet,
         ) {
-            val subtitle = if (detail.loading || detail.error != null) detail.card.subtitle
-                else listOf(detail.card.subtitle, "${detail.tracks.size} 首曲目").filter(String::isNotBlank).distinct().joinToString(" · ")
-            PlaylistHeader(
-                detail.card.title, subtitle, detail.card.coverUrl,
-                remember(detail.tracks) { listOfNotNull(detail.tracks.firstOrNull()) },
-                onBack = viewModel::dismissPlaylistDetail,
+            Column(
+                Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = NckikSpacing.page),
+                verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
             ) {
-                if (detail.card.kind == RecommendationKind.PrivateFm && detail.error == null) {
-                    GlassTextButton(
-                        enabled = !detail.loading && !closing,
-                        onClick = { viewModel.openRecommendation(detail.card, refresh = true) },
-                    ) { Text("换一批") }
+                val subtitle = if (detail.loading || detail.error != null) detail.card.subtitle
+                    else listOf(detail.card.subtitle, "${detail.tracks.size} 首曲目").filter(String::isNotBlank).distinct().joinToString(" · ")
+                PlaylistHeader(
+                    detail.card.title, subtitle, detail.card.coverUrl,
+                    remember(detail.tracks) { listOfNotNull(detail.tracks.firstOrNull()) },
+                    onBack = viewModel::dismissPlaylistDetail,
+                ) {
+                    if (detail.card.kind == RecommendationKind.PrivateFm && detail.error == null) {
+                        GlassTextButton(
+                            enabled = !detail.loading && !closing,
+                            onClick = { viewModel.openRecommendation(detail.card, refresh = true) },
+                        ) { Text("换一批") }
+                    }
                 }
-            }
-            PlayAllButton(playable.size, enabled = !closing) { finish { viewModel.playAll(playable) } }
-            when {
-                detail.loading -> Text("正在加载曲目…", color = tokens.ctl)
-                detail.error != null -> {
-                    Text(detail.error, color = tokens.ctl)
-                    val loginSource = detail.loginSource
-                    if (loginSource != null) GlassTextButton(onClick = {
-                        viewModel.dismissPlaylistDetail()
-                        onLogin(loginSource)
-                    }) { Text("登录") }
-                    else GlassTextButton(onClick = { viewModel.openRecommendation(detail.card, refresh = true) }) { Text("重试") }
-                }
-                detail.tracks.isEmpty() -> Text("暂无曲目", color = tokens.ctl)
-                else -> {
-                    val indices = remember(playable) { playable.mapIndexed { index, track -> track.id to index }.toMap() }
-                    SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                        items(detail.tracks) { track ->
-                            val index = indices[track.id]
-                            LibraryTrackRow(track, enabled = index != null && !closing, showCover = true,
-                                current = track.id == currentId, onScanGain = { viewModel.scanLoudness(listOf(track)) },
-                                onEdit = { viewModel.editTags(listOf(track)) }, onArtist = { viewModel.showArtist(track) }, onAddToPlaylist = { addingTrack = track }) {
-                                if (index != null) finish { viewModel.playTrackInQueue(playable, index) }
+                PlayAllButton(playable.size, enabled = !closing) { finish { viewModel.playAll(playable) } }
+                when {
+                    detail.loading -> Text("正在加载曲目…", color = tokens.ctl)
+                    detail.error != null -> {
+                        Text(detail.error, color = tokens.ctl)
+                        val loginSource = detail.loginSource
+                        if (loginSource != null) GlassTextButton(onClick = {
+                            viewModel.dismissPlaylistDetail()
+                            onLogin(loginSource)
+                        }) { Text("登录") }
+                        else GlassTextButton(onClick = { viewModel.openRecommendation(detail.card, refresh = true) }) { Text("重试") }
+                    }
+                    detail.tracks.isEmpty() -> Text("暂无曲目", color = tokens.ctl)
+                    else -> {
+                        val indices = remember(playable) { playable.mapIndexed { index, track -> track.id to index }.toMap() }
+                        SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                            items(detail.tracks) { track ->
+                                val index = indices[track.id]
+                                LibraryTrackRow(track, enabled = index != null && !closing, showCover = true,
+                                    current = track.id == currentId, onScanGain = { viewModel.scanLoudness(listOf(track)) },
+                                    onEdit = { viewModel.editTags(listOf(track)) }, onArtist = { viewModel.showArtist(track) }, onAddToPlaylist = { addingTrack = track }) {
+                                    if (index != null) finish { viewModel.playTrackInQueue(playable, index) }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        addingTrack?.let { track ->
-            AddToPlaylistDialog(track, viewModel, onLogin, onDismiss = { addingTrack = null })
+            addingTrack?.let { track ->
+                AddToPlaylistDialog(track, viewModel, onLogin, onDismiss = { addingTrack = null })
+            }
         }
     }
 }

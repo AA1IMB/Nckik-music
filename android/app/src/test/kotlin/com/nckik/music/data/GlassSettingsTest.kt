@@ -146,4 +146,20 @@ class GlassSettingsTest {
         // bilLyricBindings 中的清除记录（900）较新，不应被较旧的 lyricBindings（500）覆盖。
         assertEquals(JsonPrimitive(true), imported?.get(bilKey)?.jsonObject?.get("disabled"))
     }
+
+    @Test
+    fun regionPresetsPreserveCustomChoices() {
+        val store = AppPreferencesStore(directory.root)
+        assertEquals("dock", store.loadSettings().glassScope)
+        val old = Json.decodeFromString(AppSettingsState.serializer(), """{"glassStyle":"liquid"}""")
+        assertEquals(true, old.liquidIn("settings"))
+        val custom = old.copy(glassScope = "custom", glassAreas = setOf("queue", "popup"), glassQuality = "high")
+        store.saveSettings(custom.copy(glassScope = "dock"))
+        val saved = store.loadSettings()
+        assertEquals(true, saved.liquidIn("dock"))
+        assertEquals(false, saved.liquidIn("queue"))
+        assertEquals(custom, saved.copy(glassScope = "custom"))
+        assertEquals(false, custom.liquidIn("settings"))
+        assertEquals(true, custom.liquidIn("popup"))
+    }
 }
