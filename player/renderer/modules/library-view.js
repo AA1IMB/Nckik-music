@@ -305,7 +305,7 @@ async function fetchThumb(kind, key) {
       : kind === 'bil' ? await window.api.bilCover(key, 160)
         : await window.api.trackCover(key);
   } catch { r = null; }
-  const url = r && r.ok && r.dataUrl ? r.dataUrl : '';
+  const url = r?.dataUrl || (kind !== 'ne' && kind !== 'bil' && window.Health ? (await window.Health.cache(key).catch(()=>null))?.cover : '') || '';
   if (url) {
     thumbUrl.set(key, url);
     thumbMiss.delete(key);
@@ -754,6 +754,7 @@ function localRows(query) {
     renderLibrary();
   };
   if (mode === 'smart') {
+    button('曲库体检', () => window.Health.open());
     const groups = { top: '常听前 50', added: '近 30 天新增', unplayed: '从未听过', rediscover: '久未听过',
       duplicates: '疑似重复', tags: '标签不全' };
     const selected = localView.smart || 'top';

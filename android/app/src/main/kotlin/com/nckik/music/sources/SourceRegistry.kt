@@ -65,6 +65,10 @@ internal class StreamResolver(
             // 换源未找到完整版时，保留原音源的试听能力。
             if (stream != null) return SourceResult(true, StreamSelection(stream))
         }
+        // 电台需要区分网络中断与无播放权限，避免网络波动时连续跳歌。
+        if (track.radioItem && !primary.ok && primary.code == SourceErrorCode.NETWORK) {
+            return SourceResult(false, code = SourceErrorCode.NETWORK, message = primary.message)
+        }
         val message = if (stream != null) "当前曲目仅支持试听" else primary.message.ifBlank { "当前曲目没有可用的在线音频" }
         return SourceResult(false, code = SourceErrorCode.UNPLAYABLE, message = message)
     }

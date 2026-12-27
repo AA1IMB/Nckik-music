@@ -455,7 +455,7 @@ function adoptCrossfade(x) {
 
 async function tryCrossfade() {
   const s = S.settings;
-  if (!s.crossfadeSec || overlap || switchingStream || S.excl.active || s.usbExclusive || audio.paused ||
+  if (window.Practice?.busy() || !s.crossfadeSec || overlap || switchingStream || S.excl.active || s.usbExclusive || audio.paused ||
       audio.seeking || S.seekDrag || fadeRaf || s.playMode === 'one' || window.P2?.sleepMode === 'track') return;
   const left = pbDuration() - pbTime();
   if (left <= 0 || left > s.crossfadeSec || !curTrack()) return;
@@ -481,7 +481,7 @@ async function tryCrossfade() {
       mergeTrackRg(track, x.detail);
     } else if (isNet(track) || isBil(track) || qualitySourceOf(track)) {
       x.info = await resolvePlaybackInfo(track);
-      if (!x.info?.ok) throw Error();
+      if (!x.info?.ok || (window.PersonalMusic?.automatic?.(track.path) && isTrialPlayback(track, x.info))) throw Error();
     }
     const url = await window.api.mediaUrl(track.path, curQuality());
     if (!rhythm.context && audio.sinkId) await media.setSinkId(audio.sinkId);
@@ -552,7 +552,8 @@ async function loadQueueTrack(qi, opts, seq) {
   const autoplay = opts.autoplay !== false;
   const originalPath = k.path;
   const origId = favoriteId(originalPath);
-  const remembered = !opts.handoff && !opts.ignoreFallback && savedFallback(origId);
+  const radioPick = window.PersonalMusic?.automatic?.(k.path);
+  const remembered = !radioPick && !opts.handoff && !opts.ignoreFallback && savedFallback(origId);
   let fallback = null;
   let auto = false;
   let info = null;
@@ -565,10 +566,10 @@ async function loadQueueTrack(qi, opts, seq) {
   }
   const preflight = isNet(k) || isBil(k) || (qualitySourceOf(k) && window.api.resolveQuality);
   if (!fallback && preflight) {
-    info = opts.handoff?.info || await resolvePlaybackInfo(k);
+    info = opts.handoff?.info || await (window.PersonalMusic?.active ? window.PersonalMusic.preflight(k) : resolvePlaybackInfo(k));
     if (seq !== loadSeq) return;
     markTrial(k, info);
-    if (S.settings.autoSourceFallback === true && !opts._fbTried && !opts.ignoreFallback && canAutoFallback(k, info)) {
+    if (!radioPick && S.settings.autoSourceFallback === true && !opts._fbTried && !opts.ignoreFallback && canAutoFallback(k, info)) {
       opts = { ...opts, _fbTried: true };
       const mappings = S.sourceFallbacks;
       const match = await matchPlaybackFallback(k, origId, opts._fbMemoryFailed ? remembered?.targetId : '', seq);
@@ -597,6 +598,10 @@ async function loadQueueTrack(qi, opts, seq) {
   // 电台自动选中的受限曲目从队列移除，同一下标已是下一首，保留手动插入和回退行为。
   if (!fallback && preflight && opts.manualDir !== -1 && window.PersonalMusic?.skipRestricted?.(qi, k, info)) {
     return playAt(qi, { manualDir: opts.manualDir });
+  }
+  if (!fallback && radioPick && k.trial) {
+    toast('这首歌只能试听，请切换音源或返回原队列');
+    return;
   }
   if (!fallback && preflight && !info?.ok) {
     const code = info?.error?.code;
@@ -648,6 +653,7 @@ async function loadQueueTrack(qi, opts, seq) {
   sharedCue = null;
   prepareHistoryPlayback(k);
   finishLyricMatch(false);
+  if (curTrack()?.path !== k.path || S.i !== qi) window.Practice?.reset();
   S.i = qi;
   clearPendingQueue();
   S.activeFallback = fallback ? { origId, targetId: playbackPath, track: playbackTrack, auto, seq, autoplay } : null;
@@ -883,7 +889,7 @@ async function loadQueueTrack(qi, opts, seq) {
         S.libDirty = true;
         updateRowDuration(k);
       }
-      art = detail.cover || null;
+      art = detail.cover || (await window.Health?.cache(k.path).catch(()=>null))?.cover || null;
     }
     if (seq !== loadSeq) return;
 
@@ -995,6 +1001,9 @@ function requestTrackLyrics(track, meta) {
   if (isPrivateTrack(track)) {
     return window.api.privLyrics({ id: track.path, artist: track.artist, title: track.title });
   }
+  if (window.Health && !meta?.ignoreBinding && !meta?.binding && sourceOf(track.path) === 'local') {
+    return window.Health.cache(track.path).catch(()=>null).then(data => data?.lyrics || window.api.trackLyric(track.path,meta));
+  }
   return window.api.trackLyric(track.path, meta);
 }
 
@@ -1096,6 +1105,7 @@ function clearGaplessQueue() {
 }
 
 async function maybeQueueGaplessNext(force = false) {
+  if (window.Practice?.busy()) return;
   if (switchingStream || !S.excl?.active || exclusiveLoads || !S.settings?.usbExclusive || !S.settings.gapless) return false;
   if (!window.api || !window.api.exclQueueNext) return false;
   if (window.P2 && window.P2.state && window.P2.state.sleepMode === 'track') {
@@ -1151,6 +1161,14 @@ async function maybeQueueGaplessNext(force = false) {
     if (!window.api.exclStreamUrl) {
       if (isCurrent()) clearGaplessQueue();
       return false;
+    }
+    if (window.PersonalMusic?.automatic?.(nxt.path)) {
+      const info = await window.PersonalMusic.preflight(nxt);
+      if (!isCurrent()) return false;
+      if (!info?.ok || isTrialPlayback(nxt, info)) {
+        clearGaplessQueue();
+        return false;
+      }
     }
     const sr = await window.api.exclStreamUrl(nxt.path, nxt.codec || '', curQuality()).catch(() => null);
     if (!sr || !sr.ok || !sr.url || !isCurrent()) return false;
@@ -1256,7 +1274,7 @@ async function handleGaplessAdvanced(ev) {
           S.libDirty = true;
           updateRowDuration(k);
         }
-        art = detail.cover || null;
+        art = detail.cover || (await window.Health?.cache(k.path).catch(()=>null))?.cover || null;
       }
     }
     if (seq !== loadSeq) return;
@@ -1610,6 +1628,7 @@ function seek(delta) {
 /* 列表空了 / 全部失效：停下来并把界面摆回「没有曲目」的样子，
  * 但不能只 pause —— src 还指着旧文件，点播放会又响起来。 */
 function stopPlayback() {
+  window.Practice?.reset();
   cancelCrossfade();
   ++loadSeq;                              // 丢掉还在路上的加载
   clearPendingQueue();

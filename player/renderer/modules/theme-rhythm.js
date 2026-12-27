@@ -14,7 +14,7 @@ function applyAccentTokens(tokens) {
 }
 
 // 仅在封面变化时生成小尺寸高斯模糊图。镜像补边，避免模糊卷入透明像素。
-let flowSource = '';
+let flowSource = '', flowBlur = 100;
 function refreshFlowArtwork() {
   if (!S.settings?.flowingLight && !flowSource) return;
   const image = $('#coverImg');
@@ -26,8 +26,9 @@ function refreshFlowArtwork() {
     flowSource = '';
     return;
   }
-  if (source === flowSource || !image.complete || image.currentSrc !== image.src) return;
-  const next = layer.querySelector('canvas:not(.current)');
+  const blur = Number($('#rngFlowBlur').value);
+  if ((source === flowSource && blur === flowBlur) || !image.complete || image.currentSrc !== image.src) return;
+  const next = current && source === flowSource ? current : layer.querySelector('canvas:not(.current)');
   const n = next.width;
   const tile = document.createElement('canvas');
   tile.width = tile.height = 3 * n;
@@ -39,11 +40,12 @@ function refreshFlowArtwork() {
   }
   const out = next.getContext('2d');
   out.clearRect(0, 0, n, n);
-  out.filter = 'blur(12px)';
+  out.filter = 'blur(' + 12 * blur / 100 + 'px)';
   out.drawImage(tile, -n, -n);
   current?.classList.remove('current');
   next.classList.add('current');
   flowSource = source;
+  flowBlur = blur;
 }
 
 let themeBgPath, themeBgRevision = 0;

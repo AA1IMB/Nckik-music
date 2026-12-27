@@ -1,14 +1,24 @@
-# Nckik′s music（Windows & Android v2.7.2）
+# Nckik′s music（Windows & Android v2.8.0 开发版）
 
 这是一个面向 **Windows（Electron 33 + 原生 C++20 WASAPI 引擎）** 与 **Android（Kotlin + Jetpack Compose + Media3）** 的双端单仓库音乐播放器项目：同时管理本地无损曲库与 **网易云音乐 / QQ 音乐 / 哔哩哔哩 / 酷狗音乐** 在线音源，并通过零依赖跨平台共享核心与 12 份语言无关黄金向量保持双端算法行为一致。
 
 - **开源治理与规划文档**：[更新日志](CHANGELOG.md) · [v1.6–v2.7 升级路线](docs/v2.0-roadmap.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [第三方组件与字体许可](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
-- **安装包下载**：前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
+- **已发布版本下载**：前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases)
   - Windows：`NckiksMusic-Setup-2.7.2.exe`（安装版）或 `NckiksMusic-Portable-2.7.2.exe`（免安装版）
   - Android：`NckiksMusic-Android-2.7.2-arm64-v8a.apk`（正式签名）
 - **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明windows-v200)。
 
 ---
+
+## v2.8.0 开发版
+
+- 在「设置 → 外观」开启流光背景，调整强度、模糊程度和旋转速度。100% 约为 90 秒一圈，0% 保留静态模糊封面。自定义背景图片优先。
+- 在「设置 → 歌词」调整滚动速度。快速换行和倍速播放时，歌词会加快跟随。滚动速度不影响歌曲播放速度和歌词时间戳。
+- 在智能曲库中检查缺失的封面、歌词和译文，预览匹配结果，按需批量补齐。应用保留原文件。
+- 在个性电台中调整歌曲和歌手推荐，或撤销上次反馈。每批最多 20 首，剩余 8 首时继续选歌。
+- Windows 打开音质菜单，安卓打开播放页的更多操作，即可调节倍速和 A–B 复读。右键点击或长按歌词可复读单句。
+
+详见[双端操作与验收说明](docs/v2.8.0-P0.md)。
 
 ## v2.7.2 更新要点
 

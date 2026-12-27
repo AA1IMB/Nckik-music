@@ -150,13 +150,13 @@ body::before {
   transform: translate(-50%, -50%); opacity: 0; transition: opacity .85s ease;
 }
 #flowArtwork canvas.current { opacity: 1; }
-body.flow-light:has(#bgPhotoLayer[hidden]) #flowArtwork { opacity: .34; }
+body.flow-light:has(#bgPhotoLayer[hidden]) #flowArtwork { opacity: var(--flow-strength,.34); }
 body.flow-light:has(#bgPhotoLayer[hidden]):has(#flowArtwork .current)::before { opacity: .18; }
 body::before { transition: opacity .55s; }
 @keyframes cover-turn { to { transform: translate(-50%, -50%) rotate(1turn); } }
 @media (prefers-reduced-motion: no-preference) {
   body.flow-light #flowArtwork canvas { animation: cover-turn 90s linear infinite paused; }
-  body.flow-light.flow-playing:not(.low-motion):not(.flow-hidden):has(#bgPhotoLayer[hidden]):has(#flowArtwork .current) #flowArtwork canvas {
+  body.flow-light.flow-playing:not(.flow-static):not(.low-motion):not(.flow-hidden):has(#bgPhotoLayer[hidden]):has(#flowArtwork .current) #flowArtwork canvas {
     animation-play-state: running;
   }
 }
@@ -378,7 +378,7 @@ body.rhy-ambient:not(.low-motion) .cover {
   position: relative;
   display: flex; flex-direction: column; align-items: flex-start; gap: var(--rowgap);
   will-change: transform;
-  transition: transform .48s cubic-bezier(.22,.75,.2,1);
+  /* 逐行位移由切行动画统一处理，父层同时过渡会叠加位移。 */
 }
 /* 在缩放窗口和低动效模式下直接定位歌词。 */
 body.low-motion .ln-inner { transition: none; }
@@ -420,7 +420,7 @@ body.fs-swap .stage {
   opacity: .58;
   cursor: pointer;
   transform-origin: left top;
-  transition: filter .36s ease, opacity .36s ease;
+  transition: filter var(--line-fade,.36s) ease, opacity var(--line-fade,.36s) ease;
 }
 .ln:hover:not(.on) {
   filter: blur(calc(.4px * var(--lyr-blur-mul)));
@@ -2121,3 +2121,32 @@ body.low-motion .cover-tilt > .rhy-ring { transition: none; }
 #statsDevices[hidden] { display: none; }
 #statsDeviceList { display: grid; gap: 10px; }
 #statsDailySummary { display: block; margin-top: 12px; line-height: 1.6; color: var(--fg2); }
+
+/* 体检结果和练习控件沿用曲库的前景色、边框与面板材质。 */
+#health {
+  width:min(740px,88vw); max-height:84vh; margin:auto; overflow:auto; overscroll-behavior:contain;
+  color:var(--fg); background:var(--panel); backdrop-filter:var(--blur-panel); border:1px solid var(--border-ctrl);
+  border-radius:var(--r-xl); padding:24px; box-shadow:var(--shadow-pop);
+}
+#health::backdrop { background:#0004; backdrop-filter:blur(12px); }
+#health header,.healthRow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0; }
+#health p,#healthStatus,#healthCount { color:var(--fg2); font-size:var(--fs-sm); line-height:1.6; }
+#healthClose { flex:none; padding-inline:16px; }
+.healthRow { border-top:1px solid var(--border-subtle); padding-top:12px; }
+.healthRow span { flex:1; overflow-wrap:anywhere; white-space:pre-line; font-size:var(--fs-sm); line-height:1.6; }
+#health select { background:var(--card); color:inherit; border:1px solid var(--border-ctrl); border-radius:var(--r-md); padding:8px; }
+#health option { color:CanvasText; background:Canvas; }
+#healthPreview { display:flex; gap:6px; flex-wrap:wrap; }
+#healthPreview .ghost { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+#healthPreview div { display:flex; align-items:center; gap:10px; width:100%; white-space:pre-line; overflow-wrap:anywhere; }
+#radioFeedback:not([hidden]) { display:grid; grid-template-columns:repeat(2,1fr); gap:6px; padding:0 8px 6px; }
+#practice { width:min(320px,76vw); padding:4px; font-size:var(--fs-sm); }
+#practice .ghost { padding:0 8px; }
+#practice summary { cursor:pointer; padding:10px; }
+#rateSlider { width:100%; accent-color:var(--ctl); }
+#speedSteps { display:flex; gap:4px; margin-block:6px; }
+#speedSteps .ghost { min-width:0; padding:0; flex:1; font-variant-numeric:tabular-nums; }
+#speedSteps [aria-pressed=true] { color:var(--base); background:var(--fg); }
+#loopRange { position:absolute; inset-block:-2px; border-inline:2px solid var(--fg); background:var(--ctl); opacity:.6; pointer-events:none; }
+
+#rowFlowStrength[hidden], #rowFlowBlur[hidden], #rowFlowSpeed[hidden] { display:none; }

@@ -77,4 +77,30 @@ class LyricsOverlayScrollTest {
         org.junit.Assert.assertTrue((result[23] and 255) in 128..145)
         org.junit.Assert.assertTrue((result[17] and 255) in 195..240)
     }
+
+    @Test
+    fun shortLinesAndFasterPlaybackReduceSettlingTime() {
+        val normal = followStiffness(100, 1f, 3.0, false)
+        assertEquals(245f, normal, 0f)
+        org.junit.Assert.assertTrue(followStiffness(150, 1f, 3.0, false) > normal)
+        org.junit.Assert.assertTrue(followStiffness(100, 2f, .5, false) > normal)
+        assertEquals(2200f, followStiffness(150, 2f, .01, true), 0f)
+    }
+
+    @Test
+    fun strongerFlowBlurSpreadsColorFurther() {
+        val source = IntArray(48 * 48) { if (it % 48 < 24) -1 else -16777216 }
+        val soft = blurArtwork(source, 48, 60)
+        val strong = blurArtwork(source, 48, 140)
+        org.junit.Assert.assertTrue((strong[31] and 255) > (soft[31] and 255))
+        assertEquals(-1, strong.first())
+    }
+
+    @Test
+    fun flowAngleKeepsPhaseOnPauseAndBoundsLongFrames() {
+        assertEquals(42f, nextFlowAngle(42f, 100_000_000L, 0), .001f)
+        assertEquals(42f, nextFlowAngle(42f, -1L, 100), .001f)
+        assertEquals(42.4f, nextFlowAngle(42f, 30_000_000_000L, 100), .001f)
+        assertEquals(.4f, nextFlowAngle(359.6f, 100_000_000L, 200), .001f)
+    }
 }

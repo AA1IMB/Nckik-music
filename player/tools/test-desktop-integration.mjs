@@ -123,7 +123,7 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
   const html = fs.readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   assert.deepEqual([...html.matchAll(/src="modules\/(.+?)\.js"/g)].map(m => m[1]), [
     'state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'online-sources',
-    'playback-engine', 'stats-view', 'settings-shell', 'settings-tools', 'personal-music'
+    'playback-engine', 'stats-view', 'settings-shell', 'settings-tools', 'practice', 'health', 'personal-music'
   ]);
   assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
     ['secTheme', 'secPlay', 'secAudio', 'secLyrics', 'secLibrary', 'secAcc', 'secLink', 'secCache', 'secAbout']);
@@ -302,7 +302,7 @@ test('电台偏好切换保留探索比例，当前歌手的反馈可撤销', as
   $('#radioReduce').onclick({ stopPropagation() {} });
   assert.equal($('#radioReduce').textContent, '恢复推荐');
   $('#radioReduce').onclick({ stopPropagation() {} });
-  assert.equal($('#radioReduce').textContent, '少听这位歌手');
+  assert.equal($('#radioReduce').textContent, '少推荐这位歌手');
   app.replaceQueue();
   assert.equal($('#radioReduce').hidden, true);
 });
@@ -373,8 +373,8 @@ test('网易云启动先播仅剩的推荐，后台从同源歌单补齐，排�
   app.sync();
   await new Promise(resolve => setImmediate(resolve));
   const ids = S.settings.playlist.map(t => t.id);
-  assert.equal(ids.length, 13);
-  assert.equal(new Set(ids).size, 13);
+  assert.equal(ids.length, 19);
+  assert.equal(new Set(ids).size, 19);
   assert.ok(!ids.includes('ne:1'));
 });
 
@@ -455,4 +455,32 @@ test('旧歌手请求迟到不覆盖新歌手，热门歌曲沿用音源顺序',
   assert.match($('#artistSongs').innerHTML, /乙曲.*甲曲/);
   assert.doesNotMatch($('#artistSongs').innerHTML, /旧曲/);
   assert.deepEqual(calls, []);
+});
+
+test('电台合并不同编号的同一首歌，保留现场版，网络超时只重试一次',async () => {
+  let attempts = 0;
+  const {app,S} = radioContext({
+    neDaily:async () => ({tracks:[
+      {path:'ne:1',artist:'甲',title:'曲目'},
+      {path:'ne:2',artist:' 甲 ',title:'曲目'},
+      {path:'ne:3',artist:'甲',title:'曲目 (Live)'}
+    ]}),
+    resolvePlaybackInfo:async () => ++attempts === 1 ? {ok:false,error:{code:'PLAY_TIMEOUT'}} : {ok:true}
+  });
+  await app.coldStart();
+  assert.equal(attempts,2);
+  assert.equal(S.q.length,2);
+  assert.equal(new Set(S.q.map(t=>t.title)).size,2);
+});
+
+test('日推为空时只从选定音源补入收藏，手动加入的歌曲保留用户的换源选择',async () => {
+  const {app,S} = radioContext({neDaily: async () => ({tracks:[]})});
+  S.favorites = [{id:'ne:31',artist:'甲',title:'收藏'}, {id:'local:2',artist:'乙',title:'其他音源'}];
+  await app.coldStart();
+  assert.equal(S.q.length,1);
+  assert.equal(S.q[0].id,'ne:31');
+  assert.equal(app.automatic('ne:31'),true);
+  assert.equal(app.automatic('local:2'),false);
+  app.manualItem('ne:31');
+  assert.equal(app.automatic('ne:31'),false);
 });

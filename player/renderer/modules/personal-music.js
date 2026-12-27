@@ -6,6 +6,28 @@ window.PersonalMusic = (() => {
   const lastSource = () => allowed(S.settings.lastMusicSource) ? S.settings.lastMusicSource : 'local';
   const source = () => allowed(S.settings.radioSource) ? S.settings.radioSource : lastSource();
   const reducedArtists = new Set();
+  const boosted = new Set(), skippedArtists = [], dislikes = new Set();
+  let undo;
+  try {
+    const data = JSON.parse(window.localStorage?.getItem('radio.disliked') || '[]');
+    if (Array.isArray(data)) data.forEach(id => dislikes.add(id));
+  } catch {}
+  const songKey = t => t.title?.trim() && t.artist?.trim() && t.artist !== '未知艺人'
+    ? 'song|' + [t.title,t.artist].map(s => s.trim().toLowerCase().replace(/\s+/g,' ')).join('|') : idOf(t);
+  function feedback(set, key, message) {
+    const had = set.has(key);
+    const save = () => {
+      if (set === dislikes) {
+        try { window.localStorage?.setItem('radio.disliked', JSON.stringify([...set])); }
+        catch { toast('反馈仅在本次使用中有效'); }
+      }
+    };
+    undo = () => { if (had) set.add(key); else set.delete(key); save(); undo = null; };
+    set.add(key);
+    save();
+    paintFeedback();
+    toast(message);
+  }
   const skipped = [], recent = [];
   let saved = null, pending = false, revision = 0, loading = false, attempt = '', bootReady = false;
   let statsReady;
@@ -62,7 +84,7 @@ window.PersonalMusic = (() => {
       if (statsUi.hiddenTracks.has(e.trackKey) || statsUi.hiddenSources.has(e.source)) continue;
       const key = e.source === 'local' ? titleKey(e) : e.trackKey;
       const item = plays.get(key) || { plays: 0, seconds: 0 };
-      item.plays++;
+      item.plays += e.durationSec > 0 && e.listenedSec >= .9 * e.durationSec ? 2 : 1;
       item.seconds += e.listenedSec || 0;
       plays.set(key, item);
       const artist = artistKey(e);
@@ -74,15 +96,19 @@ window.PersonalMusic = (() => {
 
   function select(tracks, tail, previous) {
     const { plays, artists, last } = history();
+    const seen = new Set(saved ? plItems().map(songKey) : []);
     const byId = new Map(), keys = new Map(), songs = [];
     for (const t of tracks) {
       const id = idOf(t);
       if (!usable(t) || byId.has(id) || played.has(id) || tail.has(id)) continue;
+      const identity = songKey(t);
+      if (seen.has(identity) || played.has(identity) || dislikes.has(identity)) continue;
+      seen.add(identity);
       const key = statKey(t), artist = artistKey(t);
       keys.set(key, id);
       byId.set(id, t);
-      songs.push({ id, artist, album: (t.album || '').trim().toLowerCase(), favorite: S.favSet.has(favoriteId(id)), ...plays.get(key),
-        artistPlays: artists.get(artist), skipped: skipped.includes(id) || reducedArtists.has(artist) });
+      songs.push({ id, artist, album: (t.album || '').trim().toLowerCase(), favorite: boosted.has(artist) || S.favSet.has(favoriteId(id)), ...plays.get(key),
+        artistPlays: artists.get(artist), skipped: skipped.includes(id) || reducedArtists.has(artist) || (!!artist && skippedArtists.filter(a => a === artist).length >= 2) });
     }
     return window.NckikCore.radio.pickRadio(songs, [...last.map(k => keys.get(k)), ...recent, ...tail],
       previous, batchSize, Math.random, {
@@ -93,12 +119,20 @@ window.PersonalMusic = (() => {
 
   // 仅本次会话避开已确认不可播的曲目，不写入永久已播记录。
   const unavailable = new Set();
-  const batchSize = 12;
+  const batchSize = 20;
   let startupRefill = false;
 
+  const retryable = info => ['PLAY_TIMEOUT','NE_TIMEOUT','BIL_TIMEOUT','NETWORK','E_NETWORK','NE_NETWORK','ETIMEDOUT'].includes(info?.error?.code);
+  async function preflight(track) {
+    const result = await resolvePlaybackInfo(track);
+    if (!retryable(result)) return result;
+    await new Promise(resolve => setTimeout(resolve,350));
+    return resolvePlaybackInfo(track);
+  }
   function skipRestricted(index, track, info) {
-    if (!saved || !automatic.has(track.path) || !track.path.startsWith('ne:') || index <= S.i) return false;
-    if (!track.trial && info?.error?.code !== 'NE_UNAVAILABLE') return false;
+    if (!saved || !automatic.has(track.path) || index <= S.i) return false;
+    if (!track.trial && !isTrialPlayback(track, info) &&
+        !['NE_UNAVAILABLE','BIL_NO_AUDIO','BIL_403','UNPLAYABLE','NOT_FOUND'].includes(info?.error?.code)) return false;
     if (/登录/.test(info?.error?.message || '')) return false;
     unavailable.add(track.path);
     const list = plItems();
@@ -136,7 +170,7 @@ window.PersonalMusic = (() => {
     function add(result) {
       const queued = new Set(first ? [] : plItems().map(item => item.id));
       for (const t of result?.tracks || []) {
-        if (!usable(t)) continue;
+        if (!usable(t) || played.has(songKey(t)) || dislikes.has(songKey(t))) continue;
         const id = idOf(t);
         if (sourceOf(id) === 'netease' && !queued.has(id) && !played.has(id) && !unavailable.has(id)) pool.set(id, t);
       }
@@ -148,7 +182,7 @@ window.PersonalMusic = (() => {
       while (current() && items.length && checks < limit) {
         const track = pool.get(items[0].id);
         checks++;
-        const info = await resolvePlaybackInfo(track);
+        const info = await preflight(track);
         if (!current()) return null;
         if (info?.ok && !isTrialPlayback(track, info)) return items;
         if (!info?.ok && info?.error?.code !== 'NE_UNAVAILABLE') {
@@ -186,6 +220,7 @@ window.PersonalMusic = (() => {
       const items = await tryGroup(8);
       if (items) return items;
     }
+    if (current() && pool.size < batchSize) add({tracks: favoritesFor('net')});
     if (current() && pool.size < batchSize && api.neHome && api.nePlaylist) {
       const home = await request(() => api.neHome(), 3000);
       const mine = home?.mine?.list || [];
@@ -196,6 +231,10 @@ window.PersonalMusic = (() => {
         const results = await Promise.all([...ids].map(id => request(() => api.nePlaylist(id), 3500)));
         results.forEach(add);
       }
+    }
+    if (current() && pool.size < batchSize && api.neSearch) {
+      const name = seedArtist('net');
+      if (name) add(await request(async () => ({tracks:await searchArtist('netease',name)}),2200));
     }
     if (!current()) return [];
     if (first) {
@@ -213,7 +252,42 @@ window.PersonalMusic = (() => {
       new Set(queue.map(t => t.id)), queue.length ? artistKey(queue.at(-1)) : '');
   }
 
+  function favoritesFor(mode) {
+    return (S.favorites || []).filter(t => t && sourceOf(idOf(t)) === sources[mode])
+      .map(t => ({ ...t, path:idOf(t) }));
+  }
+  function seedArtist(mode) {
+    const current = curTrack();
+    const seed = [...boosted][0] || (current && sourceOf(idOf(current)) === sources[mode] && current.artist) || favoritesFor(mode)[0]?.artist;
+    return seed && !reducedArtists.has(seed.trim().toLowerCase()) ? seed : '';
+  }
+  async function startCandidates(mode, current) {
+    const tracks = await candidates(mode);
+    if (!current() || mode === 'local') return tracks;
+    const valid = tracks.filter(t => usable(t) && sourceOf(idOf(t)) === sources[mode]);
+    const ranked = select(valid,new Set(),'');
+    for (const [index,item] of ranked.entries()) {
+      if (!current()) return [];
+      const track = valid.find(t => idOf(t) === item.id);
+      const info = await preflight({...track,path:item.id});
+      if (info?.ok && !isTrialPlayback(track,info)) return ranked.slice(index);
+      if (retryable(info) || info?.error?.code === 'E_AUTH_REQUIRED') {
+        throw Error(info.error.message || '请检查网络和音源登录状态');
+      }
+    }
+    return [];
+  }
   async function candidates(mode) {
+    if (mode === 'local') return sourceCandidates(mode);
+    const rows = favoritesFor(mode);
+    let error;
+    try { rows.push(...await sourceCandidates(mode)); } catch (e) { error = e; }
+    const name = seedArtist(mode);
+    if (rows.length < batchSize && name) rows.push(...await searchArtist(sources[mode],name).catch(()=>[]));
+    if (!rows.length && error) throw error;
+    return rows;
+  }
+  async function sourceCandidates(mode) {
     if (mode === 'local') return S.tracks.filter(t => isLocalFile(t) && !t.path.startsWith('lan:'));
     const api = window.api;
     if (mode === 'bil') {
@@ -222,18 +296,24 @@ window.PersonalMusic = (() => {
       return folder ? (await api.bilFavList(folder.id, 1))?.items || [] : [];
     }
     const daily = mode === 'qqapp' ? (await api.accRecommend(mode))?.daily : null;
-    if (daily?.length) return daily.map(t => normalizeUpTrack(mode, t));
-    const lists = (await api.accPlaylists(mode))?.items || [];
-    const list = lists[Math.floor(Math.random() * lists.length)];
-    if (!list) return [];
-    return ((await api.accTracks(mode, list.id, list.dirId))?.items || []).map(t => normalizeUpTrack(mode, t));
+    const tracks = (daily || []).map(t => normalizeUpTrack(mode,t));
+    if (tracks.filter(t => usable(t) && !played.has(idOf(t)) && !played.has(songKey(t))).length >= batchSize) return tracks;
+    try {
+      const lists = (await api.accPlaylists(mode))?.items || [];
+      const list = lists[Math.floor(Math.random() * lists.length)];
+      if (list) tracks.push(...((await api.accTracks(mode, list.id, list.dirId))?.items || []).map(t => normalizeUpTrack(mode,t)));
+    } catch (error) { if (!tracks.length) throw error; }
+    return tracks;
   }
 
   function paintFeedback() {
     const artist = saved && artistKey(curTrack() || {});
     const button = $('#radioReduce');
+    $('#radioFeedback').hidden = !saved;
+    $('#radioUndo').disabled = !undo;
+    $('#radioSimilar').hidden = !artist;
     button.hidden = !artist;
-    button.textContent = reducedArtists.has(artist) ? '恢复推荐' : '少听这位歌手';
+    button.textContent = reducedArtists.has(artist) ? '恢复推荐' : '少推荐这位歌手';
   }
 
   function paint() {
@@ -269,7 +349,7 @@ window.PersonalMusic = (() => {
     const original = saved;
     const allowResume = S.playing;
     saved = null;
-    reducedArtists.clear();
+    reducedArtists.clear(); boosted.clear(); skippedArtists.length = 0; undo = null;
     S.settings.playlist = original.playlist;
     S.settings.playMode = original.playMode;
     S.settings.playPos = original.playPos;
@@ -296,13 +376,13 @@ window.PersonalMusic = (() => {
     try {
       const current = () => token === revision && loading && enabled() && source() === mode;
       const tracks = await Promise.race([
-        mode === 'net' ? netBatch(first, current) : candidates(mode),
+        mode === 'net' ? netBatch(first, current) : first ? startCandidates(mode,current) : candidates(mode),
         new Promise((_, reject) => { timer = setTimeout(() => reject(Error('选曲超时')), 18000); })
       ]);
       if (token !== revision || !enabled() || source() !== mode) return;
       const tail = first ? [] : plItems().slice(Math.max(0, S.i));
       const valid = mode === 'net' ? tracks : tracks.filter(t => usable(t) && sourceOf(idOf(t)) === sources[mode]);
-      const picks = mode === 'net' ? tracks : select(valid,
+      const picks = mode === 'net' || (first && mode !== 'local') ? tracks : select(valid,
         new Set(first ? [] : plItems().map(t => t.id)), tail.length ? artistKey(tail.at(-1)) : '');
       if (!picks.length) {
         if (mode === 'net') {
@@ -360,13 +440,14 @@ window.PersonalMusic = (() => {
     if (!saved || !S.playing || !track) return;
     if (!played.has(idOf(track))) {
       played.add(idOf(track));
+      played.add(songKey(track));
       savePlayed();
     }
     if (recent.at(-1) !== track.path) {
       recent.push(track.path);
       if (recent.length > 20) recent.shift();
     }
-    const threshold = startupRefill ? batchSize - 1 : (source() === 'net' ? 5 : 3);
+    const threshold = startupRefill ? batchSize - 1 : 9;
     if (loading || S.q.length - S.i > threshold || S.settings.playMode !== 'seq') return;
     const key = JSON.stringify([source(), S.i, track.path, S.q.length]);
     if (attempt === key) return;
@@ -399,7 +480,9 @@ window.PersonalMusic = (() => {
 
   function manual(dir) {
     cancelStart();
-    if (saved && dir > 0 && S.playing && curTrack() && pbTime() < 30) {
+    if (saved && dir > 0 && S.playing && curTrack() && pbTime() < 15) {
+      skippedArtists.push(artistKey(curTrack()));
+      if (skippedArtists.length > 20) skippedArtists.shift();
       skipped.push(curTrack().path);
       if (skipped.length > 20) skipped.shift();
     }
@@ -634,14 +717,25 @@ window.PersonalMusic = (() => {
       sync();
       toast('已重置电台已播记录');
     };
+    $('#radioDislike').onclick = () => {
+      if (!saved || !curTrack()) return;
+      feedback(dislikes, songKey(curTrack()), '已排除这首歌');
+      void next();
+    };
+    $('#radioSimilar').onclick = () => {
+      if (saved && curTrack()) feedback(boosted, artistKey(curTrack()), '本次电台将多推荐这位歌手的歌曲');
+    };
+    $('#radioUndo').onclick = () => { undo?.(); paintFeedback(); };
     $('#radioReduce').onclick = e => {
       e.stopPropagation();
       const artist = saved && artistKey(curTrack() || {});
       if (!artist) return;
-      if (reducedArtists.delete(artist)) toast('已恢复推荐');
+      if (reducedArtists.delete(artist)) {
+        undo = () => { reducedArtists.add(artist); undo = null; };
+        toast('已恢复推荐');
+      }
       else {
-        reducedArtists.add(artist);
-        toast('本次电台将少推荐这位歌手');
+        feedback(reducedArtists, artist, '本次电台将少推荐这位歌手');
       }
       paintFeedback();
     };
@@ -670,7 +764,7 @@ window.PersonalMusic = (() => {
     else cancelStart();
   }
 
-  return { bind, skipRestricted, syncCollection, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, showAlbum, accountChanged,
+  return { bind, automatic: id => !!saved && automatic.has(id), preflight, skipRestricted, syncCollection, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, showAlbum, accountChanged,
     manualItem, replaceQueue: () => restore(false),
     get active() { return !!saved; },
     settings: () => saved ? { ...S.settings, playlist: saved.playlist, playPos: saved.playPos, playMode: saved.playMode } : S.settings };

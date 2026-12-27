@@ -240,6 +240,11 @@ object LocalLibraryScanner {
         }
     }
 
+    internal fun healthCover(context: Context, track: LocalTrack): java.io.File {
+        val folder = java.io.File(context.filesDir, "health-art").apply { mkdirs() }
+        return java.io.File(folder, java.util.UUID.nameUUIDFromBytes(track.id.toByteArray()).toString() + ".jpg")
+    }
+
     fun loadCoverBitmap(context: Context, track: LocalTrack, maxSizePx: Int = 512): Bitmap? {
         val limit = maxSizePx.coerceIn(1, 2048)
         val embedded = readMetadata(context, Uri.parse(track.uri)) { it.embeddedPicture }
@@ -248,6 +253,8 @@ object LocalLibraryScanner {
             decodeCover(limit) { options -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) }
         }
         if (cover != null) return cover
+        val matched = healthCover(context, track)
+        if (matched.isFile) decodeCover(limit) { BitmapFactory.decodeFile(matched.path, it) }?.let { return it }
         val artUri = track.albumArtUri?.let(Uri::parse) ?: return null
         return decodeCover(limit) { options ->
             readMedia { context.contentResolver.openInputStream(artUri)?.use { BitmapFactory.decodeStream(it, null, options) } }

@@ -577,7 +577,7 @@ function createSystemIpc(ctx) {
             baseResult = { text: await fsp.readFile(side, 'utf8'), tr: await readTr(), source: path.basename(side) };
           } catch {}
         }
-        if (!baseResult && localBinding?.key) {
+        if (!meta?.localOnly && !baseResult && localBinding?.key) {
           const bound = await readBoundLyric(file, meta, false);
           if (bound) return bound;
         }
@@ -591,7 +591,7 @@ function createSystemIpc(ctx) {
           } catch { baseResult = { text: '', source: '' }; }
         }
       }
-      if (validBilLyric(baseResult)) return baseResult;
+      if (meta?.localOnly || validBilLyric(baseResult)) return baseResult;
       const auto = await readAutoMatchedLyric(file, meta, false);
       return auto || baseResult;
     });

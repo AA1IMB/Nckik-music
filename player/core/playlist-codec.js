@@ -346,6 +346,7 @@
 
   const BACKUP_SETTINGS_ALLOWLIST = Object.freeze([
     'theme', 'glassStyle', 'customTheme', 'volume', 'shuffle', 'repeat', 'muted', 'lat', 'lon', 'city', 'globalKeys',
+    'flowingLight', 'flowStrength', 'flowSpeed', 'flowBlur', 'lyricSpeed',
     'quality', 'lyricTrans', 'lyricOffsets', 'closeAction', 'taskbarProgress', 'lowMotion',
     'dlyrLocked', 'dlyrStyle', 'keyMap', 'usbExclusive', 'gapless', 'replayGain', 'rgPreamp',
     'rgBypassBitPerfect', 'peq', 'rgTargetLufs', 'crossfadeSec', 'fadeOnPause', 'crossfadeSameAlbumGapless',

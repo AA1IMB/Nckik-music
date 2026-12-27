@@ -4,6 +4,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -72,6 +73,7 @@ fun PlayerTimeline(
 ) {
     val config = LocalNckikTheme.current.customTheme.rhythm
     val showSpectrum = config.enabled && config.effects.bars && !lowMotion
+    val loop by com.nckik.music.audio.PlaybackService.practice.collectAsState()
     val duration = playback.durationSec.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
     val position = playback.positionSec.takeIf { it.isFinite() }?.coerceIn(0.0, duration) ?: 0.0
     val played = if (duration > 0.0) (position / duration).toFloat() else 0f
@@ -177,6 +179,10 @@ fun PlayerTimeline(
                 drawRoundRect(ink.copy(alpha = .24f), Offset(0f, top), Size(size.width, height), radius)
                 if (filledWidth > 0f) {
                     drawRoundRect(ink.copy(alpha = .84f + .16f * emphasis), Offset(0f, top), Size(filledWidth, height), radius)
+                }
+                if (duration > 0) listOfNotNull(loop.a, loop.b).forEach {
+                    val x = size.width * (it / (duration * 1000)).toFloat()
+                    drawLine(ink, Offset(x, top - 4.dp.toPx()), Offset(x, top + height + 4.dp.toPx()), 2.dp.toPx())
                 }
                 val thumbRadius = ((2f + 5f * emphasis).dp.toPx()).coerceAtMost(size.width / 2)
                 val thumbX = filledWidth.coerceIn(thumbRadius, size.width - thumbRadius)

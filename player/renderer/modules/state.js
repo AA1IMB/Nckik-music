@@ -40,7 +40,7 @@ const isLocalFile = k => typeof k?.path === 'string' && !!k.path
   && !isNet(k) && !isBil(k) && !/^(ne|bil|kg|qq|nd|wd):/i.test(k.path);
 const localPathKey = path => window.api?.isWindows ? path.replace(/\//g, '\\').toLowerCase() : path;
 const isExclEligible = k => !!k && (isLocalFile(k) || isNet(k) || isBil(k) || /^(kg|qq|nd|wd):/.test(String(k.path || '')));
-const shouldUseExclusive = k => !!(S.settings && S.settings.usbExclusive && isExclEligible(k) && window.api && window.api.exclLoad);
+const shouldUseExclusive = k => !window.Practice?.altered() && !!(S.settings && S.settings.usbExclusive && isExclEligible(k) && window.api && window.api.exclLoad);
 function cueBoundsOf(track) {
   const start = track?.startSec;
   const end = track?.endSec;

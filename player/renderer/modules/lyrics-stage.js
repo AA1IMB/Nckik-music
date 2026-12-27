@@ -316,9 +316,19 @@ function stopLyricAnimations() {
   lyricAnimations.clear();
 }
 
+function lyricTravelMs(speed, rate, interval) {
+  const pace = clamp(Number(speed) || 100,50,150) / 100;
+  const playback = clamp(Number(rate) || 1,.5,2);
+  const budget = interval > 0 ? interval * 800 / playback : 800;
+  return Math.round(clamp(Math.min(480 / pace / Math.sqrt(playback),budget),110,800));
+}
+
 function switchLyricLine(nodes, from, to) {
-  const animate = from >= 0 && to >= 0 && Math.abs(to - from) <= 3 &&
-    !S.settings.lowMotion && !document.body.classList.contains('lyr-resize') &&
+  const interval = S.lyrics[to+1]?.t - S.lyrics[to]?.t;
+  const duration = lyricTravelMs(S.settings.lyricSpeed, S.excl.active ? 1 : audio.playbackRate, interval);
+  $('#lnInner').style.setProperty('--line-fade', Math.round(duration * .75) + 'ms');
+  const animate = from >= 0 && to >= 0 && Math.abs(to - from) <= 3 && !audio.seeking &&
+    !S.settings.lowMotion && !document.hidden && !document.body.classList.contains('lyr-resize') &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches;
   const visible = animate ? nodes.slice(Math.max(0, to - 10), to + 11) : [];
   const before = visible.map(node => node.getBoundingClientRect());
@@ -335,9 +345,9 @@ function switchLyricLine(nodes, from, to) {
     const animation = node.animate([
       { transform: `translateY(${delta}px) scale(${scale})` },
       { transform: 'none' }
-    ], { duration: 480, easing: 'cubic-bezier(.22,.75,.2,1)' });
+    ], { duration, easing: 'cubic-bezier(.22,.75,.2,1)' });
     lyricAnimations.add(animation);
-    animation.onfinish = () => lyricAnimations.delete(animation);
+    animation.onfinish = animation.oncancel = () => lyricAnimations.delete(animation);
   });
 }
 

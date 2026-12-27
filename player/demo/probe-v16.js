@@ -103,7 +103,7 @@ async function expect(name, expression, timeout) {
 }
 
 function wave() {
-  const rate = 48000, frames = rate * 24;
+  const rate = 48000, frames = rate * 90;
   const wav = Buffer.alloc(44 + frames * 2);
   wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
   wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
@@ -120,7 +120,9 @@ function wave() {
 function prepare() {
   process.env.NCKIK_SKIP_MIGRATION = '1';
   for (const key of ['SHOT', 'SHOT_T', 'SHOT_OPEN', 'SHOT_DPR']) delete process.env[key];
-  for (const flag of ['disable-background-networking', 'disable-http-cache', 'disable-gpu-shader-disk-cache', 'no-proxy-server']) {
+  // 避免其他窗口遮挡离线探针时，Chromium 冻结动画。显式隐藏和恢复仍由测试窗口控制。
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  for (const flag of ['disable-backgrounding-occluded-windows', 'disable-background-networking', 'disable-http-cache', 'disable-gpu-shader-disk-cache', 'no-proxy-server']) {
     app.commandLine.appendSwitch(flag);
   }
   const tempRoot = fs.realpathSync(os.tmpdir());
@@ -151,7 +153,7 @@ function prepare() {
 }
 
 function prepareFiles() {
-  track = { path: file('离线探针.wav'), title: '离线探针', artist: '本机', album: '测试专辑', duration: 24, source: 'local' };
+  track = { path: file('离线探针.wav'), title: '离线探针', artist: '本机', album: '测试专辑', duration: 90, source: 'local' };
   fs.writeFileSync(track.path, wave());
   fs.writeFileSync(track.path.replace(/\.wav$/, '.lrc'), '[00:00.00]离线测试歌词\n[00:03.00]下一句\n');
   photo = file('本机背景.png');
@@ -168,8 +170,14 @@ function prepareFiles() {
 function mockNativePlayback() {
   const result = () => ({ ok: true });
   const handlers = {
+    'lyric:search': () => ({ok: true, items: [
+      {...track, title:'离线探针 Live', source:'qqapp', key:'qq:test'},
+      {...track, source:'netease', key:'ne:1'}
+    ]}),
+    'health:cover': (_e, key) => key === 'ne:1' ? 'data:image/png;base64,' + fs.readFileSync(photo).toString('base64') : null,
+    'lyric:fetchCandidate': () => ({ok:false}),
     'excl:status': () => ({ ok: true, available: true }), 'excl:devices': () => ({ ok: true, devices: [] }),
-    'excl:load': (_e, args) => ({ ok: true, pos: args.seekTo, duration: 24, hwRate: 48000, hwBits: 16 }),
+    'excl:load': (_e, args) => ({ ok: true, pos: args.seekTo, duration: 90, hwRate: 48000, hwBits: 16 }),
     'excl:pause': result, 'excl:play': result, 'excl:stop': result,
     'excl:volume': result, 'excl:clear-next': result,
     'excl:telemetry': (_e, enabled) => { telemetryCalls.push(enabled); return result(); }
@@ -217,10 +225,42 @@ async function probeLayout() {
       syncFlowingLight();
     }
   })()`));
+  await click('#swFlowingLight');
+  await input('rngFlowSpeed',0);
+  await input('rngFlowStrength',43);
+  await input('rngFlowBlur',125);
+  await input('rngLyricSpeed',130);
+  check('静态流光保留强度和模糊设置',await js("document.body.classList.contains('flow-static') && !$('#rowFlowSpeed').hidden && $('#valFlowBlur').textContent==='125%' && document.body.style.getPropertyValue('--flow-strength')==='0.43'"));
+  check('歌词按倍速、短句间隔和滚动速度调整时长',await js("lyricTravelMs(100,1,3)===480 && lyricTravelMs(130,1,3)<480 && lyricTravelMs(100,2,.5)===200 && lyricTravelMs(150,2,.01)===110"));
+  check('流光和滚动偏好已保存', await until(() => {
+    const prefs = read(path.join(profile,'settings.json'));
+    return prefs.flowSpeed===0 && prefs.flowBlur===125 && prefs.flowStrength===43 && prefs.lyricSpeed===130;
+  }));
+  await input('rngFlowSpeed',150);
+  await expect('恢复旋转不重置动画时间线', "matchMedia('(prefers-reduced-motion: reduce)').matches || $('#flowArtwork canvas').getAnimations().some(a => a.animationName==='cover-turn' && a.playbackRate===1.5)");
+  await input('rngFlowSpeed',100);
+  await input('rngFlowBlur',100);
+  await input('rngFlowStrength',34);
+  await input('rngLyricSpeed',100);
+  await click('#swFlowingLight');
+  check('关闭流光后收起调节项',await js("$('#rowFlowSpeed').hidden && $('#rowFlowStrength').hidden && $('#rowFlowBlur').hidden"));
   await click('#btnLib');
   await click('#localViews [data-view="smart"]');
   check('智能歌单包含六个筛选项', await js("$$('#localDetail [aria-pressed]').length === 6"));
-  await click('#localDetail button:nth-child(3)');
+  await click('#localDetail button:first-child');
+  await expect('智能曲库打开体检页', "$('#health').open");
+  await click('#healthScan');
+  await expect('离线扫描保留本地歌词，识别缺少封面', "$('#healthStatus').textContent === '已检查 1 首' && $('#healthRows').textContent.includes('缺封面') && !$('#healthRows').textContent.includes('缺歌词')");
+  check('匹配要求歌名、歌手和时长一致',await js("Health.score({title:'A',artist:'B',duration:90},{title:'a',artist:'B',duration:92})===90 && Health.score({title:'A',artist:'B',duration:90},{title:'A Live',artist:'B',duration:90})<90"));
+  const beforeScan = fs.readFileSync(track.path);
+  await click('#healthBatch');
+  await expect('仅补齐高分候选，封面写入应用缓存', "$('#healthStatus').textContent.includes('已更新 1 首') && !$('#healthRows').textContent.includes('缺封面')");
+  await click('#healthScan');
+  await expect('重新扫描识别缓存封面', "$('#healthStatus').textContent === '已检查 1 首' && !$('#healthRows').textContent.includes('缺封面')");
+  check('批量匹配不改写音频和歌词', beforeScan.equals(fs.readFileSync(track.path)) &&
+    fs.readFileSync(track.path.replace(/\.wav$/, '.lrc'),'utf8') === '[00:00.00]离线测试歌词\n[00:03.00]下一句\n');
+  await click('#healthClose');
+  await click('#localDetail button:nth-child(4)');
   check('从未听过显示测试曲目', await js("$('#localDetail [aria-pressed=true]').textContent === '从未听过' && $('#libCount').textContent === '1 首'"));
   await click('#localViews [data-view="songs"]');
   await click('#dLib [data-close]');
@@ -604,7 +644,7 @@ async function probeCoverTilt() {
   };
   await js('closeDrawers(); void 0');
   // 等待抽屉退出完成，避免遮罩接收第一次指针事件。
-  await js("Promise.allSettled([$('#dSet'), $('#scrim')].flatMap(el => el.getAnimations().map(a => a.finished))).then(() => true)");
+  await expect('关闭设置后不再遮挡封面', "getComputedStyle($('#dSet')).visibility === 'hidden' && getComputedStyle($('#scrim')).pointerEvents === 'none'");
   win.webContents.debugger.attach('1.3');
   try {
     await hover(.24, .24);
@@ -635,6 +675,7 @@ async function probeCoverTilt() {
     await expect('关闭低动效后恢复 3D 封面', tilted);
     await js("window.dispatchEvent(new Event('blur')); void 0");
     check('窗口失焦立即复位', await js(resting));
+    await moveMouse(4, 70);
     await hover(.76, .76);
     await expect('失焦复位后仍可跟随新的封面指针事件', tilted);
     await js("Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); void 0");
@@ -669,6 +710,19 @@ async function probeRhythm() {
   check('律动关闭时收起关联选项', await js("$('#segRhythmStyle').closest('.line').hidden && $('#rngRhythmSize').closest('.line').hidden"));
   await js('void playAt(0)');
   await expect('默认关闭时真实混音播放，未创建 AudioContext', "audio.currentTime > .1 && !pbPaused() && !rhythm.context && !rhythm.frame");
+  await click('#speedSteps button:last-child');
+  await expect('倍速保持音调并同步歌词时钟', "audio.playbackRate===2 && audio.preservesPitch && clock.rate===2");
+  await click('#markA');
+  await click('#markB');
+  check('过短区间不启用复读',await js("$('#loopStatus').textContent.includes('0.4')"));
+  await sleep(450);
+  await click('#markB');
+  await expect('复读标记已显示', "!$('#loopRange').hidden && parseFloat($('#loopRange').style.width)>0");
+  await sleep(710);
+  check('复读会回到起点',await js("audio.currentTime < 2.1"));
+  await click('#resetAB');
+  await click('#speedSteps button:nth-child(3)');
+  await expect('原速并清除复读标记', "audio.playbackRate===1 && $('#loopRange').hidden && !Practice.busy()");
   await toggleEffect('ambient');
   await click('#swRhythm');
   await expect('律动总开关已启用且三项全关，混音未创建 AudioContext', `(${sleeping})
@@ -677,6 +731,10 @@ async function probeRhythm() {
   await js('toggleUsbExclusive(true)');
   await expect('三项全关时独占播放也保持律动休眠', `S.excl.active && !pbPaused() && (${sleeping}) && !rhythm.context`);
   check('三项全关时无独占遥测启用请求', telemetryCalls.slice(beforeInactiveExclusive).every(enabled => enabled === false), telemetryCalls);
+  await click('#speedSteps button:nth-child(4)');
+  await expect('独占播放调速后切到混音，保留独占偏好', "!S.excl.active && S.settings.usbExclusive && audio.playbackRate===1.25 && !audio.paused");
+  await click('#speedSteps button:nth-child(3)');
+  await expect('恢复原速后回到独占', "S.excl.active && !pbPaused() && audio.playbackRate===1");
   await js('toggleUsbExclusive(false)');
   await expect('切回混音继续真实播放', '!S.excl.active && !audio.paused');
 
@@ -819,6 +877,7 @@ async function probeRhythm() {
   check('隐藏态向主进程关闭遥测', await until(() => telemetryCalls.at(-1) === false), telemetryCalls);
   await js("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'));");
   await expect('页面重新可见后恢复律动', effectClasses(effectNames));
+  win.webContents.setBackgroundThrottling(true);
   win.hide();
   await expect('主窗口隐藏也会休眠', sleeping);
   win.showInactive();
@@ -920,6 +979,7 @@ async function run() {
   check('播放器以隔离配置启动且版本与产品名正确', app.getPath('userData') === profile
     && pkg.build.productName === "Nckik's music");
   win.showInactive();
+  win.webContents.setBackgroundThrottling(false);
   await js(`(() => { const style = document.createElement('style'); style.textContent =
     '*{transition:none!important}*:not(#flowArtwork canvas){animation:none!important}'; document.head.append(style); })()`);
   await probeLayout();

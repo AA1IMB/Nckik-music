@@ -46,6 +46,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -208,6 +209,7 @@ fun LyricsStream(
     showRoma: Boolean = false,
     lyricScale: Float = 1f,
     lyricSpacing: Float = 1f,
+    lyricSpeed: Int = 100,
 ) {
     if (lines.isEmpty()) {
         Box(
@@ -228,6 +230,7 @@ fun LyricsStream(
 
     val tokens = LocalNckikTheme.current
     val timeline = remember(lines, clipStartSec) { LyricTimeline(lines, clipStartSec) }
+    val practice by com.nckik.music.audio.PlaybackService.practice.collectAsState()
     val slots = timeline.slots
     val clock = rememberLyricClock(timeline, trackId, seekRevision, positionSec, playing, lowMotion, readPositionSec, lyricOffsetSec)
     // 组合只观察行号。帧时间仅在正在显示的歌词或间奏绘制时读取。
@@ -276,13 +279,14 @@ fun LyricsStream(
             }
         }
         val followVelocity = remember(lines) { mutableFloatStateOf(0f) }
-        LaunchedEffect(targetItem, lines, anchorPx, maxWidth, gapHeightPx, lowMotion, browsing, showTranslation, showRoma, lyricSpacing, tokens.fontFamily) {
+        LaunchedEffect(targetItem, lines, seekRevision, lyricSpeed, practice.rate, anchorPx, maxWidth, gapHeightPx, lowMotion, browsing, showTranslation, showRoma, lyricSpacing, tokens.fontFamily) {
             if (browsing) {
                 followVelocity.floatValue = 0f
                 return@LaunchedEffect
             }
             // 远距离跳转直接把目标放到阅读位附近，避免先滚到顶端再反向居中。
-            if (listState.layoutInfo.visibleItemsInfo.none { it.index == targetItem }) {
+            val distant = listState.layoutInfo.visibleItemsInfo.none { it.index == targetItem }
+            if (distant) {
                 followVelocity.floatValue = 0f
                 listState.scrollToItem(targetItem, (gapHeightPx / 2f - anchorPx).roundToInt())
             }
@@ -291,17 +295,19 @@ fun LyricsStream(
             val delta = computeLyricScrollDelta(
                 item, info.visibleItemsInfo, info.viewportStartOffset + anchorPx, gapHeightPx,
             ) { index -> slots.getOrNull(index - 1)?.gap != null }
-            if (lowMotion || abs(delta) < 1f) {
+            if (lowMotion || distant || abs(delta) < 1f) {
                 followVelocity.floatValue = 0f
                 listState.scrollBy(delta)
                 return@LaunchedEffect
             }
             val initial = lyricFollowVelocity(followVelocity.floatValue, delta)
             val fast = abs(delta) > info.viewportSize.height * .35f || initial != 0f
+            val interval = if (focusLine in 0 until lines.lastIndex) lines[focusLine + 1].t - lines[focusLine].t else 0.0
+            val stiffness = followStiffness(lyricSpeed, practice.rate, interval, fast)
             listState.scroll {
                 var last = 0f
                 AnimationState(initialValue = 0f, initialVelocity = initial).animateTo(
-                    delta, spring(dampingRatio = 1f, stiffness = if (fast) 460f else 245f, visibilityThreshold = .5f),
+                    delta, spring(dampingRatio = 1f, stiffness = stiffness, visibilityThreshold = .5f),
                 ) {
                     val step = value - last
                     val consumed = scrollBy(step)
@@ -407,6 +413,13 @@ fun LyricsStream(
                 )
                 val nextTime = lines.getOrNull(index + 1)?.t ?: (clipStartSec + durationSec)
                 val rowLayout = remember { LyricCoordinates() }
+                val repeatLine by rememberUpdatedState {
+                    val start = lyricSeekPositionMs(line.t, clipStartSec, lyricOffsetSec)
+                    val durationMs = (durationSec * 1000).toLong()
+                    val end = if (index == lines.lastIndex) durationMs else
+                        minOf(lyricSeekPositionMs(nextTime, clipStartSec, lyricOffsetSec), durationMs)
+                    com.nckik.music.audio.PlaybackService.setLoop(start, end)
+                }
                 val seekToLine by rememberUpdatedState {
                     // 点击具体歌词行后立即恢复自动跟随，让目标句顺滑居中。
                     browsing = false
@@ -416,7 +429,7 @@ fun LyricsStream(
                     Modifier.fillMaxWidth()
                         .onGloballyPositioned { rowLayout.coordinates = it }
                         .pointerInput(Unit) {
-                            detectTapGestures(onTap = { localOffset ->
+                            detectTapGestures(onLongPress = { repeatLine() }, onTap = { localOffset ->
                                 val streamCoords = stream.coordinates ?: return@detectTapGestures
                                 val rowCoords = rowLayout.coordinates ?: return@detectTapGestures
                                 if (!streamCoords.isAttached || !rowCoords.isAttached) return@detectTapGestures
@@ -592,4 +605,13 @@ private fun DrawScope.drawLyricGradient(
         endX = edge + LyricFeatherPx,
     )
     drawRect(brush, Offset(0f, top), Size(size.width, bottom - top), blendMode = BlendMode.DstIn)
+}
+
+// 临界阻尼的响应时间与刚度平方根成反比，短句要在下一行前完成大部分位移。
+internal fun followStiffness(speed: Int, rate: Float, interval: Double, fast: Boolean): Float {
+    val pace = speed.coerceIn(50, 150) / 100f
+    val playback = rate.coerceIn(.5f, 2f)
+    val base = (if (fast) 460f else 245f) * pace * pace * playback
+    val catchUp = if (interval > 0) (7.0 * playback / interval).toFloat() else 0f
+    return maxOf(base, catchUp * catchUp).coerceIn(60f, 2200f)
 }

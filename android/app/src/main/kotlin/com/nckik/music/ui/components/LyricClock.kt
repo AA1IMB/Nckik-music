@@ -1,5 +1,8 @@
 package com.nckik.music.ui.components
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -81,9 +84,15 @@ internal fun rememberLyricClock(
     }
     if (playing && !lowMotion && readPositionSec != null) {
         val fallback by rememberUpdatedState(positionSec)
-        LaunchedEffect(clock, readPositionSec) {
-            while (true) withFrameNanos {
-                clock.update(readPositionSec() ?: fallback, playing = true)
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val readCurrent by rememberUpdatedState(readPositionSec)
+        LaunchedEffect(clock, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // 恢复时立即读取播放器位置，避免短暂显示离开前的歌词。
+                clock.update(readCurrent() ?: fallback, playing = false)
+                while (true) withFrameNanos {
+                    clock.update(readCurrent() ?: fallback, playing = true)
+                }
             }
         }
     } else {

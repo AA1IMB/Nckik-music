@@ -784,7 +784,7 @@ const clock = { base: 0, wall: 0, rate: 1, stalled: false };
 function syncClock(pos) {
   clock.base = pos != null ? (Number(pos) || 0) : pbTime();
   clock.wall = performance.now();
-  clock.rate = 1;
+  clock.rate = S.excl.active ? 1 : (audio.playbackRate || 1);
 }
 function clockNow(now) {
   if (pbPaused() || (!S.excl.active && audio.seeking) || clock.stalled) return pbTime();
@@ -797,7 +797,7 @@ function clockNow(now) {
     return Math.max(0, clamped);
   }
   const real = pbTime();
-  if (Math.abs(guess - real) > 0.3) { clock.base = real; clock.wall = now; clock.rate = 1; return real; }
+  if (Math.abs(guess - real) > 0.3) { clock.base = real; clock.wall = now; clock.rate = S.excl.active ? 1 : (audio.playbackRate || 1); return real; }
   return sharedCue ? clamp(guess, 0, sharedCue.dur) : guess;
 }
 
@@ -1233,7 +1233,10 @@ function bind() {
     .forEach(event => onTransport(event, scheduleSharedCueEnd));
   document.addEventListener('visibilitychange', () => {
     document.body.classList.toggle('flow-hidden', document.hidden);
-    if (document.hidden) resetCoverTilt();
+    if (document.hidden) {
+      resetCoverTilt();
+      stopLyricAnimations();
+    }
     if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
   });
   window.addEventListener('resize', sizeRhythmCanvas);
@@ -1466,7 +1469,7 @@ function bind() {
   bindKeySettings();
   /* 歌词翻译：即时生效 —— 只切 body 上的一个类，不动音频、不重发歌词请求。
    * 行高会跟着变，所以顺手把当前句重新居中一次。 */
-  for (const key of ['Scale', 'Spacing']) {
+  for (const key of ['Scale', 'Spacing', 'Speed']) {
     $('#rngLyric' + key).oninput = e => {
       S.settings['lyric' + key] = Number(e.target.value);
       applyLyricLayout();
@@ -1475,6 +1478,13 @@ function bind() {
   }
   $('#coverImg').addEventListener('load', refreshFlowArtwork);
   $('#coverImg').addEventListener('error', refreshFlowArtwork);
+  for (const key of ['Strength', 'Blur', 'Speed']) {
+    $('#rngFlow' + key).oninput = e => {
+      S.settings['flow' + key] = Number(e.target.value);
+      syncFlowingLight();
+      saveSettings();
+    };
+  }
   $('#swFlowingLight').onclick = () => {
     S.settings.flowingLight = !S.settings.flowingLight;
     syncFlowingLight();
@@ -1752,7 +1762,7 @@ function syncBilLyricToggle() {
 }
 
 function applyLyricLayout() {
-  for (const key of ['Scale', 'Spacing']) {
+  for (const key of ['Scale', 'Spacing', 'Speed']) {
     const slider = $('#rngLyric' + key);
     slider.value = S.settings['lyric' + key] ?? 100;
     $('#valLyric' + key).textContent = slider.value + '%';
@@ -1765,7 +1775,23 @@ function applyLyricLayout() {
 function syncFlowingLight() {
   const enabled = !!S.settings.flowingLight;
   $('#swFlowingLight').classList.toggle('on', enabled);
+  for (const key of ['Strength', 'Blur', 'Speed']) {
+    const slider = $('#rngFlow' + key);
+    const value = S.settings['flow' + key];
+    slider.value = Number.isFinite(value) ? value : slider.defaultValue;
+    $('#valFlow' + key).textContent = slider.value + '%';
+    $('#rowFlow' + key).hidden = !enabled;
+  }
+  const rate = Number($('#rngFlowSpeed').value) / 100;
+  document.body.style.setProperty('--flow-strength', Number($('#rngFlowStrength').value) / 100);
+  document.body.classList.toggle('flow-static', rate === 0);
   document.body.classList.toggle('flow-light', enabled);
+  // 只调整转速，避免修改动画时长造成封面角度跳变。
+  if (enabled) for (const layer of $$('#flowArtwork canvas')) {
+    for (const animation of layer.getAnimations()) {
+      if (animation.animationName === 'cover-turn') animation.updatePlaybackRate(rate || 1);
+    }
+  }
   refreshFlowArtwork();
   document.body.classList.toggle('flow-hidden', document.hidden);
 }

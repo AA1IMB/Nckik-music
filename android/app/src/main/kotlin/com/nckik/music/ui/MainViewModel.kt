@@ -303,6 +303,7 @@ class MainViewModel(
     private var lyricRequest: Job? = null
     private var lyricRequestId = 0L
     private val lyricWrites = Mutex()
+    internal val health by lazy { LibraryHealth(application,sourceRegistry,lyricMatches,lyricWrites,viewModelScope) }
     private val mutablePlaylistDetail = MutableStateFlow<PlaylistDetailState?>(null)
     internal val playlistDetail = mutablePlaylistDetail.asStateFlow()
     private val mutableRecommendationCovers = MutableStateFlow<Map<Triple<String, String, Long?>, String?>>(emptyMap())

@@ -367,10 +367,25 @@ fun LibraryQueueSheet(
                                 Text(if (active) "返回原队列" else if (starting) "取消选曲" else "进入个性电台")
                             }
                             val artist = radioState.playback.currentTrack?.artist.orEmpty().trim()
-                            if (active && artist.isNotBlank()) {
-                                val reduced by viewModel.radio.reducedArtists.collectAsState()
-                                GlassTextButton(onClick = { viewModel.radio.toggleArtist(artist) }) {
-                                    Text(if (artist.lowercase() in reduced) "恢复推荐" else "少听这位歌手")
+                            if (active) {
+                                var feedback by remember { mutableStateOf(false) }
+                                val radio = viewModel.radio
+                                val reduced by radio.reducedArtists.collectAsState()
+                                val undo by radio.undo.collectAsState()
+                                androidx.compose.foundation.layout.Box {
+                                    GlassTextButton({ feedback = true }) { Text("调整推荐") }
+                                    GlassDropdownMenu(expanded = feedback, onDismissRequest = { feedback = false }) {
+                                        GlassDropdownMenuItem("不喜欢这首歌") { feedback = false; radio.dislike() }
+                                        if (artist.isNotBlank()) {
+                                            GlassDropdownMenuItem(if (artist.lowercase() in reduced) "恢复推荐" else "少推荐这位歌手") { feedback = false; radio.toggleArtist(artist) }
+                                            GlassDropdownMenuItem("多推荐类似歌曲") { feedback = false; radio.similar(artist) }
+                                        }
+                                        if (undo != null) GlassDropdownMenuItem("撤销上次反馈") {
+                                            feedback = false
+                                            undo?.invoke()
+                                            radio.undo.value = null
+                                        }
+                                    }
                                 }
                             }
                         }

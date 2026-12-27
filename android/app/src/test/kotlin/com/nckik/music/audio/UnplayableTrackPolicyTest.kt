@@ -160,6 +160,16 @@ class UnplayableTrackPolicyTest {
     }
 
     @Test
+    fun radioKeepsNetworkFailureDistinctFromTrial() = runBlocking {
+        val track = original.toPlayableTrack().copy(radioItem = true)
+        streams[original.id] = SourceResult(false, code = SourceErrorCode.NETWORK)
+        assertEquals(SourceErrorCode.NETWORK, resolver.resolveStreamWithAction(track, "high", UnplayableTrackAction.Skip).code)
+        streams[original.id] = SourceResult(true, trial)
+        assertUnplayable(resolver.resolveStreamWithAction(track, "high", UnplayableTrackAction.Skip))
+        assertTrue(searches.isEmpty())
+    }
+
+    @Test
     fun skipAlsoHonorsUnplayableAndTrialTrackMetadata() = runBlocking {
         streams[original.id] = SourceResult(true, full)
         for (track in listOf(original.copy(playable = false), original.copy(isTrial = true))) {

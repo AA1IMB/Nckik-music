@@ -627,6 +627,16 @@ function createSourcesIpc(ctx) {
     });
 
     ipcMain.handle('lyric:search', (_e, arg) => sourceRegistry.searchLyrics(arg, { sources: lyricSources }));
+    ipcMain.handle('health:cover', async (_e, key) => {
+      if (typeof key !== 'string' || key.length > 128) return null;
+      for (const id of lyricSources) {
+        const provider = sourceRegistry.get(id);
+        if (!provider.matchKey(key)) continue;
+        const result = await provider.getCover(provider.parseKey(key).id, { size: 640 });
+        return /^data:image\//.test(result?.dataUrl) ? result.dataUrl : null;
+      }
+      return null;
+    });
     ipcMain.handle('lyric:fetchCandidate', (_e, arg) => sourceRegistry.fetchLyricCandidate(arg?.key, { sources: lyricSources }));
 
     ipcMain.handle('lyric:saveSidecar', async (_e, arg) => {

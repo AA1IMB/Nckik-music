@@ -70,6 +70,8 @@ internal fun LocalLibraryViews(
 ) {
     val tokens = LocalNckikTheme.current
     var mode by rememberSaveable { mutableIntStateOf(0) }
+    var healthOpen by remember { mutableStateOf(false) }
+    if (healthOpen) HealthSheet(state.tracks, model.health) { healthOpen = false }
     var smart by rememberSaveable { mutableStateOf(SmartGroup.Top) }
     var path by rememberSaveable { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<Pair<String, List<LocalTrack>>?>(null) }
@@ -94,6 +96,7 @@ internal fun LocalLibraryViews(
         }
         if (mode == 6) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                GlassTextButton({ healthOpen = true }) { Text("曲库体检") }
                 SmartGroup.entries.forEach { item ->
                     GlassTextButton({ smart = item }) {
                         Text(item.title, color = if (smart == item) tokens.acInk else tokens.ctl,

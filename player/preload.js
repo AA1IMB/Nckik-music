@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
   trackDetail: (p) => ipcRenderer.invoke('track:detail', p),
   upCheck: (key) => ipcRenderer.invoke('up:check', key),
   trackLyric: (p, meta) => ipcRenderer.invoke('track:lyric', p, meta),
+  healthCover: key => ipcRenderer.invoke('health:cover', key),
   lyricSearch: (arg) => ipcRenderer.invoke('lyric:search', arg),
   lyricFetchCandidate: (arg) => ipcRenderer.invoke('lyric:fetchCandidate', arg),
   lyricSaveSidecar: (arg) => ipcRenderer.invoke('lyric:saveSidecar', arg),

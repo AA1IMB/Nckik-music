@@ -531,6 +531,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (practice.value.a != null) setLoop()
                 if (sleepBoundaryArmed) {
                     player.pause()
                     finishSleepBoundary()
@@ -891,8 +892,12 @@ class PlaybackService : MediaSessionService() {
         val settings = preferences.loadSettings()
         val result = runBlocking {
             withTimeoutOrNull(45_000) {
-                sourceRegistry.resolveStreamWithAction(request.track, settings.streamQuality,
-                    if (request.track.radioItem) UnplayableTrackAction.Skip else unplayableAction)
+                val action = if (request.track.radioItem) UnplayableTrackAction.Skip else unplayableAction
+                val first = sourceRegistry.resolveStreamWithAction(request.track, settings.streamQuality, action)
+                if (request.track.radioItem && first.code == com.nckik.music.sources.SourceErrorCode.NETWORK) {
+                    delay(350)
+                    sourceRegistry.resolveStreamWithAction(request.track, settings.streamQuality, action)
+                } else first
             }
         }
         val selection = result?.data ?: throw StreamResolutionException(
@@ -925,6 +930,9 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         timer.cancel()
         sceneSettings.value = null
+        setLoop()
+        savedMode = null
+        practiceState.value = Practice()
         activeService = null
         getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputCallback)
         if (volumeReceiverRegistered) {
@@ -1391,6 +1399,48 @@ class PlaybackService : MediaSessionService() {
 
         private val audioPathState = MutableStateFlow(AudioPathSnapshot())
         val audioPathFlow: StateFlow<AudioPathSnapshot> = audioPathState.asStateFlow()
+        data class Practice(val rate: Float = 1f, val a: Long? = null, val b: Long? = null)
+        private val practiceState = MutableStateFlow(Practice())
+        val practice: kotlinx.coroutines.flow.StateFlow<Practice> = practiceState
+        private var loopJob: kotlinx.coroutines.Job? = null
+        private var savedMode: UsbExclusiveMode? = null
+
+        fun speed(rate: Float) {
+            val service = activeService ?: return
+            if (rate !in .5f..2f || rate == practice.value.rate) return
+            if (savedMode == null) savedMode = service.usbSink.mode
+            practiceState.value = practice.value.copy(rate = rate)
+            val target = if (rate == 1f) savedMode ?: UsbExclusiveMode.Off else UsbExclusiveMode.Off
+            if (rate == 1f) savedMode = null
+            service.player.setPlaybackSpeed(rate)
+            if (service.usbSink.mode != target) {
+                service.usbSink.mode = target
+                service.renegotiateOutput()
+            }
+        }
+
+        fun setLoop(start: Long? = null, end: Long? = null): Boolean {
+            val service = activeService ?: return false
+            val player = service.player
+            if (start != null && (start < 0 || start >= player.duration ||
+                    (end != null && (end - start < 400 || end > player.duration)))) return false
+            loopJob?.cancel()
+            loopJob = null
+            practiceState.value = practice.value.copy(a = start, b = end)
+            if (start != null && end != null) {
+                player.seekTo(start)
+                loopJob = service.scope.launch {
+                    while (isActive) {
+                        if (player.isPlaying && player.currentPosition >= end - 35 * practice.value.rate) player.seekTo(start)
+                        delay(if (player.isPlaying) 25L else 120L)
+                    }
+                }
+            }
+            return true
+        }
+        fun markStart() = setLoop(activeService?.player?.currentPosition ?: -1L)
+        fun markEnd() = practice.value.a?.let { setLoop(it, activeService?.player?.currentPosition) } ?: false
+
         private var usbOverride: UsbExclusiveMode? = null
         private var cacheOverride: StreamCacheLimit? = null
         private var gainOverride: ReplayGain.Settings? = null
@@ -1422,6 +1472,10 @@ class PlaybackService : MediaSessionService() {
 
         fun updateUsbExclusiveMode(mode: UsbExclusiveMode) {
             usbOverride = mode
+            if (practice.value.rate != 1f) {
+                savedMode = mode
+                return
+            }
             val service = activeService ?: return
             if (service.usbSink.mode == mode) return
             service.usbSink.mode = mode

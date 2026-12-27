@@ -11,7 +11,7 @@ import com.nckik.music.sources.webUrl
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal const val RADIO_BATCH_SIZE = 12
+internal const val RADIO_BATCH_SIZE = 20
 
 internal class RadioLoadFailure(val hint: String) : Exception(hint)
 
@@ -43,7 +43,7 @@ internal class RadioBatch(
         }.distinctBy { it.id }.map { it.toPlayableTrack() }
         if (fresh.isEmpty()) return null
         fresh.forEach { pool[it.id] = it }
-        if (!initial) return if (pool.size >= RADIO_BATCH_SIZE) rank(pool.values.toList()) else null
+        if (!initial) return if (pool.size >= RADIO_BATCH_SIZE) rank(pool.values.toList()).takeIf { it.size >= RADIO_BATCH_SIZE } else null
         // 给后续推荐组保留预检次数，避免整批受限时反复请求同一类歌曲。
         return checkFirst(fresh, 4)
     }

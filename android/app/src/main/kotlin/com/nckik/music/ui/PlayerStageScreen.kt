@@ -762,6 +762,9 @@ private fun MorphingStage(
                 customBackdrop = customBackdrop,
                 customBackdropConfig = state.settings.customBackdrop,
                 flowingLight = state.settings.flowingLight,
+                flowStrength = state.settings.flowStrength,
+                flowBlur = state.settings.flowBlur,
+                flowSpeed = state.settings.flowSpeed,
                 coverCenterY = safeTop + verticalPadding + coverAreaHeight / 2,
             )
             Row(
@@ -850,6 +853,7 @@ private fun MorphingStage(
                                 showRoma = state.settings.lyricShowRoma,
                                 lyricScale = state.settings.lyricScale / 100f,
                                 lyricSpacing = state.settings.lyricSpacing / 100f,
+                                lyricSpeed = state.settings.lyricSpeed,
                                 positionSec = playback.lyricPositionSec,
                                 trackId = trackId,
                                 seekRevision = seekRevision,
@@ -936,6 +940,9 @@ private fun MorphingStage(
             customBackdrop = customBackdrop,
             customBackdropConfig = state.settings.customBackdrop,
             flowingLight = state.settings.flowingLight,
+            flowStrength = state.settings.flowStrength,
+            flowBlur = state.settings.flowBlur,
+            flowSpeed = state.settings.flowSpeed,
             coverCenterY = safeTop + coverTop + mainSize / 2,
         )
         // 分页器负责手势和歌词内容，共享元素由外层舞台独立定位。
@@ -958,6 +965,7 @@ private fun MorphingStage(
                     showRoma = state.settings.lyricShowRoma,
                     lyricScale = state.settings.lyricScale / 100f,
                     lyricSpacing = state.settings.lyricSpacing / 100f,
+                    lyricSpeed = state.settings.lyricSpeed,
                     positionSec = playback.lyricPositionSec,
                     trackId = trackId,
                     seekRevision = seekRevision,
@@ -1386,6 +1394,8 @@ private fun TrackMenu(
     onExpandedChange: (Boolean) -> Unit,
     onAddToPlaylist: (LocalTrack) -> Unit,
 ) {
+    var practiceOpen by remember { mutableStateOf(false) }
+    if (practiceOpen) com.nckik.music.ui.components.PracticeSheet { practiceOpen = false }
     val desktop = settings.desktopLyrics
     var expanded by remember(track?.id) { mutableStateOf(false) }
     var adjusting by remember(track?.id) { mutableStateOf(false) }
@@ -1417,6 +1427,7 @@ private fun TrackMenu(
                 return@GlassDropdownMenu
             }
             if (track != null) {
+                GlassDropdownMenuItem("倍速与复读") { expanded = false; practiceOpen = true }
                 if (track.album.isNotBlank()) GlassDropdownMenuItem("查看专辑") {
                     expanded = false
                     viewModel.albumTrack.value = track

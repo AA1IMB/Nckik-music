@@ -1,5 +1,8 @@
 package com.nckik.music.ui.components
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.ui.draw.blur
@@ -53,6 +56,9 @@ fun PlayerBackdrop(
     customBackdrop: Bitmap? = null,
     customBackdropConfig: CustomBackdropConfig = CustomBackdropConfig(),
     flowingLight: Boolean = false,
+    flowStrength: Int = 34,
+    flowBlur: Int = 100,
+    flowSpeed: Int = 100,
 ) {
     val tokens = LocalNckikTheme.current
     val shade = if (dark) Color.Black else Color.White
@@ -82,14 +88,18 @@ fun PlayerBackdrop(
     }
     // 只旋转已模糊的纹理，暂停后从同一角度继续。
     val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(flowingLight, lowMotion, isPlaying, cover != null) {
-        if (!flowingLight || lowMotion || !isPlaying || cover == null) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            delay(30)
-            withFrameNanos { now ->
-                phase.floatValue = (phase.floatValue + (now - last).coerceIn(0L, 100_000_000L) * 4e-9f) % 360f
-                last = now
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, flowingLight, lowMotion, isPlaying, cover != null, flowSpeed) {
+        if (!flowingLight || flowSpeed <= 0 || lowMotion || !isPlaying || cover == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // 重新可见时沿用角度，丢弃退到后台期间的时间差。
+            var last = withFrameNanos { it }
+            while (true) {
+                delay(30)
+                withFrameNanos { now ->
+                    phase.floatValue = nextFlowAngle(phase.floatValue, now - last, flowSpeed)
+                    last = now
+                }
             }
         }
     }
@@ -101,18 +111,19 @@ fun PlayerBackdrop(
         Crossfade(cover, animationSpec = if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs), label = "封面背景") { artwork ->
             if (artwork != null) {
                 // 切歌时仅执行一次低分辨率预柔化，避免每帧在全屏放大图像上运行 72dp 高斯模糊。
-                val image = remember(artwork, flowingLight) {
+                val image = remember(artwork, flowingLight, flowBlur) {
                     if (flowingLight) {
                         val edge = minOf(artwork.width, artwork.height)
                         val square = Bitmap.createBitmap(artwork, (artwork.width - edge) / 2, (artwork.height - edge) / 2, edge, edge)
-                        softenCover(square, 48f, gaussian = true).asImageBitmap()
+                        softenCover(square, 48f, gaussian = true, strength = flowBlur).asImageBitmap()
                     } else softenCover(artwork).asImageBitmap()
                 }
-                val scrim = remember(dark, flowingLight) {
+                val scrim = remember(dark, flowingLight, flowStrength) {
+                    val adjust = (34 - flowStrength.coerceIn(15, 50)) / 100f
                     Brush.verticalGradient(
-                        0f to shade.copy(alpha = if (flowingLight) .71f else .82f),
-                        .38f to shade.copy(alpha = if (flowingLight) .62f else if (dark) .74f else .76f),
-                        1f to shade.copy(alpha = if (flowingLight) .74f else .84f),
+                        0f to shade.copy(alpha = if (flowingLight) .71f + adjust else .82f),
+                        .38f to shade.copy(alpha = if (flowingLight) .62f + adjust else if (dark) .74f else .76f),
+                        1f to shade.copy(alpha = if (flowingLight) .74f + adjust else .84f),
                     )
                 }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -162,7 +173,7 @@ private fun readableBackdropColor(color: Color, shade: Color, dark: Boolean): Co
     )
 }
 
-private fun softenCover(source: Bitmap, edge: Float = 36f, gaussian: Boolean = false): Bitmap {
+private fun softenCover(source: Bitmap, edge: Float = 36f, gaussian: Boolean = false, strength: Int = 100): Bitmap {
     val scale = edge / maxOf(source.width, source.height)
     val width = (source.width * scale).roundToInt().coerceAtLeast(1)
     val height = (source.height * scale).roundToInt().coerceAtLeast(1)
@@ -172,7 +183,7 @@ private fun softenCover(source: Bitmap, edge: Float = 36f, gaussian: Boolean = f
     } else scaled
     val pixels = IntArray(width * height)
     readable.getPixels(pixels, 0, width, 0, 0, width, height)
-    if (gaussian) return Bitmap.createBitmap(blurArtwork(pixels, width), width, height, Bitmap.Config.ARGB_8888)
+    if (gaussian) return Bitmap.createBitmap(blurArtwork(pixels, width, strength), width, height, Bitmap.Config.ARGB_8888)
     val blurred = IntArray(pixels.size)
     for (y in 0 until height) {
         for (x in 0 until width) {
@@ -195,9 +206,9 @@ private fun softenCover(source: Bitmap, edge: Float = 36f, gaussian: Boolean = f
 }
 
 // 分离式高斯卷积。两次横向采样各转置一次，镜像边缘，避免暗框。
-internal fun blurArtwork(pixels: IntArray, side: Int): IntArray {
+internal fun blurArtwork(pixels: IntArray, side: Int, strength: Int = 100): IntArray {
     require(side >= 2 && pixels.size == side * side)
-    val sigma = side / 8.0
+    val sigma = side / 8.0 * (strength.coerceIn(60, 140) / 100.0)
     val radius = (3 * sigma).roundToInt()
     val weights = DoubleArray(2 * radius + 1) {
         val d = (it - radius) / sigma
@@ -230,3 +241,6 @@ internal fun blurArtwork(pixels: IntArray, side: Int): IntArray {
     }
     return pass(pass(pixels))
 }
+
+internal fun nextFlowAngle(previous: Float, elapsedNs: Long, speed: Int): Float =
+    (previous + elapsedNs.coerceIn(0L, 100_000_000L) * 4e-9f * (speed.coerceIn(0, 200) / 100f)) % 360f

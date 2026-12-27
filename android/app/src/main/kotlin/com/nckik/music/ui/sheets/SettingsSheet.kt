@@ -1,5 +1,6 @@
 package com.nckik.music.ui.sheets
 
+import kotlin.math.roundToInt
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -461,6 +462,17 @@ private fun AppearanceSettings(
             changeTheme { it.copy(fontScale = value) }
         }
         SwitchRow("流光背景", settings.flowingLight) { value -> onUpdate { it.copy(flowingLight = value) } }
+        if (settings.flowingLight) {
+            SettingSlider("流光强度", settings.flowStrength.toDouble(), 15f..50f, "%.0f%%", steps = 34) { value ->
+                onUpdate { it.copy(flowStrength = value.roundToInt()) }
+            }
+            SettingSlider("模糊程度", settings.flowBlur.toDouble(), 60f..140f, "%.0f%%", steps = 15) { value ->
+                onUpdate { it.copy(flowBlur = value.roundToInt()) }
+            }
+            SettingSlider("旋转速度", settings.flowSpeed.toDouble(), 0f..200f, "%.0f%%", steps = 19) { value ->
+                onUpdate { it.copy(flowSpeed = value.roundToInt()) }
+            }
+        }
         SwitchRow("省电模式", settings.lowMotion) { value -> onUpdate { it.copy(lowMotion = value) } }
     }
     GlassSection("音乐律动") {
@@ -892,6 +904,9 @@ private fun PlaybackSettings(
             }
             SettingSlider("字号", settings.lyricScale.toDouble(), 80f..140f, "%.0f%%", steps = 11) { value ->
                 onUpdate { it.copy(lyricScale = value.toInt()) }
+            }
+            SettingSlider("滚动速度", settings.lyricSpeed.toDouble(), 50f..150f, "%.0f%%", steps = 19) { value ->
+                onUpdate { it.copy(lyricSpeed = value.roundToInt()) }
             }
             SettingSlider("行间距", settings.lyricSpacing.toDouble(), 70f..160f, "%.0f%%", steps = 17) { value ->
                 onUpdate { it.copy(lyricSpacing = value.toInt()) }

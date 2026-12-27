@@ -6,6 +6,7 @@ import com.nckik.music.core.Radio
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.data.toOnlineTrack
+import com.nckik.music.data.toOnlinePlayableTrack
 import com.nckik.music.sources.RecommendationCard
 import com.nckik.music.sources.RecommendationKind
 import com.nckik.music.sources.SourceErrorCode
@@ -32,10 +33,32 @@ internal class RadioSession(
     private val unavailable = mutableSetOf<String>()
     val reducedArtists = MutableStateFlow<Set<String>>(emptySet())
 
+    private val dislikes = vm.getApplication<android.app.Application>()
+        .getSharedPreferences("radio_dislikes", android.content.Context.MODE_PRIVATE)
+    @Volatile private var boosted = emptySet<String>()
+    @Volatile private var skipArtists = emptyList<String>()
+    val undo = MutableStateFlow<(() -> Unit)?>(null)
+    fun dislike() {
+        val track = playback.state.value.currentTrack ?: return
+        if (!active.value) return
+        val id = track.radioIdentity()
+        dislikes.edit().putBoolean(id, true).apply()
+        undo.value = { dislikes.edit().remove(id).apply() }
+        vm.notify("已排除这首歌")
+        playback.next()
+    }
+    fun similar(artist: String) {
+        val old = boosted
+        undo.value = { boosted = old }
+        boosted += artist.trim().lowercase()
+        vm.notify("本次电台将多推荐这位歌手的歌曲")
+    }
+
     fun toggleArtist(artist: String) {
         if (!active.value || artist.isBlank()) return
         val key = artist.trim().lowercase()
         val old = reducedArtists.value
+        undo.value = { reducedArtists.value = old }
         reducedArtists.value = if (key in old) old - key else old + key
         vm.notify(if (key in old) "已恢复推荐" else "本次电台将少推荐这位歌手")
     }
@@ -122,6 +145,9 @@ internal class RadioSession(
         active.value = false
         manual.clear()
         reducedArtists.value = emptySet()
+        boosted = emptySet()
+        skipArtists = emptyList()
+        undo.value = null
         saved = null
     }
 
@@ -136,8 +162,9 @@ internal class RadioSession(
     fun manualSkip() {
         cancelStart()
         val state = playback.state.value
-        if (!active.value || !state.isPlaying || state.positionSec >= 30) return
-        state.currentTrack?.let { skipped.addLast(it.id) }
+        if (!active.value || !state.isPlaying || state.positionSec >= 15) return
+        state.currentTrack?.let { skipped.addLast(it.id)
+            skipArtists = (skipArtists + it.artist.trim().lowercase()).takeLast(20) }
         if (skipped.size > 20) skipped.removeFirst()
     }
 
@@ -152,8 +179,8 @@ internal class RadioSession(
         expected?.let { if (state.currentTrack?.id != it && state.currentTrack?.radioItem != true) return else expected = null }
         if (!state.isPlaying) return
         val current = state.currentTrack ?: return
-        if (!played.contains(current.id)) played.edit().putBoolean(current.id, true).apply()
-        val threshold = if (startupRefill) RADIO_BATCH_SIZE - 1 else if (current.isOnline) 5 else 3
+        if (!played.contains(current.id)) played.edit().putBoolean(current.id, true).putBoolean(current.radioIdentity(), true).apply()
+        val threshold = if (startupRefill) RADIO_BATCH_SIZE - 1 else 9
         if (state.queue.size - state.currentIndex > threshold || request?.isActive == true) return
         startupRefill = false
         val attempt = Triple(state.queue.size, state.currentIndex, state.currentTrack?.id.orEmpty())
@@ -232,7 +259,13 @@ internal class RadioSession(
         val excluded = playedIds() + if (initial) emptyList() else before.queue.map { it.id }
         val batch = RadioBatch(source.id, initial, excluded, unavailable,
             rank = { rows -> withContext(Dispatchers.Default) { select(state, before, rows, skipIds, initial) } },
-            resolve = { track -> registry.resolveStream(track.toOnlineTrack(), state.settings.streamQuality) },
+            resolve = { track ->
+                val first = registry.resolveStream(track.toOnlineTrack(), state.settings.streamQuality)
+                if (first.code == SourceErrorCode.NETWORK) {
+                    delay(350)
+                    registry.resolveStream(track.toOnlineTrack(), state.settings.streamQuality)
+                } else first
+            },
         )
         suspend fun offer(card: RecommendationCard): List<LocalTrack>? {
             val result = withTimeoutOrNull(4000) { registry.recommendationTracks(card) }
@@ -245,6 +278,9 @@ internal class RadioSession(
                 offer(RecommendationCard("ne:daily", source.id, RecommendationKind.Daily, "每日推荐", ""))?.let { return it }
                 offer(RecommendationCard("ne:fm", source.id, RecommendationKind.PrivateFm, "私人 FM", ""))?.let { return it }
             }
+            val liked = state.userLists.rows("favorites").mapNotNull { it.toOnlinePlayableTrack() }
+                .filter { it.sourceId == source.id }.map { it.toOnlineTrack() }
+            batch.offer(SourceResult(true, liked))?.let { return it }
             val cards = withTimeoutOrNull(2500) { registry.fetchRecommendations(source).data }.orEmpty()
                 .filter { it.sourceId == source.id }
             if (source != MusicSourceId.NETEASE) {
@@ -261,6 +297,12 @@ internal class RadioSession(
                     offer(card)?.let { return it }
                 }
             }
+            val seed = boosted.firstOrNull() ?: before.currentTrack?.takeIf { it.sourceId == source.id }?.artist
+                ?: liked.randomOrNull()?.artist
+            if (!seed.isNullOrBlank() && seed.lowercase() !in reducedArtists.value) {
+                val related = withTimeoutOrNull(2200) { registry.search(source, seed, 30) }
+                if (related != null) batch.offer(related)?.let { return it }
+            }
             return null
         }
         // 给打分留出时间。部分接口超时时，已收集的歌曲仍可用于补队。
@@ -276,8 +318,11 @@ internal class RadioSession(
         val artists = stats.groupingBy { it.artist.trim().lowercase() }.eachCount()
         val favorites = state.userLists.rows("favorites").map { it.text("id") }.toSet()
         val pending = if (initial) emptySet() else before.queue.map { it.id }.toSet()
+        val seen = if (initial) mutableSetOf() else before.queue.mapTo(mutableSetOf()) { it.radioIdentity() }
         val tracks = candidates.filter { it.playable && !it.isTrial && it.id !in pending && !played.contains(it.id) &&
-            (it.isOnline || it.uri.isNotBlank()) }.associateBy { it.id }
+            (it.isOnline || it.uri.isNotBlank()) && it.radioIdentity().let { id ->
+                !played.contains(id) && !dislikes.contains(id) && seen.add(id)
+            } }.associateBy { it.id }
         val ids = mutableMapOf<String, String>()
         val reduced = reducedArtists.value
         val songs = tracks.values.map { track ->
@@ -285,8 +330,8 @@ internal class RadioSession(
             ids[portable] = track.id
             val events = history[portable].orEmpty()
             val artist = track.artist.trim().lowercase()
-            Radio.Song(track.id, artist, track.id in favorites, events.size, events.sumOf { it.listenedSec },
-                if (artist.isEmpty()) 0 else artists[artist] ?: 0, track.id in skipIds || artist in reduced, track.album.trim().lowercase())
+            Radio.Song(track.id, artist, artist in boosted || track.id in favorites, events.size + events.count { it.durationSec > 0 && it.listenedSec >= .9 * it.durationSec }, events.sumOf { it.listenedSec },
+                if (artist.isEmpty()) 0 else artists[artist] ?: 0, track.id in skipIds || artist in reduced || (artist.isNotBlank() && skipArtists.count { it == artist } >= 2), track.album.trim().lowercase())
         }
         val recent = stats.sortedBy { it.playedAt }.takeLast(20).mapNotNull { ids[it.trackKey] } +
             if (initial) emptyList() else before.queue.takeLast(20).map { it.id }
@@ -297,3 +342,8 @@ internal class RadioSession(
             .mapNotNull(tracks::get).map { it.copy(radioItem = true) }
     }
 }
+
+private val radioSpaces = Regex("\\s+")
+
+internal fun LocalTrack.radioIdentity(): String = if (title.isBlank() || artist.isBlank() || artist == "未知艺人") id else
+    "song|" + listOf(title, artist).joinToString("|") { it.trim().lowercase().replace(radioSpaces, " ") }

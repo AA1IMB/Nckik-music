@@ -99,7 +99,7 @@
 
   <footer class="ctrl">
     <div class="scrub" id="scrub">
-      <div class="track"><div class="fill" id="fill"></div><span class="knob" id="knob"><b></b></span></div>
+      <div class="track"><div class="fill" id="fill"></div><i id="loopRange" hidden></i><span class="knob" id="knob"><b></b></span></div>
       <div class="bub" id="bub">0:00</div>
       <div class="stime" aria-hidden="true"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
     </div>
@@ -164,7 +164,7 @@
             <path d="M18.6 6.8a7.8 7.8 0 0 1 0 10.4"/>
           </svg>
         </button>
-        <button class="cb sm" id="btnFmt" title="音质信息">
+        <button class="cb sm" id="btnFmt" title="音质、倍速与复读">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4.5 10.5v3M8.25 7.5v9M12 4.5v15M15.75 8v8M19.5 10.5v3"/>
           </svg>
@@ -189,6 +189,17 @@
 
 <!-- 音质 / 文件格式 -->
 <div class="pop wide" id="popFmt">
+  <details id="practice">
+    <summary>倍速与复读 · <span id="rateLabel">1×</span></summary>
+    <input id="rateSlider" aria-label="播放速度" type="range" min=".5" max="2" step=".05" value="1">
+    <div id="speedSteps"></div>
+    <p class="pop-note">倍速保持音调，暂时停用独占和无缝播放。恢复原速后自动还原。</p>
+    <button class="ghost" id="markA">设起点</button>
+    <button class="ghost" id="markB">设终点</button>
+    <button class="ghost" id="resetAB">清除区间</button>
+    <p id="loopStatus" role="status" class="pop-note"></p>
+    <div class="pop-note">右键点击歌词，复读这一句。</div>
+  </details>
   <div class="pop-head">音质</div>
   <div class="qlist" id="qualList"></div>
   <div class="pop-sep"></div>
@@ -231,9 +242,23 @@
   <div id="artistSongs"></div>
   <button id="artistBack" class="ghost mini">返回</button>
 </dialog>
+<dialog id="health" aria-label="曲库体检">
+<header><strong style="flex:1;font-size:20px">曲库体检</strong><button class="ghost" id="healthClose">关闭</button></header>
+<p>扫描仅在本机进行。匹配时会向网易云和 QQ 音乐查询歌曲信息。批量补齐只保存匹配度高的封面和歌词，原文件不变。</p>
+<header><button class="ghost" id="healthScan">扫描曲库</button><select id="healthSource" aria-label="优先音源"><option value="netease">优先网易云</option><option value="qqapp">优先 QQ 音乐</option></select>
+<button class="ghost" id="healthBatch">批量补齐</button><button class="ghost" id="healthPause">暂停</button><button class="ghost" id="healthCancel">取消</button></header>
+<div id="healthStatus" role="status"></div>
+<header><select id="healthFilter" aria-label="筛选问题"></select><span id="healthCount"></span><button class="ghost" id="healthPrev">上一页</button><button class="ghost" id="healthNext">下一页</button></header>
+<div id="healthPreview"></div><div id="healthRows"></div>
+</dialog>
 <div class="pop plpop" id="popPl">
   <div class="pop-head"><span>播放列表</span><button class="ghost mini" id="radioQueue" hidden>进入个性电台</button><span class="pl-sub" id="plCount">0 首</span></div>
-  <button class="ghost mini" id="radioReduce" hidden>少听这位歌手</button>
+  <div id="radioFeedback" hidden>
+    <button class="ghost mini" id="radioDislike">不喜欢这首歌</button>
+    <button class="ghost mini" id="radioReduce" hidden>少推荐这位歌手</button>
+    <button class="ghost mini" id="radioSimilar">多推荐类似歌曲</button>
+    <button class="ghost mini" id="radioUndo">撤销上次反馈</button>
+  </div>
   <div class="pl-tools">
     <button class="ghost mini" id="plSelect" title="用歌单替换播放列表">选择歌单</button>
     <button class="ghost mini" id="plInsert" title="添加歌曲到播放列表末尾">加到末尾</button>
@@ -411,6 +436,27 @@
             <div class="line"><div class="k">当前主色</div><div class="v" id="acTxt">--</div></div>
             <div class="line"><div class="k">流光背景</div>
               <button type="button" role="switch" aria-label="流光背景" data-sync-switch class="sw" id="swFlowingLight"><i></i></button></div>
+            <div class="line" id="rowFlowStrength">
+              <label class="k" for="rngFlowStrength">流光强度</label>
+              <div class="dlyr-range">
+                <input type="range" id="rngFlowStrength" min="15" max="50" step="1" value="34">
+                <output class="v" id="valFlowStrength" for="rngFlowStrength">34%</output>
+              </div>
+            </div>
+            <div class="line" id="rowFlowBlur">
+              <label class="k" for="rngFlowBlur">模糊程度</label>
+              <div class="dlyr-range">
+                <input type="range" id="rngFlowBlur" min="60" max="140" step="5" value="100">
+                <output class="v" id="valFlowBlur" for="rngFlowBlur">100%</output>
+              </div>
+            </div>
+            <div class="line" id="rowFlowSpeed">
+              <label class="k" for="rngFlowSpeed">旋转速度</label>
+              <div class="dlyr-range">
+                <input type="range" id="rngFlowSpeed" min="0" max="200" step="10" value="100">
+                <output class="v" id="valFlowSpeed" for="rngFlowSpeed">100%</output>
+              </div>
+            </div>
             <div class="line"><div class="k">省电模式<small>减少模糊效果，关闭音乐律动</small></div>
               <button type="button" role="switch" aria-label="省电模式" data-sync-switch class="sw" id="swLowMotion"><i></i></button></div>
           </div>
@@ -760,6 +806,13 @@
               <div class="dlyr-range">
                 <input type="range" id="rngLyricSpacing" min="70" max="160" step="5" value="100">
                 <output class="v" id="valLyricSpacing" for="rngLyricSpacing">100%</output>
+              </div>
+            </div>
+            <div class="line" id="rowLyricSpeed">
+              <label class="k" for="rngLyricSpeed">滚动速度</label>
+              <div class="dlyr-range">
+                <input type="range" id="rngLyricSpeed" min="50" max="150" step="5" value="100">
+                <output class="v" id="valLyricSpeed" for="rngLyricSpeed">100%</output>
               </div>
             </div>
             <div class="line"><div class="k">自动在线配词<small>无歌词时，向网易云或 QQ 音乐发送歌名、歌手和时长以匹配歌词</small></div>
@@ -1188,6 +1241,8 @@
 <script src="modules/stats-view.js"></script>
 <script src="modules/settings-shell.js"></script>
 <script src="modules/settings-tools.js"></script>
+<script src="modules/practice.js"></script>
+<script src="modules/health.js"></script>
 <script src="modules/personal-music.js"></script>
 <script src="app.js"></script>
 <script src="p2.js"></script>
