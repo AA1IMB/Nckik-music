@@ -106,7 +106,7 @@ test('预检失败跳过，媒体地址异常有提示，随后仍可切歌', as
   const { run, calls, api, messages } = player('seq', 0);
   api.mediaUrl = async () => { throw new Error('地址失效'); };
   const p = run('next()');
-  calls[0].resolve({ ok: false, error: { code: 'NE_UNAVAILABLE' } });
+  calls[0].resolve({ ok: false, error: { code: 'NE_UNAVAILABLE', message: '该曲目暂无版权或已下架' } });
   await p;
   assert.equal(calls[1].id, 3);
   calls[1].resolve({ ok: true });
@@ -161,4 +161,13 @@ test('删除已预排的下一首后清除独占预载，保留当前播放位�
   assert.equal(state.i, 0);
   assert.equal(state.q[1].id, 'ne:3');
   assert.equal(state.excl.queuedKey, '');
+});
+
+test('没有播放权限时保留音源返回的具体原因，不误报无版权', async () => {
+  const { run, calls, messages } = player('seq', -1, 1);
+  const job = run('playAt(0)');
+  calls[0].resolve({ ok: false, error: { code: 'NE_UNAVAILABLE', message: '当前账号没有这首的播放权限（可能需要会员）' } });
+  await job;
+  assert.match(messages[0], /播放权限/);
+  assert.doesNotMatch(messages[0], /无版权/);
 });

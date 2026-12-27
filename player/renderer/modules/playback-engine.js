@@ -594,9 +594,13 @@ async function loadQueueTrack(qi, opts, seq) {
 
   if (S.q[qi]?.id !== originalPath) qi = queueIndexOf(originalPath);
   if (qi < 0) return;
+  // 电台自动选中的受限曲目从队列移除，同一下标已是下一首，保留手动插入和回退行为。
+  if (!fallback && preflight && opts.manualDir !== -1 && window.PersonalMusic?.skipRestricted?.(qi, k, info)) {
+    return playAt(qi, { manualDir: opts.manualDir });
+  }
   if (!fallback && preflight && !info?.ok) {
     const code = info?.error?.code;
-    const reason = code === 'NE_UNAVAILABLE' ? (k.fee === 1 || k.fee === 4 ? '需会员' : '无版权')
+    const reason = code === 'NE_UNAVAILABLE' ? (info.error.message || '当前音源暂时无法播放')
       : code === 'BIL_NO_AUDIO' ? '没有可用音轨'
       : code === 'BIL_403' ? '接口被风控'
       : code === 'NE_TIMEOUT' || code === 'BIL_TIMEOUT' || code === 'PLAY_TIMEOUT' ? '网络超时'

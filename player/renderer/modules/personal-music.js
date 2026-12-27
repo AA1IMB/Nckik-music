@@ -85,20 +85,137 @@ window.PersonalMusic = (() => {
         artistPlays: artists.get(artist), skipped: skipped.includes(id) || reducedArtists.has(artist) });
     }
     return window.NckikCore.radio.pickRadio(songs, [...last.map(k => keys.get(k)), ...recent, ...tail],
-      previous, 12, Math.random, {
+      previous, batchSize, Math.random, {
         mode: S.settings.radioMode, discovery: S.settings.radioDiscovery,
         artist: artistKey(curTrack() || {}), album: (curTrack()?.album || '').trim().toLowerCase()
       }).map(id => plToItem(byId.get(id)));
   }
 
+  // 仅本次会话避开已确认不可播的曲目，不写入永久已播记录。
+  const unavailable = new Set();
+  const batchSize = 12;
+  let startupRefill = false;
+
+  function skipRestricted(index, track, info) {
+    if (!saved || !automatic.has(track.path) || !track.path.startsWith('ne:') || index <= S.i) return false;
+    if (!track.trial && info?.error?.code !== 'NE_UNAVAILABLE') return false;
+    if (/登录/.test(info?.error?.message || '')) return false;
+    unavailable.add(track.path);
+    const list = plItems();
+    if (index + 1 >= list.length || list[index]?.id !== track.path) return false;
+    automatic.delete(track.path);
+    plCommitOrder(list.filter((_, i) => i !== index));
+    return true;
+  }
+
+  async function netBatch(first, current) {
+    const api = window.api;
+    const pool = new Map();
+    let lastError = '', checks = 0;
+    async function request(fetch, limit) {
+      let timeout;
+      try {
+        const result = await Promise.race([
+          fetch(),
+          new Promise(resolve => { timeout = setTimeout(() => resolve(null), limit); })
+        ]);
+        if (result?.error?.code === 'NE_LOGIN_REQUIRED') {
+          lastError = result.error.message || '请重新登录网易云音乐';
+          return result;
+        }
+        if (!result || result.ok === false) {
+          lastError = result?.error?.message || '网易云音乐请求超时';
+          return null;
+        }
+        return result;
+      } catch {
+        lastError = '暂时无法连接网易云音乐';
+        return null;
+      } finally { clearTimeout(timeout); }
+    }
+    function add(result) {
+      const queued = new Set(first ? [] : plItems().map(item => item.id));
+      for (const t of result?.tracks || []) {
+        if (!usable(t)) continue;
+        const id = idOf(t);
+        if (sourceOf(id) === 'netease' && !queued.has(id) && !played.has(id) && !unavailable.has(id)) pool.set(id, t);
+      }
+    }
+    // 只预检启动首曲，实际播放复用音源层的地址缓存。失败时不替换原队列。
+    async function ready(limit = batchSize) {
+      if (!current() || !pool.size) return null;
+      const items = select([...pool.values()], new Set(), '');
+      while (current() && items.length && checks < limit) {
+        const track = pool.get(items[0].id);
+        checks++;
+        const info = await resolvePlaybackInfo(track);
+        if (!current()) return null;
+        if (info?.ok && !isTrialPlayback(track, info)) return items;
+        if (!info?.ok && info?.error?.code !== 'NE_UNAVAILABLE') {
+          throw Error(info?.error?.message || '暂时无法获取播放地址');
+        }
+        lastError = info?.error?.message || '当前歌曲仅提供试听';
+        if (/登录/.test(lastError)) throw Error(lastError);
+        unavailable.add(items.shift().id);
+        pool.delete(idOf(track));
+      }
+      return null;
+    }
+    const daily = await request(() => api.neDaily(), 6000);
+    if (!current()) return [];
+    if (daily?.error?.code === 'NE_LOGIN_REQUIRED') throw Error(daily.error.message || '请重新登录网易云音乐');
+    add(daily);
+    // 给不同来源的候选各留出预检机会，避免整批受限的日推耗尽预算。
+    const reserve = [];
+    async function tryGroup(limit) {
+      const items = await ready(limit);
+      if (!items) {
+        reserve.push(...pool.values());
+        pool.clear();
+      }
+      return items;
+    }
+    if (first && pool.size) {
+      const items = await tryGroup(4);
+      if (items) return items;
+    }
+    if (current() && pool.size < batchSize && api.neFm) {
+      add(await request(() => api.neFm(Math.min(8, batchSize - pool.size)), 4500));
+    }
+    if (first && current() && pool.size) {
+      const items = await tryGroup(8);
+      if (items) return items;
+    }
+    if (current() && pool.size < batchSize && api.neHome && api.nePlaylist) {
+      const home = await request(() => api.neHome(), 3000);
+      const mine = home?.mine?.list || [];
+      const picked = home?.picked?.list || [];
+      const one = list => list[Math.floor(Math.random() * list.length)]?.id;
+      const ids = new Set([one(mine), one(picked)].filter(Boolean));
+      if (current()) {
+        const results = await Promise.all([...ids].map(id => request(() => api.nePlaylist(id), 3500)));
+        results.forEach(add);
+      }
+    }
+    if (!current()) return [];
+    if (first) {
+      const items = await ready();
+      if (items) return items;
+      add({ tracks: reserve });
+      const retry = await ready();
+      if (retry) return retry;
+      if (lastError) throw Error(lastError);
+      return [];
+    }
+    if (!pool.size && lastError && S.q.length - S.i <= 1) throw Error(lastError);
+    const queue = plItems();
+    return select([...pool.values()].filter(t => !played.has(idOf(t)) && !unavailable.has(idOf(t))),
+      new Set(queue.map(t => t.id)), queue.length ? artistKey(queue.at(-1)) : '');
+  }
+
   async function candidates(mode) {
     if (mode === 'local') return S.tracks.filter(t => isLocalFile(t) && !t.path.startsWith('lan:'));
     const api = window.api;
-    if (mode === 'net') {
-      const daily = await api.neDaily();
-      if (daily?.tracks?.some(usable)) return daily.tracks;
-      return (await api.neFm(8))?.tracks || [];
-    }
     if (mode === 'bil') {
       const lists = (await api.bilFavs())?.items || [];
       const folder = lists[Math.floor(Math.random() * lists.length)];
@@ -148,6 +265,7 @@ window.PersonalMusic = (() => {
     attempt = '';
     if (!saved) return;
     automatic.clear();
+    startupRefill = false;
     const original = saved;
     const allowResume = S.playing;
     saved = null;
@@ -176,16 +294,21 @@ window.PersonalMusic = (() => {
     paint();
     let timer;
     try {
+      const current = () => token === revision && loading && enabled() && source() === mode;
       const tracks = await Promise.race([
-        candidates(mode),
+        mode === 'net' ? netBatch(first, current) : candidates(mode),
         new Promise((_, reject) => { timer = setTimeout(() => reject(Error('选曲超时')), 18000); })
       ]);
       if (token !== revision || !enabled() || source() !== mode) return;
       const tail = first ? [] : plItems().slice(Math.max(0, S.i));
-      const valid = tracks.filter(t => usable(t) && sourceOf(idOf(t)) === sources[mode]);
-      const picks = select(valid,
+      const valid = mode === 'net' ? tracks : tracks.filter(t => usable(t) && sourceOf(idOf(t)) === sources[mode]);
+      const picks = mode === 'net' ? tracks : select(valid,
         new Set(first ? [] : plItems().map(t => t.id)), tail.length ? artistKey(tail.at(-1)) : '');
       if (!picks.length) {
+        if (mode === 'net') {
+          if (first || tail.length <= 1) toast('网易云音乐暂时没有新的可播歌曲，请稍后再试或切换音源');
+          return;
+        }
         if (valid.length) {
           if (first || tail.length <= 1) toast('电台歌曲已听完。可切换音源，或在播放设置中重置已播记录。');
           return;
@@ -199,6 +322,7 @@ window.PersonalMusic = (() => {
         saved = { playlist: plItems().slice(), playMode: S.settings.playMode, playing: S.playing,
           playPos: curTrack() ? { id: curTrack().path, t: pbTime() } : S.settings.playPos };
         S.settings.playMode = 'seq';
+        startupRefill = mode === 'net' && picks.length < batchSize;
         S.settings.playlist = picks;
         pending = false;
         syncModeBtn();
@@ -242,10 +366,12 @@ window.PersonalMusic = (() => {
       recent.push(track.path);
       if (recent.length > 20) recent.shift();
     }
-    if (loading || S.q.length - S.i > 3 || S.settings.playMode !== 'seq') return;
+    const threshold = startupRefill ? batchSize - 1 : (source() === 'net' ? 5 : 3);
+    if (loading || S.q.length - S.i > threshold || S.settings.playMode !== 'seq') return;
     const key = JSON.stringify([source(), S.i, track.path, S.q.length]);
     if (attempt === key) return;
     attempt = key;
+    startupRefill = false;
     void fill(false);
   }
 
@@ -502,6 +628,7 @@ window.PersonalMusic = (() => {
     };
     $('#radioReset').onclick = () => {
       played.clear();
+      unavailable.clear();
       savePlayed();
       attempt = '';
       sync();
@@ -534,6 +661,7 @@ window.PersonalMusic = (() => {
   }
 
   function accountChanged(provider) {
+    if (!provider || provider === 'net') unavailable.clear();
     artistRevision++;
     if ($('#artistPanel').open) $('#artistPanel').close();
     if (!S.settings || source() === 'local' || (provider && provider !== source())) return;
@@ -542,7 +670,7 @@ window.PersonalMusic = (() => {
     else cancelStart();
   }
 
-  return { bind, syncCollection, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, showAlbum, accountChanged,
+  return { bind, skipRestricted, syncCollection, lastSource, sourceChanged, cancelStart, manual, coldStart, sync, showArtist, showAlbum, accountChanged,
     manualItem, replaceQueue: () => restore(false),
     get active() { return !!saved; },
     settings: () => saved ? { ...S.settings, playlist: saved.playlist, playPos: saved.playPos, playMode: saved.playMode } : S.settings };

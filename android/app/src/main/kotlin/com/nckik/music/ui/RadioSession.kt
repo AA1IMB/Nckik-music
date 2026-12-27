@@ -5,7 +5,11 @@ import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.core.Radio
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.LocalTrack
-import com.nckik.music.data.toPlayableTrack
+import com.nckik.music.data.toOnlineTrack
+import com.nckik.music.sources.RecommendationCard
+import com.nckik.music.sources.RecommendationKind
+import com.nckik.music.sources.SourceErrorCode
+import com.nckik.music.sources.SourceResult
 import com.nckik.music.storage.MusicSourceId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +28,8 @@ internal class RadioSession(
     private var lastAttempt: Triple<Int, Int, String>? = null
     private var expected: String? = null
     private var key = ""
+    private var startupRefill = false
+    private val unavailable = mutableSetOf<String>()
     val reducedArtists = MutableStateFlow<Set<String>>(emptySet())
 
     fun toggleArtist(artist: String) {
@@ -48,6 +54,7 @@ internal class RadioSession(
 
     fun resetHistory() {
         played.edit().clear().apply()
+        unavailable.clear()
         lastAttempt = null
         onPlayback(playback.state.value)
         vm.notify("已重置电台已播记录")
@@ -82,6 +89,7 @@ internal class RadioSession(
             request?.cancel()
             cancelStart()
             skipped.clear()
+            unavailable.clear()
             lastAttempt = null
             val previous = key
             key = identity(vm.uiState.value)
@@ -110,6 +118,7 @@ internal class RadioSession(
         expected = null
         lastAttempt = null
         if (active.value) playback.setPlayMode(saved?.playMode ?: vm.uiState.value.settings.playMode)
+        startupRefill = false
         active.value = false
         manual.clear()
         reducedArtists.value = emptySet()
@@ -144,7 +153,9 @@ internal class RadioSession(
         if (!state.isPlaying) return
         val current = state.currentTrack ?: return
         if (!played.contains(current.id)) played.edit().putBoolean(current.id, true).apply()
-        if (state.queue.size - state.currentIndex > 3 || request?.isActive == true) return
+        val threshold = if (startupRefill) RADIO_BATCH_SIZE - 1 else if (current.isOnline) 5 else 3
+        if (state.queue.size - state.currentIndex > threshold || request?.isActive == true) return
+        startupRefill = false
         val attempt = Triple(state.queue.size, state.currentIndex, state.currentTrack?.id.orEmpty())
         if (lastAttempt == attempt) return
         lastAttempt = attempt
@@ -163,13 +174,13 @@ internal class RadioSession(
         request = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val result = withTimeoutOrNull(18000) {
-                    val candidates = if (source == MusicSourceId.LOCAL) state.tracks.filterNot { it.isOnline }
-                        else online(source)
-                    withContext(Dispatchers.Default) {
-                        select(state, before, candidates, skipIds, initial) to candidates.any { it.playable && !it.isTrial }
-                    }
+                    if (source == MusicSourceId.LOCAL) {
+                        withContext(Dispatchers.Default) {
+                            select(state, before, state.tracks.filterNot { it.isOnline }, skipIds, initial)
+                        }
+                    } else online(source, state, before, skipIds, initial)
                 }
-                val picked = result?.first.orEmpty()
+                val picked = result.orEmpty()
                 ensureActive()
                 if (identity(vm.uiState.value) != sourceKey || !vm.uiState.value.settings.radioEnabled) return@launch
                 val now = playback.state.value
@@ -177,23 +188,30 @@ internal class RadioSession(
                         now.playWhenReady != before.playWhenReady)) return@launch
                 if (picked.isEmpty()) {
                     if (!initial && now.currentIndex < now.queue.lastIndex) return@launch
-                    vm.notify(if (result?.second == true) "电台歌曲已听完。可切换音源，或在播放设置中重置已播记录。"
-                        else "没有可播放的歌曲，请检查曲库或音源登录状态")
+                    vm.notify(when {
+                        result == null -> "电台选曲超时，请检查网络后重试"
+                        source != MusicSourceId.LOCAL -> "当前音源暂时没有新的可播歌曲，请稍后再试或切换音源"
+                        state.tracks.isEmpty() -> "请先扫描本地音乐"
+                        else -> "电台歌曲已听完。可切换音源，或在播放设置中重置已播记录。"
+                    })
                     return@launch
                 }
                 if (initial) {
                     saved = now.copy(cover = null, lyrics = emptyList())
+                    startupRefill = source != MusicSourceId.LOCAL && picked.size < RADIO_BATCH_SIZE
                     expected = picked.first().id
                     active.value = true
                     playback.setPlayMode("seq")
                     playback.setQueue(picked)
                 } else if (active.value) {
-                    val pending = now.queue.drop(now.currentIndex + 1).map { it.id }.toSet()
+                    val pending = now.queue.map { it.id }.toSet()
                     playback.insertTracks(picked.filterNot { it.id in pending || played.contains(it.id) })
                     playback.trimRadioHistory()
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
+            } catch (error: RadioLoadFailure) {
+                if (initial || playback.state.value.run { currentIndex >= queue.lastIndex }) vm.notify(error.hint)
             } catch (_: Exception) {
                 vm.notify("电台加载失败，请检查网络和音源设置")
             } finally {
@@ -207,21 +225,48 @@ internal class RadioSession(
         request?.start()
     }
 
-    private suspend fun online(source: MusicSourceId): List<LocalTrack> {
+    private suspend fun online(
+        source: MusicSourceId, state: MainUiState, before: PlaybackUiState, skipIds: Set<String>, initial: Boolean,
+    ): List<LocalTrack> {
         val registry = vm.sourceRegistry
-        val cards = registry.fetchRecommendations(source).data.orEmpty().filter { it.sourceId == source.id }
-        for (card in cards.take(4)) {
-            val songs = registry.recommendationTracks(card).data.orEmpty()
-                .filter { it.sourceId == source.id && it.playable && !it.isTrial }
-            if (songs.isNotEmpty()) return songs.map { it.toPlayableTrack() }
+        val excluded = playedIds() + if (initial) emptyList() else before.queue.map { it.id }
+        val batch = RadioBatch(source.id, initial, excluded, unavailable,
+            rank = { rows -> withContext(Dispatchers.Default) { select(state, before, rows, skipIds, initial) } },
+            resolve = { track -> registry.resolveStream(track.toOnlineTrack(), state.settings.streamQuality) },
+        )
+        suspend fun offer(card: RecommendationCard): List<LocalTrack>? {
+            val result = withTimeoutOrNull(4000) { registry.recommendationTracks(card) }
+                ?: SourceResult(false, code = SourceErrorCode.NETWORK, message = "推荐歌曲加载超时")
+            return batch.offer(result)
         }
-        val lists = registry.userPlaylists(source).data.orEmpty()
-        for (list in lists.shuffled().take(2)) {
-            val songs = registry.playlistTracks(source, list.id).data.orEmpty()
-                .filter { it.sourceId == source.id && it.playable && !it.isTrial }
-            if (songs.isNotEmpty()) return songs.map { it.toPlayableTrack() }
+        suspend fun gather(): List<LocalTrack>? {
+            // 网易云的两个固定入口无需等待首页歌单加载。
+            if (source == MusicSourceId.NETEASE) {
+                offer(RecommendationCard("ne:daily", source.id, RecommendationKind.Daily, "每日推荐", ""))?.let { return it }
+                offer(RecommendationCard("ne:fm", source.id, RecommendationKind.PrivateFm, "私人 FM", ""))?.let { return it }
+            }
+            val cards = withTimeoutOrNull(2500) { registry.fetchRecommendations(source).data }.orEmpty()
+                .filter { it.sourceId == source.id }
+            if (source != MusicSourceId.NETEASE) {
+                for (card in cards.take(4)) offer(card)?.let { return it }
+            }
+            val lists = withTimeoutOrNull(2000) { registry.userPlaylists(source).data }.orEmpty()
+                .filter { it.sourceId == source.id }.shuffled()
+            for (list in lists.take(if (source == MusicSourceId.NETEASE) 1 else 2)) {
+                val result = withTimeoutOrNull(2500) { registry.playlistTracks(source, list.id) } ?: continue
+                batch.offer(result)?.let { return it }
+            }
+            if (source == MusicSourceId.NETEASE) {
+                cards.filter { it.kind == RecommendationKind.Playlist }.randomOrNull()?.let { card ->
+                    offer(card)?.let { return it }
+                }
+            }
+            return null
         }
-        return emptyList()
+        // 给打分留出时间。部分接口超时时，已收集的歌曲仍可用于补队。
+        val ready = if (initial) gather() else withTimeoutOrNull(15_000) { gather() }
+        if (ready != null) return ready
+        return batch.finish()
     }
 
     private fun select(state: MainUiState, before: PlaybackUiState, candidates: List<LocalTrack>,
@@ -246,7 +291,7 @@ internal class RadioSession(
         val recent = stats.sortedBy { it.playedAt }.takeLast(20).mapNotNull { ids[it.trackKey] } +
             if (initial) emptyList() else before.queue.takeLast(20).map { it.id }
         val seed = before.currentTrack
-        return Radio.pick(songs, recent, before.queue.lastOrNull()?.artist.orEmpty().trim().lowercase(), 12,
+        return Radio.pick(songs, recent, before.queue.lastOrNull()?.artist.orEmpty().trim().lowercase(), RADIO_BATCH_SIZE,
             state.settings.radioMode, state.settings.radioDiscovery,
             seed?.artist.orEmpty().trim().lowercase(), seed?.album.orEmpty().trim().lowercase())
             .mapNotNull(tracks::get).map { it.copy(radioItem = true) }

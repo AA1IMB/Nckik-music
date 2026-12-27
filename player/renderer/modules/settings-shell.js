@@ -1473,6 +1473,8 @@ function bind() {
       saveSettings();
     };
   }
+  $('#coverImg').addEventListener('load', refreshFlowArtwork);
+  $('#coverImg').addEventListener('error', refreshFlowArtwork);
   $('#swFlowingLight').onclick = () => {
     S.settings.flowingLight = !S.settings.flowingLight;
     syncFlowingLight();
@@ -1764,6 +1766,7 @@ function syncFlowingLight() {
   const enabled = !!S.settings.flowingLight;
   $('#swFlowingLight').classList.toggle('on', enabled);
   document.body.classList.toggle('flow-light', enabled);
+  refreshFlowArtwork();
   document.body.classList.toggle('flow-hidden', document.hidden);
 }
 

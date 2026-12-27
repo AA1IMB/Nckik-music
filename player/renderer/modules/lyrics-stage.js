@@ -848,6 +848,7 @@ function paintMeta() {
     cover.classList.add('empty', 'onboard');
     cover.classList.remove('has-art');
     img.removeAttribute('src');
+    refreshFlowArtwork();
     setCoverEmpty('还没有音乐', '拖入音乐文件或按 Ctrl+O 导入');
     renderFmtFallback(null);
     return;
@@ -896,6 +897,7 @@ function paintMeta() {
     cover.classList.remove('empty');
   } else {
     img.removeAttribute('src');
+    refreshFlowArtwork();
     cover.classList.remove('has-art');
     cover.classList.add('empty');
     if (isNet(k)) {

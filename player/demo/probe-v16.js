@@ -184,6 +184,39 @@ async function probeLayout() {
   const buttons = await js(`$$('.bar button, .stage button, .ctrl button').map(el => el.id)`);
   check('主界面按钮清单与本地曲库入口符合基线', isDeepStrictEqual(buttons, stageButtons)
     && await js("plSources()[0].name === '本地曲库'"), buttons);
+  check('流光使用实际封面，高斯模糊不留暗边，背景覆盖窗口对角线并随播放启停', await js(`(async () => {
+    const image = $('#coverImg'), original = image.getAttribute('src');
+    const settings = S.settings.flowingLight, classes = document.body.className;
+    try {
+      const art = document.createElement('canvas');
+      art.width = art.height = 96;
+      const ctx = art.getContext('2d');
+      ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 48, 96);
+      ctx.fillStyle = 'black'; ctx.fillRect(48, 0, 48, 96);
+      S.settings.flowingLight = true;
+      syncFlowingLight();
+      image.src = art.toDataURL();
+      await image.decode();
+      refreshFlowArtwork();
+      const canvas = $('#flowArtwork canvas.current');
+      const pixels = canvas.getContext('2d').getImageData(0, 48, 96, 1).data;
+      const pixel = x => pixels.subarray(x * 4, x * 4 + 4);
+      document.body.classList.remove('flow-hidden', 'low-motion');
+      document.body.classList.add('flow-playing');
+      const style = getComputedStyle(canvas);
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const playing = reduced ? style.animationName === 'none'
+        : style.animationPlayState === 'running' && style.animationDuration === '90s';
+      document.body.classList.remove('flow-playing');
+      return pixel(0)[3] === 255 && pixel(47)[0] > 100 && pixel(47)[0] < 165
+        && canvas.offsetWidth >= Math.hypot(innerWidth, innerHeight) && playing && (reduced || style.animationPlayState === 'paused');
+    } finally {
+      if (original) image.src = original; else image.removeAttribute('src');
+      document.body.className = classes;
+      S.settings.flowingLight = settings;
+      syncFlowingLight();
+    }
+  })()`));
   await click('#btnLib');
   await click('#localViews [data-view="smart"]');
   check('智能歌单包含六个筛选项', await js("$$('#localDetail [aria-pressed]').length === 6"));
@@ -888,7 +921,7 @@ async function run() {
     && pkg.build.productName === "Nckik's music");
   win.showInactive();
   await js(`(() => { const style = document.createElement('style'); style.textContent =
-    '*{transition:none!important;animation:none!important}'; document.head.append(style); })()`);
+    '*{transition:none!important}*:not(#flowArtwork canvas){animation:none!important}'; document.head.append(style); })()`);
   await probeLayout();
   await probeAccountCards();
   await probeTheme();

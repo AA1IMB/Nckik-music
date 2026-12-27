@@ -60,4 +60,21 @@ class LyricsOverlayScrollTest {
         val intro = Item(1, 70, 10, gap = true)
         assertEquals(0f, delta(Item(2, 80, 60), padding, intro), 0f)
     }
+
+    @Test
+    fun followCarriesOnlyBoundedForwardMomentum() {
+        assertEquals(210f, lyricFollowVelocity(210f, 100f), 0f)
+        assertEquals(0f, lyricFollowVelocity(210f, -100f), 0f)
+        assertEquals(-24f, lyricFollowVelocity(-210f, -2f), 0f)
+    }
+
+    @Test
+    fun gaussianKeepsFlatEdgesAndSoftensTransitions() {
+        val white = IntArray(48 * 48) { -1 }
+        org.junit.Assert.assertArrayEquals(white, blurArtwork(white, 48))
+        val result = blurArtwork(IntArray(48 * 48) { if (it % 48 < 24) -1 else -16777216 }, 48)
+        assertEquals(result[23], result[23 + 48 * 24])
+        org.junit.Assert.assertTrue((result[23] and 255) in 128..145)
+        org.junit.Assert.assertTrue((result[17] and 255) in 195..240)
+    }
 }

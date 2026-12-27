@@ -257,6 +257,8 @@ function radioContext(extra = {}, localStorage) {
   const calls = [];
   const window = { api: extra, localStorage, NckikCore: { radio: require('../core/radio') } };
   const context = createContext({
+    resolvePlaybackInfo: extra.resolvePlaybackInfo || (async () => ({ ok: true })),
+    isTrialPlayback: require('../core/queue').isTrialPlayback,
     window, $, S, setTimeout, clearTimeout, switchingStream: false, document: { body: { classList: { toggle: noop } } },
     sourceOf: id => id.startsWith('ne:') ? 'netease' : 'local', loadListeningStats: async () => {},
     statsUi: { hiddenSources: new Set(), hiddenTracks: new Set() }, currentStatsStore: () => ({ events: [] }),
@@ -338,6 +340,85 @@ test('电台过滤跨源、试听与重复候选，退出恢复原队列、模�
   $('#radioQueue').onclick({ stopPropagation() {} });
   assert.equal(S.settings.playMode, 'shuffle');
   assert.deepEqual(calls, [['ne:2', undefined], ['原队列', 17]]);
+});
+
+test('网易云每日推荐全部已播时用私人 FM 补歌，跳过试听和权限不足的首曲', async () => {
+  const seen = [];
+  const { app, S } = radioContext({
+    neDaily: async () => ({ tracks: [{ path: 'ne:1' }] }),
+    neFm: async () => ({ tracks: [1, 2, 3, 4].map(i => ({ path: 'ne:' + i })) }),
+    resolvePlaybackInfo: async t => {
+      seen.push(t.path);
+      if (seen.length === 1) return { ok: true, freeTrial: true };
+      if (seen.length === 2) return { ok: false, error: { code: 'NE_UNAVAILABLE', message: '当前账号没有播放权限' } };
+      return { ok: true };
+    }
+  }, { getItem: () => '["ne:1"]' });
+  await app.coldStart();
+  assert.equal(new Set(seen).size, 3);
+  assert.ok(!seen.includes('ne:1'));
+  assert.deepEqual(Array.from(S.q, t => t.id), [seen[2]]);
+});
+
+test('网易云启动先播仅剩的推荐，后台从同源歌单补齐，排除队列和已播记录', async () => {
+  const { app, S } = radioContext({
+    neDaily: async () => ({ tracks: [1,2].map(i => ({ path: 'ne:' + i })) }),
+    neFm: async () => ({ tracks: [{ path: 'ne:2' }] }),
+    neHome: async () => ({ mine: { list: [{ id: 8 }], subscribed: 3 }, picked: { list: [{ id: 9 }] } }),
+    nePlaylist: async id => ({ tracks: Array.from({ length: 10 }, (_, i) => ({ path: 'ne:' + (10 * (id - 8) + i + 1) })) })
+  }, { getItem: () => '["ne:1"]', setItem() {} });
+  await app.coldStart();
+  assert.equal(S.q[0].id, 'ne:2');
+  S.playing = true;
+  app.sync();
+  await new Promise(resolve => setImmediate(resolve));
+  const ids = S.settings.playlist.map(t => t.id);
+  assert.equal(ids.length, 13);
+  assert.equal(new Set(ids).size, 13);
+  assert.ok(!ids.includes('ne:1'));
+});
+
+test('整批日推受限仍能转入私人 FM，不把试听或受限歌曲记为已播', async () => {
+  const { app, S } = radioContext({
+    neDaily: async () => ({ tracks: Array.from({ length: 18 }, (_, i) => ({ path: 'ne:' + (i + 1) })) }),
+    neFm: async () => ({ tracks: [{ path: 'ne:100' }] }),
+    resolvePlaybackInfo: async t => t.path === 'ne:100' ? { ok: true } : { ok: false, error: { code: 'NE_UNAVAILABLE' } }
+  });
+  await app.coldStart();
+  assert.equal(S.q[0].id, 'ne:100');
+  assert.equal(S.q.length, 1);
+});
+
+test('电台后续自动曲目受限时移出队列，手动插入、网络错误不会误删', async () => {
+  const { app, S } = radioContext({
+    neDaily: async () => ({ tracks: [1,2,3,4].map(i => ({ path: 'ne:' + i })) })
+  });
+  await app.coldStart();
+  const track = S.q[1];
+  assert.equal(app.skipRestricted(1, track, { error: { code: 'PLAY_TIMEOUT' } }), false);
+  assert.equal(app.skipRestricted(1, track, { error: { code: 'NE_UNAVAILABLE' } }), true);
+  assert.ok(!S.settings.playlist.some(t => t.id === track.id));
+  const manual = S.settings.playlist[1];
+  app.manualItem(manual.id);
+  assert.equal(app.skipRestricted(1, manual, { ok: false, error: { code: 'NE_UNAVAILABLE' } }), false);
+});
+
+test('网易云首曲预检时取消，不替换原队列也不发起补歌', async () => {
+  const started = Promise.withResolvers(), result = Promise.withResolvers();
+  let refill = false;
+  const { app, S, calls } = radioContext({
+    neDaily: async () => ({ tracks: [{ path: 'ne:3' }] }),
+    neFm: async () => { refill = true; },
+    resolvePlaybackInfo: () => { started.resolve(); return result.promise; }
+  });
+  const boot = app.coldStart();
+  await started.promise;
+  app.cancelStart();
+  result.resolve({ ok: true });
+  await boot;
+  assert.equal(refill, false);
+  assert.equal(S.settings.playlist[0].id, '原队列');
+  assert.deepEqual(calls, []);
 });
 
 test('选曲完成前暂停、切歌、退出账号或关闭开关均使结果失效', async () => {

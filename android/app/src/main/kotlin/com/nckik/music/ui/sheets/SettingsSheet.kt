@@ -911,8 +911,6 @@ private fun PlaybackSettings(
                 SwitchRow("锁定防误触", desktop.locked) { locked ->
                     onUpdateDesktopLyrics { it.copy(locked = locked) }
                 }
-                if (desktop.locked) Text("可在这里或播放页的「更多」中解锁。",
-                    style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
                 SwitchRow("双语译文", desktop.showTranslation) { show ->
                     onUpdateDesktopLyrics { it.copy(showTranslation = show) }
                 }

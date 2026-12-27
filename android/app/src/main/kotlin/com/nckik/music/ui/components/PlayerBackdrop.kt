@@ -17,15 +17,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
-import kotlin.math.sin
-import kotlin.math.cos
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.requiredSize
+import kotlin.math.hypot
+import kotlin.math.exp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -79,16 +80,15 @@ fun PlayerBackdrop(
         }
         return
     }
-    // 低频移动缓存渐变，暂停保留相位，不驱动整页重组。
+    // 只旋转已模糊的纹理，暂停后从同一角度继续。
     val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(flowingLight, lowMotion, isPlaying) {
-        if (!flowingLight || lowMotion) phase.floatValue = 0f
-        if (!flowingLight || lowMotion || !isPlaying) return@LaunchedEffect
+    LaunchedEffect(flowingLight, lowMotion, isPlaying, cover != null) {
+        if (!flowingLight || lowMotion || !isPlaying || cover == null) return@LaunchedEffect
         var last = withFrameNanos { it }
         while (true) {
-            delay(45)
+            delay(30)
             withFrameNanos { now ->
-                phase.floatValue = (phase.floatValue + (now - last).coerceIn(0L, 100_000_000L) * 2.2e-10f) % 6.2831855f
+                phase.floatValue = (phase.floatValue + (now - last).coerceIn(0L, 100_000_000L) * 4e-9f) % 360f
                 last = now
             }
         }
@@ -101,29 +101,31 @@ fun PlayerBackdrop(
         Crossfade(cover, animationSpec = if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs), label = "封面背景") { artwork ->
             if (artwork != null) {
                 // 切歌时仅执行一次低分辨率预柔化，避免每帧在全屏放大图像上运行 72dp 高斯模糊。
-                val image = remember(artwork) { softenCover(artwork).asImageBitmap() }
-                val scrim = remember(dark) {
+                val image = remember(artwork, flowingLight) {
+                    if (flowingLight) {
+                        val edge = minOf(artwork.width, artwork.height)
+                        val square = Bitmap.createBitmap(artwork, (artwork.width - edge) / 2, (artwork.height - edge) / 2, edge, edge)
+                        softenCover(square, 48f, gaussian = true).asImageBitmap()
+                    } else softenCover(artwork).asImageBitmap()
+                }
+                val scrim = remember(dark, flowingLight) {
                     Brush.verticalGradient(
-                        0f to shade.copy(alpha = .82f),
-                        .38f to shade.copy(alpha = if (dark) .74f else .76f),
-                        1f to shade.copy(alpha = .84f),
+                        0f to shade.copy(alpha = if (flowingLight) .71f else .82f),
+                        .38f to shade.copy(alpha = if (flowingLight) .62f else if (dark) .74f else .76f),
+                        1f to shade.copy(alpha = if (flowingLight) .74f else .84f),
                     )
                 }
-                Box(Modifier.fillMaxSize()) {
-                    Image(
-                        image,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            scaleX = 1.42f
-                            scaleY = 1.42f
-                        },
-                        contentScale = ContentScale.Crop,
-                    )
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val layer = if (flowingLight) {
+                        val side = hypot(maxWidth.value, maxHeight.value).dp + 2.dp
+                        Modifier.requiredSize(side).graphicsLayer { rotationZ = phase.floatValue }
+                    } else Modifier.fillMaxSize().graphicsLayer { scaleX = 1.42f; scaleY = 1.42f }
+                    Image(image, null, layer, contentScale = ContentScale.Crop)
                     Box(Modifier.matchParentSize().background(scrim))
                 }
             }
         }
-        Box(Modifier.matchParentSize().drawWithCache {
+        if (!flowingLight || cover == null) Box(Modifier.matchParentSize().drawWithCache {
             val themeLight = readableBackdropColor(accent, shade, dark)
             val coverLight = readableBackdropColor(ambientAccent, shade, dark)
             fun glow(color: Color, opacity: Float, x: Float, y: Float, extent: Float) = Brush.radialGradient(
@@ -134,13 +136,9 @@ fun PlayerBackdrop(
             val side = glow(lerp(coverLight, themeLight, .48f), tokens.acA1, .98f, .49f, .65f)
             val bottom = glow(themeLight, tokens.acA2 * 1.4f, .32f, .95f, .63f)
             onDrawBehind {
-                val t = phase.floatValue
-                val shift = Offset(size.width * .13f * sin(t), size.height * .08f * (1f - cos(t)))
-                val bleed = Offset(size.width * .14f, size.height * .17f)
-                val bounds = androidx.compose.ui.geometry.Size(size.width + 2 * bleed.x, size.height + 2 * bleed.y)
-                translate(shift.x, shift.y) { drawRect(top, -bleed, bounds) }
-                translate(-shift.x, shift.y * .5f) { drawRect(side, -bleed, bounds) }
-                translate(-shift.x, -shift.y) { drawRect(bottom, -bleed, bounds) }
+                drawRect(top)
+                drawRect(side)
+                drawRect(bottom)
             }
         })
         RhythmBackdrop(
@@ -164,7 +162,7 @@ private fun readableBackdropColor(color: Color, shade: Color, dark: Boolean): Co
     )
 }
 
-private fun softenCover(source: Bitmap, edge: Float = 36f): Bitmap {
+private fun softenCover(source: Bitmap, edge: Float = 36f, gaussian: Boolean = false): Bitmap {
     val scale = edge / maxOf(source.width, source.height)
     val width = (source.width * scale).roundToInt().coerceAtLeast(1)
     val height = (source.height * scale).roundToInt().coerceAtLeast(1)
@@ -174,6 +172,7 @@ private fun softenCover(source: Bitmap, edge: Float = 36f): Bitmap {
     } else scaled
     val pixels = IntArray(width * height)
     readable.getPixels(pixels, 0, width, 0, 0, width, height)
+    if (gaussian) return Bitmap.createBitmap(blurArtwork(pixels, width), width, height, Bitmap.Config.ARGB_8888)
     val blurred = IntArray(pixels.size)
     for (y in 0 until height) {
         for (x in 0 until width) {
@@ -193,4 +192,41 @@ private fun softenCover(source: Bitmap, edge: Float = 36f): Bitmap {
         }
     }
     return Bitmap.createBitmap(blurred, width, height, Bitmap.Config.ARGB_8888)
+}
+
+// 分离式高斯卷积。两次横向采样各转置一次，镜像边缘，避免暗框。
+internal fun blurArtwork(pixels: IntArray, side: Int): IntArray {
+    require(side >= 2 && pixels.size == side * side)
+    val sigma = side / 8.0
+    val radius = (3 * sigma).roundToInt()
+    val weights = DoubleArray(2 * radius + 1) {
+        val d = (it - radius) / sigma
+        exp(-.5 * d * d)
+    }
+    val total = weights.sum()
+    fun pass(input: IntArray): IntArray {
+        val output = IntArray(input.size)
+        for (y in 0 until side) for (x in 0 until side) {
+            var r = 0.0
+            var g = 0.0
+            var b = 0.0
+            for (i in weights.indices) {
+                val column = x + i - radius
+                val mirrored = when {
+                    column < 0 -> -column - 1
+                    column >= side -> 2 * side - column - 1
+                    else -> column
+                }
+                val color = input[y * side + mirrored]
+                val weight = weights[i]
+                r += ((color ushr 16) and 255) * weight
+                g += ((color ushr 8) and 255) * weight
+                b += (color and 255) * weight
+            }
+            output[x * side + y] = (255 shl 24) or ((r / total).roundToInt() shl 16) or
+                ((g / total).roundToInt() shl 8) or (b / total).roundToInt()
+        }
+        return output
+    }
+    return pass(pass(pixels))
 }

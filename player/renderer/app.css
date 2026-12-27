@@ -140,16 +140,28 @@ body::before {
   /* 渐变之间无法用 transition 插值（会直接跳变），主色改由 JS 逐帧补间 --ac */
 }
 
-@keyframes ambient-drift {
-  0%, 100% { transform: translate3d(-3%, -2%, 0) scale(1.12); }
-  40% { transform: translate3d(4%, 3%, 0) scale(1.18); }
-  72% { transform: translate3d(-2%, 4%, 0) scale(1.14); }
+/* 对角线外接正方形，横竖屏旋转到任意角度都不露底。 */
+#flowArtwork {
+  position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+  opacity: 0; transition: opacity .55s;
 }
+#flowArtwork canvas {
+  position: absolute; left: 50%; top: 50%; width: calc(hypot(100vw, 100vh) + 4px); height: auto;
+  transform: translate(-50%, -50%); opacity: 0; transition: opacity .85s ease;
+}
+#flowArtwork canvas.current { opacity: 1; }
+body.flow-light:has(#bgPhotoLayer[hidden]) #flowArtwork { opacity: .34; }
+body.flow-light:has(#bgPhotoLayer[hidden]):has(#flowArtwork .current)::before { opacity: .18; }
+body::before { transition: opacity .55s; }
+@keyframes cover-turn { to { transform: translate(-50%, -50%) rotate(1turn); } }
 @media (prefers-reduced-motion: no-preference) {
-  body.flow-light:not(.low-motion)::before {
-    animation: ambient-drift 28s ease-in-out infinite paused;
+  body.flow-light #flowArtwork canvas { animation: cover-turn 90s linear infinite paused; }
+  body.flow-light.flow-playing:not(.low-motion):not(.flow-hidden):has(#bgPhotoLayer[hidden]):has(#flowArtwork .current) #flowArtwork canvas {
+    animation-play-state: running;
   }
-  body.flow-light.flow-playing:not(.low-motion):not(.flow-hidden)::before { animation-play-state: running; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #flowArtwork, #flowArtwork canvas, body::before { transition: none; }
 }
 
 /* ---------------- 布局比例（窗口与全屏共用同一套） ----------------

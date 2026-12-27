@@ -1417,10 +1417,6 @@ private fun TrackMenu(
                 return@GlassDropdownMenu
             }
             if (track != null) {
-                if (track.artist.isNotBlank()) GlassDropdownMenuItem("查看歌手") {
-                    expanded = false
-                    viewModel.showArtist(track)
-                }
                 if (track.album.isNotBlank()) GlassDropdownMenuItem("查看专辑") {
                     expanded = false
                     viewModel.albumTrack.value = track
@@ -1441,21 +1437,11 @@ private fun TrackMenu(
                     expanded = false
                     viewModel.openLyricMatch(track)
                 }
-                GlassDropdownMenuItem(if (settings.lyricShowTranslation) "隐藏双语译文" else "显示双语译文") {
-                    expanded = false
-                    viewModel.updateSettings { it.copy(lyricShowTranslation = !it.lyricShowTranslation) }
-                }
                 GlassDropdownMenuItem("歌词偏移微调") { adjusting = true }
             }
             GlassDropdownMenuItem(if (desktop.enabled) "关闭桌面歌词" else "开启桌面歌词") {
                 expanded = false
                 onToggleDesktopLyrics()
-            }
-            if (desktop.locked) {
-                GlassDropdownMenuItem("解锁桌面歌词") {
-                    expanded = false
-                    viewModel.updateDesktopLyrics { it.copy(locked = false) }
-                }
             }
             GlassDropdownMenuItem("设置") {
                 expanded = false

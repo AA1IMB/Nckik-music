@@ -18,7 +18,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateTo
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
@@ -102,6 +105,10 @@ internal fun isLyricTapAllowed(
     val safeBottom = (streamHeightPx - bottomBlockedPx.coerceAtLeast(0f)).coerceAtLeast(0f)
     return safeTop < safeBottom && tapYInStreamPx >= safeTop && tapYInStreamPx <= safeBottom
 }
+
+// 连续短句沿用同向速度，倒退或接近目标时避免冲过阅读位。
+internal fun lyricFollowVelocity(previous: Float, delta: Float): Float =
+    if (delta * previous <= 0f) 0f else previous.coerceIn(-abs(delta) * 12f, abs(delta) * 12f)
 
 internal fun computeLyricScrollDelta(
     item: LazyListItemInfo,
@@ -268,20 +275,42 @@ fun LyricsStream(
                 }
             }
         }
-        LaunchedEffect(targetItem, lines, anchorPx, gapHeightPx, lowMotion, browsing, showTranslation, showRoma, lyricSpacing, tokens.fontFamily) {
-            if (browsing) return@LaunchedEffect
+        val followVelocity = remember(lines) { mutableFloatStateOf(0f) }
+        LaunchedEffect(targetItem, lines, anchorPx, maxWidth, gapHeightPx, lowMotion, browsing, showTranslation, showRoma, lyricSpacing, tokens.fontFamily) {
+            if (browsing) {
+                followVelocity.floatValue = 0f
+                return@LaunchedEffect
+            }
+            // 远距离跳转直接把目标放到阅读位附近，避免先滚到顶端再反向居中。
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == targetItem }) {
-                val jumpTo = if (target == 0) 0 else targetItem
-                if (lowMotion || abs(listState.firstVisibleItemIndex - jumpTo) > 8) listState.scrollToItem(jumpTo)
-                else listState.animateScrollToItem(jumpTo)
+                followVelocity.floatValue = 0f
+                listState.scrollToItem(targetItem, (gapHeightPx / 2f - anchorPx).roundToInt())
             }
             val info = listState.layoutInfo
             val item = info.visibleItemsInfo.firstOrNull { it.index == targetItem } ?: return@LaunchedEffect
             val delta = computeLyricScrollDelta(
                 item, info.visibleItemsInfo, info.viewportStartOffset + anchorPx, gapHeightPx,
             ) { index -> slots.getOrNull(index - 1)?.gap != null }
-            if (lowMotion) listState.scrollBy(delta)
-            else listState.animateScrollBy(delta, tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing))
+            if (lowMotion || abs(delta) < 1f) {
+                followVelocity.floatValue = 0f
+                listState.scrollBy(delta)
+                return@LaunchedEffect
+            }
+            val initial = lyricFollowVelocity(followVelocity.floatValue, delta)
+            val fast = abs(delta) > info.viewportSize.height * .35f || initial != 0f
+            listState.scroll {
+                var last = 0f
+                AnimationState(initialValue = 0f, initialVelocity = initial).animateTo(
+                    delta, spring(dampingRatio = 1f, stiffness = if (fast) 460f else 245f, visibilityThreshold = .5f),
+                ) {
+                    val step = value - last
+                    val consumed = scrollBy(step)
+                    last = value
+                    followVelocity.floatValue = velocity
+                    if (abs(step - consumed) > 1f) cancelAnimation()
+                }
+            }
+            followVelocity.floatValue = 0f
         }
         val useEdgeShader = Build.VERSION.SDK_INT >= 33 && !lowMotion
         val edgeCache = if (useEdgeShader) remember { ProgressiveEdgeEffectCache() } else null

@@ -13,6 +13,39 @@ function applyAccentTokens(tokens) {
   if ($('#peqCurveCanvas').clientWidth) drawPeqCurve();
 }
 
+// 仅在封面变化时生成小尺寸高斯模糊图。镜像补边，避免模糊卷入透明像素。
+let flowSource = '';
+function refreshFlowArtwork() {
+  if (!S.settings?.flowingLight && !flowSource) return;
+  const image = $('#coverImg');
+  const layer = $('#flowArtwork');
+  const current = layer.querySelector('.current');
+  const source = image.getAttribute('src');
+  if (!source || !S.settings?.flowingLight || (image.complete && !image.naturalWidth)) {
+    current?.classList.remove('current');
+    flowSource = '';
+    return;
+  }
+  if (source === flowSource || !image.complete || image.currentSrc !== image.src) return;
+  const next = layer.querySelector('canvas:not(.current)');
+  const n = next.width;
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 3 * n;
+  const ctx = tile.getContext('2d');
+  const side = Math.min(image.naturalWidth, image.naturalHeight);
+  for (let x = 0; x < 3; x++) for (let y = 0; y < 3; y++) {
+    ctx.setTransform(x === 1 ? 1 : -1, 0, 0, y === 1 ? 1 : -1, x === 2 ? 3*n : n, y === 2 ? 3*n : n);
+    ctx.drawImage(image, (image.naturalWidth-side)/2, (image.naturalHeight-side)/2, side, side, 0, 0, n, n);
+  }
+  const out = next.getContext('2d');
+  out.clearRect(0, 0, n, n);
+  out.filter = 'blur(12px)';
+  out.drawImage(tile, -n, -n);
+  current?.classList.remove('current');
+  next.classList.add('current');
+  flowSource = source;
+}
+
 let themeBgPath, themeBgRevision = 0;
 function applyThemeBackground(filePath) {
   if (filePath === themeBgPath) return;

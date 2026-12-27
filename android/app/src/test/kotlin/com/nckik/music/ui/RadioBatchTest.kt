@@ -1,0 +1,81 @@
+package com.nckik.music.ui
+
+import com.nckik.music.data.LocalTrack
+import com.nckik.music.sources.OnlineTrack
+import com.nckik.music.sources.ResolvedStream
+import com.nckik.music.sources.SourceErrorCode
+import com.nckik.music.sources.SourceResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class RadioBatchTest {
+    private fun row(n: Int) = OnlineTrack("ne:$n", "netease", "测试曲目$n")
+    private fun group(vararg rows: OnlineTrack) = SourceResult(true, rows.toList())
+    private val ok = SourceResult(true, ResolvedStream("https://example.org/test"))
+    private val rejected = mutableSetOf<String>()
+    private fun batch(
+        initial: Boolean = true,
+        resolve: suspend (LocalTrack) -> SourceResult<ResolvedStream> = { ok },
+    ) = RadioBatch("netease", initial, setOf("ne:1", "ne:2"), rejected,
+        { tracks -> tracks.take(RADIO_BATCH_SIZE).map { it.copy(radioItem = true) } }, resolve)
+
+    @Test fun exhaustedDailyFallsThroughToFm() = runBlocking {
+        val batch = batch()
+        assertNull(batch.offer(group(row(1), row(2), row(3).copy(isTrial = true),
+            row(4).copy(playable = false), row(5).copy(sourceId = "qq"))))
+        val selected = batch.offer(group(row(2), row(6), row(6), row(7)))!!
+        assertEquals(listOf("ne:6", "ne:7"), selected.map { it.id })
+        assertTrue(selected.all { it.radioItem })
+    }
+
+    @Test fun skipsRestrictedAndTrialBeforeReplacingQueue() = runBlocking {
+        val batch = batch {
+            when (it.id) {
+                "ne:3" -> SourceResult(false, code = SourceErrorCode.UNPLAYABLE)
+                "ne:4" -> SourceResult(true, ResolvedStream("https://example.org/test", isTrial = true))
+                else -> ok
+            }
+        }
+        assertNull(batch.offer(group(row(3), row(4))))
+        assertEquals(setOf("ne:3", "ne:4"), rejected)
+        assertEquals("ne:5", batch.offer(group(row(3), row(5)))!!.single().id)
+    }
+
+    @Test fun refillMergesWithoutResolvingEveryTrack() = runBlocking {
+        val batch = batch(false) { error("后台补歌不应预取整批地址") }
+        assertNull(batch.offer(group(*(1..8).map(::row).toTypedArray())))
+        val songs = batch.offer(group(*(6..18).map(::row).toTypedArray()))!!
+        assertEquals(12, songs.map { it.id }.distinct().size)
+        assertEquals("ne:3", songs.first().id)
+    }
+
+    @Test fun networkFailureKeepsPartialRefillAndDoesNotBlockSongs() = runBlocking {
+        val batch = batch(false)
+        batch.offer(group(row(3)))
+        batch.offer(SourceResult(false, code = SourceErrorCode.NETWORK, message = "网络超时"))
+        assertEquals("ne:3", batch.finish().single().id)
+        assertTrue(rejected.isEmpty())
+    }
+
+    @Test fun expiredLoginDoesNotLookLikeExhaustion() = runBlocking {
+        val failure = runCatching {
+            batch().offer(SourceResult(false, code = SourceErrorCode.EXPIRED, message = "请重新登录"))
+        }.exceptionOrNull()
+        assertEquals("请重新登录", failure?.message)
+        assertTrue(rejected.isEmpty())
+    }
+
+    @Test fun cancelDuringPreflightDoesNotBlockTrack() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val pending = CompletableDeferred<SourceResult<ResolvedStream>>()
+        val batch = batch { started.complete(Unit); pending.await() }
+        val job = launch { batch.offer(group(row(3))) }
+        started.await()
+        job.cancelAndJoin()
+        assertTrue(rejected.isEmpty())
+    }
+}
