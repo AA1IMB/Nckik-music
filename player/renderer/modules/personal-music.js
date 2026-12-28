@@ -12,7 +12,7 @@ window.PersonalMusic = (() => {
     const data = JSON.parse(window.localStorage?.getItem('radio.disliked') || '[]');
     if (Array.isArray(data)) data.forEach(id => dislikes.add(id));
   } catch {}
-  const songKey = t => t.title?.trim() && t.artist?.trim() && t.artist !== '未知艺人'
+  const songKey = t => t.title?.trim() && t.artist?.trim() && t.artist.trim() !== '未知艺人'
     ? 'song|' + [t.title,t.artist].map(s => s.trim().toLowerCase().replace(/\s+/g,' ')).join('|') : idOf(t);
   function feedback(set, key, message) {
     const had = set.has(key);
@@ -123,11 +123,11 @@ window.PersonalMusic = (() => {
   let startupRefill = false;
 
   const retryable = info => ['PLAY_TIMEOUT','NE_TIMEOUT','BIL_TIMEOUT','NETWORK','E_NETWORK','NE_NETWORK','ETIMEDOUT'].includes(info?.error?.code);
-  async function preflight(track) {
+  async function preflight(track, current = () => true) {
     const result = await resolvePlaybackInfo(track);
-    if (!retryable(result)) return result;
+    if (!retryable(result) || !current()) return result;
     await new Promise(resolve => setTimeout(resolve,350));
-    return resolvePlaybackInfo(track);
+    return current() ? resolvePlaybackInfo(track) : result;
   }
   function skipRestricted(index, track, info) {
     if (!saved || !automatic.has(track.path) || index <= S.i) return false;
@@ -182,7 +182,7 @@ window.PersonalMusic = (() => {
       while (current() && items.length && checks < limit) {
         const track = pool.get(items[0].id);
         checks++;
-        const info = await preflight(track);
+        const info = await preflight(track, current);
         if (!current()) return null;
         if (info?.ok && !isTrialPlayback(track, info)) return items;
         if (!info?.ok && info?.error?.code !== 'NE_UNAVAILABLE') {
@@ -269,7 +269,7 @@ window.PersonalMusic = (() => {
     for (const [index,item] of ranked.entries()) {
       if (!current()) return [];
       const track = valid.find(t => idOf(t) === item.id);
-      const info = await preflight({...track,path:item.id});
+      const info = await preflight({...track,path:item.id}, current);
       if (info?.ok && !isTrialPlayback(track,info)) return ranked.slice(index);
       if (retryable(info) || info?.error?.code === 'E_AUTH_REQUIRED') {
         throw Error(info.error.message || '请检查网络和音源登录状态');
@@ -368,6 +368,8 @@ window.PersonalMusic = (() => {
 
   async function fill(first) {
     if (loading || !enabled() || first === !!saved) return;
+    // 不可播只在本次电台生效，重新进入后允许重新检查播放权限。
+    if (first) unavailable.clear();
     const token = ++revision, mode = source();
     pending = first;
     loading = true;
@@ -438,7 +440,7 @@ window.PersonalMusic = (() => {
     document.body.classList.toggle('flow-playing', !!track && !!S.playing);
     if (!switchingStream || S.playing) document.body.classList.toggle('cover-paused', !!track && !S.playing);
     if (!saved || !S.playing || !track) return;
-    if (!played.has(idOf(track))) {
+    if (!played.has(idOf(track)) || !played.has(songKey(track))) {
       played.add(idOf(track));
       played.add(songKey(track));
       savePlayed();

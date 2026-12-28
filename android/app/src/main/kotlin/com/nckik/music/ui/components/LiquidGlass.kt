@@ -10,6 +10,9 @@ import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.CornerBasedShape
@@ -95,6 +98,19 @@ private val liquidSpecs = mapOf(
     GlassLevel.Sheet to GlassSpec(.75.dp, .72f, .05f, windowBlurPx = 36),
     GlassLevel.Elevated to GlassSpec(1.dp, .88f, .06f, .10f, windowBlurPx = 36),
 )
+
+// 抽屉和弹窗已有独立材质，内部卡片和控件只保留轻描边。
+private val insetCard = GlassSpec(.5.dp, .16f, 0f)
+private val insetControl = GlassSpec(.75.dp, .26f, 0f)
+
+internal fun insetGlass(level: GlassLevel, liquid: Boolean, insidePanel: Boolean): GlassSpec? {
+    if (!liquid || !insidePanel) return null
+    return when (level) {
+        GlassLevel.Card -> insetCard
+        GlassLevel.Control -> insetControl
+        else -> null
+    }
+}
 
 internal fun glassSpec(level: GlassLevel, liquid: Boolean): GlassSpec =
     (if (liquid) liquidSpecs else frostedSpecs).getValue(level)
@@ -187,6 +203,9 @@ internal fun rememberLiquidBackdrop(): LiquidBackdrop? = rememberGlassBackdrop()
 internal fun rememberGlassBackdrop(): LiquidBackdrop? {
     val tokens = LocalNckikTheme.current
     if (liquidMode(Build.VERSION.SDK_INT, tokens.lowMotion) == LiquidMode.Static) return null
+    // 窗口不可见时释放采样层，返回前台后按当前列表位置重建。
+    val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (!state.isAtLeast(Lifecycle.State.STARTED)) return null
     val layer = rememberGraphicsLayer()
     return remember(layer) { LiquidBackdrop(layer) }
 }
@@ -236,8 +255,9 @@ uniform float heightPx;
 uniform float amountPx;
 uniform float dispersion;
 
+// 有限斜率的圆弧近似，边缘不再因开方精度丢失产生突跳。
 float circleMap(float x) {
-    return 1.0 - sqrt(max(0.0, 1.0 - x * x));
+    return (1.0 - sqrt(max(0.04, 1.0 - 0.96 * x * x))) * 1.25;
 }
 
 half4 main(float2 pixel) {
@@ -305,10 +325,23 @@ private class LiquidShaders {
     }
 }
 
+// 在模糊后的每个位置压缩亮度。深色界面压低亮部，浅色界面抬高暗部。
+// 保留色差与透明度，不读回像素，也不依赖亮度阈值切换主题。
+internal fun glassContrastMatrix(dark: Boolean): FloatArray {
+    val gain = if (dark) .46f else .48f
+    val offset = if (dark) 0f else 1f - gain
+    return vibrancyMatrix(saturation = 1.22f, brightness = 0f).apply {
+        for (row in 0..2) {
+            for (col in 0..2) this[row * 5 + col] *= gain
+            this[row * 5 + 4] = offset * 255f
+        }
+    }
+}
+
 @RequiresApi(31)
-private fun vibrantBlur(blurPx: Float): RenderEffect {
-    val vibrant = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(vibrancyMatrix()))
-    return RenderEffect.createBlurEffect(blurPx, blurPx, vibrant, Shader.TileMode.CLAMP)
+private fun vibrantBlur(blurPx: Float, dark: Boolean): RenderEffect {
+    val blurred = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+    return RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(glassContrastMatrix(dark)), blurred)
 }
 
 private class SampleCache {
@@ -334,11 +367,11 @@ private fun Modifier.sampleBackdrop(
         onDispose { source.readers-- }
     }
     val sample = rememberGraphicsLayer()
-    val cache = remember(sample) { SampleCache() }
     val shaders = if (Build.VERSION.SDK_INT >= 33 && mode == LiquidMode.Lens) remember { LiquidShaders() } else null
     var placement by remember(source) { mutableStateOf<Placement?>(null) }
     // 播放进度等前景更新不应导致重新构建背景滤镜。
     val background = tokens.base
+    val dark = tokens.isDark
     // 毛玻璃高半径模糊采用 0.25 倍降采样，液态玻璃背景折射采用 0.5 倍降采样，前景文字始终保持原生分辨率。
     val sampleScale = when {
         !liquid || tokens.glassQuality == "standard" -> .25f
@@ -346,7 +379,9 @@ private fun Modifier.sampleBackdrop(
         Build.VERSION.SDK_INT < 33 || Runtime.getRuntime().availableProcessors() <= 4 -> .33f
         else -> .5f
     }
-    return then(remember(sample, cache, shape, source, spec, liquid, opacity, background, sampleScale) {
+    // 新背景源可能拥有相同的修订号和尺寸，不可沿用上一页的采样。
+    val cache = remember(sample, source, sampleScale, spec) { SampleCache() }
+    return then(remember(sample, cache, shape, source, spec, liquid, opacity, background, dark, sampleScale) {
         Modifier.onGloballyPositioned {
             val origin = it.positionInRoot()
             val current = placement
@@ -365,7 +400,7 @@ private fun Modifier.sampleBackdrop(
                 )
             } else IntSize.Zero
             if (validSize) {
-                val base = if (liquid) vibrantBlur(blur)
+                val base = if (liquid) vibrantBlur(blur, dark)
                     else RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
                 val lens = liquidLens(
                     scaledSize.minDimension,
@@ -429,6 +464,19 @@ internal fun Modifier.renderGlass(
     val tokens = LocalNckikTheme.current
     val blend = LocalGlassBlend.current
     val liquid = tokens.isLiquidGlass
+    // 省电模式只绘制底色和单次描边，不创建渐变、阴影或着色器。
+    if (liquid && tokens.lowMotion) {
+        val edge = tokens.fg.copy(alpha = .08f + .10f * spec.highlight)
+        return clip(shape).drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val stroke = Stroke((borderWidth ?: spec.border).toPx().coerceAtLeast(.5f) * 2f)
+            onDrawWithContent {
+                drawRect(fill)
+                drawContent()
+                drawOutline(outline, edge, style = stroke)
+            }
+        }
+    }
     val frost = glassSpec(level, false)
     val strong = level == GlassLevel.Floating || level == GlassLevel.Sheet || level == GlassLevel.Elevated
     val shaders = if (Build.VERSION.SDK_INT >= 33 && liquid && !tokens.lowMotion &&
@@ -472,15 +520,15 @@ internal fun Modifier.renderGlass(
         val frostEdge = if (!liquid || blend != null) Brush.verticalGradient(
             listOf(frostTokens.glassBorderTop, frostTokens.glassBorderBottom),
         ) else null
-        val gleam = Brush.verticalGradient(
+        val gleam = if (spec.diffuse > 0f || blend != null) Brush.verticalGradient(
             0f to Color.White, .36f to Color.White.copy(alpha = .32f), 1f to Color.Transparent,
             endY = minOf(size.height * .78f, 72.dp.toPx()).coerceAtLeast(1f),
-        )
+        ) else null
         val diagonal = if (liquid) Brush.linearGradient(
             0f to Color.White, .32f to Color.White.copy(alpha = .38f), .60f to Color.White.copy(alpha = .08f),
             1f to Color.White.copy(alpha = .35f), end = Offset(size.width, size.height),
         ) else null
-        val arc = if (liquid && strong) Brush.radialGradient(
+        val arc = if (liquid && strong && !tokens.lowMotion) Brush.radialGradient(
             listOf(Color.White.copy(alpha = .12f), Color.Transparent),
             center = Offset(size.width * .23f, -size.width * .18f),
             radius = (size.width * .18f + minOf(size.height * .62f, 76.dp.toPx())).coerceAtLeast(1f),
@@ -491,15 +539,15 @@ internal fun Modifier.renderGlass(
             val radii = shape.radii(size, this, layoutDirection)
             runCatching { shaders.highlight(size, radii) }.getOrNull()
         } else null
-        val inner = if (liquid && (strong || level == GlassLevel.Control)) Brush.verticalGradient(
+        val inner = if (liquid && (strong || spec.amount > 0.dp)) Brush.verticalGradient(
             listOf(Color.Transparent, Color.Black.copy(alpha = if (tokens.isDark) .10f else .07f)),
         ) else null
         val innerStroke = Stroke(liquidStroke.width + 3.dp.toPx())
         onDrawWithContent {
             val strength = blend?.progress?.value ?: if (liquid) 1f else 0f
             drawRect(if (blend == null) surfaceFill else lerp(frostFill, surfaceFill, strength))
-            drawRect(gleam, alpha = frost.diffuse + (spec.diffuse - frost.diffuse) * strength)
-            if (arc != null) drawRect(arc, alpha = strength)
+            if (gleam != null) drawRect(gleam, alpha = frost.diffuse + (spec.diffuse - frost.diffuse) * strength)
+            if (arc != null) drawOutline(outline, arc, alpha = strength, style = innerStroke)
             if (inner != null) drawOutline(outline, inner, alpha = strength, style = innerStroke)
             drawContent()
             if (frostEdge != null) {

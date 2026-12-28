@@ -8,6 +8,51 @@ import org.junit.Test
 
 class LiquidGlassTest {
     @Test
+    fun disabledWindowBlurProtectsTextAndRestoresTint() {
+        val tint = androidx.compose.ui.graphics.Color(0x554488CC)
+        for (dark in listOf(false, true)) {
+            val fallback = panelFill(tint, false, dark)
+            assertEquals(if (dark) .92f else .95f, fallback.alpha, .003f)
+            assertEquals(tint, fallback.copy(alpha = tint.alpha))
+            assertEquals(tint, panelFill(tint, true, dark))
+            val opaque = tint.copy(alpha = 1f)
+            assertEquals(opaque, panelFill(opaque, false, dark))
+        }
+    }
+
+    @Test
+    fun glassContrastIsContinuousAndKeepsNeutralColors() {
+        for (dark in listOf(true, false)) {
+            val matrix = glassContrastMatrix(dark)
+            fun channel(row: Int, gray: Int): Float {
+                val i = row * 5
+                return (matrix[i] + matrix[i + 1] + matrix[i + 2]) * gray + matrix[i + 4]
+            }
+            for (gray in 0..255) {
+                val value = channel(0, gray)
+                assertEquals(value, channel(1, gray), .001f)
+                assertEquals(value, channel(2, gray), .001f)
+                if (gray > 0) assertTrue(value - channel(0, gray - 1) in .45f..0.49f)
+            }
+            if (dark) assertTrue(channel(0, 255) < 118f) else assertTrue(channel(0, 0) > 132f)
+            assertArrayEquals(floatArrayOf(0f, 0f, 0f, 1f, 0f), matrix.copyOfRange(15, 20), 0f)
+        }
+    }
+
+    @Test
+    fun panelChildrenKeepOnlyTheirOutline() {
+        for (level in listOf(GlassLevel.Card, GlassLevel.Control)) {
+            val inset = requireNotNull(insetGlass(level, liquid = true, insidePanel = true))
+            assertEquals(LiquidMode.Static, inset.sampleMode(35, false, true))
+            assertEquals(0f, inset.diffuse, 0f)
+            assertTrue(inset.highlight in 0.01f..0.3f)
+            assertTrue(insetGlass(level, false, true) == null)
+            assertTrue(insetGlass(level, true, false) == null)
+        }
+        assertTrue(insetGlass(GlassLevel.Floating, true, true) == null)
+    }
+
+    @Test
     fun cornersAreClockwiseAndBoundedByShortSide() {
         fun corners(rtl: Boolean) = liquidRadii(80f, 24f, 15f, -1f, 3f, 7f, rtl)
         assertArrayEquals(floatArrayOf(12f, 0f, 3f, 7f), corners(false), 0f)

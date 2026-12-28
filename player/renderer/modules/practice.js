@@ -1,6 +1,6 @@
 // 复读区间使用曲目内时间。只在复读期间检查终点。
 window.Practice = (() => {
-  let rate = 1, a = null, b = null, timer, restore = false;
+  let rate = 1, a = null, b = null, timer;
   const status = $('#loopStatus'), range = $('#loopRange');
   function draw() {
     clearInterval(timer);
@@ -19,9 +19,11 @@ window.Practice = (() => {
   }
   function reset() { a = b = null; draw(); }
   function mark(start, end) {
-    if (!Number.isFinite(start) || !pbDuration() || start < 0 || start >= pbDuration() ||
-        (end != null && end - start < .4)) {
-      status.textContent = '请先播放歌曲，起点和终点至少相隔 0.4 秒。';
+    const duration = pbDuration();
+    // 消除十进制秒相减的浮点误差，例如 1.4 - 1 略小于 0.4。
+    if (!Number.isFinite(duration) || !Number.isFinite(start) || start < 0 || duration - start < .4 - 1e-9 ||
+        (end != null && (!Number.isFinite(end) || end > duration || end - start < .4 - 1e-9))) {
+      status.textContent = '请在曲目内设置至少 0.4 秒的区间。' + (b != null ? '原区间仍在复读。' : '');
       return;
     }
     a = start; b = end; draw();
@@ -53,9 +55,11 @@ window.Practice = (() => {
     $('#rateLabel').textContent = rate + '×';
     $('#rateSlider').value = rate;
     for (const btn of $('#speedSteps').children) btn.setAttribute('aria-pressed', String(parseFloat(btn.textContent) === rate));
-    const switchOutput = rate !== 1 ? S.excl.active : restore;
-    restore = rate !== 1 && (restore || S.excl.active);
-    if (switchOutput && curTrack()) {
+    // 倍速期间可能换曲或修改独占偏好，恢复原速时以当前曲目和最新设置为准。
+    const track = curTrack();
+    const switchOutput = rate !== 1 ? S.excl.active || exclusiveLoads > 0
+      : track && shouldUseExclusive(playbackTrackOf(track));
+    if (switchOutput && track) {
       clearGaplessQueue();
       void playAt(S.i, {forceShared: rate !== 1, seekTo: pbTime(), autoplay: !pbPaused()});
     }

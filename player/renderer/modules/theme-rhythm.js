@@ -26,6 +26,8 @@ function refreshFlowArtwork() {
     flowSource = '';
     return;
   }
+  // 遮挡期间不重复生成模糊图。回到前台或移除自定义背景时只处理最新封面。
+  if (isPlayerWindowBackground() || !$('#bgPhotoLayer').hidden) return;
   const blur = Number($('#rngFlowBlur').value);
   if ((source === flowSource && blur === flowBlur) || !image.complete || image.currentSrc !== image.src) return;
   const next = current && source === flowSource ? current : layer.querySelector('canvas:not(.current)');
@@ -57,13 +59,21 @@ function applyThemeBackground(filePath) {
   photo.hidden = true;
   photo.onerror = null;
   photo.removeAttribute('src');
-  if (!filePath) return;
+  if (!filePath) {
+    refreshFlowArtwork();
+    return;
+  }
   window.api.readThemeBg(filePath).catch(() => ({ ok: false })).then(result => {
     if (revision !== themeBgRevision) return;
-    if (!result?.ok) { $('#themeStatus').textContent = '图片无法读取，请选择 8 MB 以内的本机图片'; return; }
+    if (!result?.ok) {
+      refreshFlowArtwork();
+      $('#themeStatus').textContent = '图片无法读取，请选择 8 MB 以内的本机图片';
+      return;
+    }
     photo.onerror = () => {
       if (revision !== themeBgRevision) return;
       photo.hidden = true;
+      refreshFlowArtwork();
       $('#themeStatus').textContent = '图片无法显示，请重新选择';
     };
     photo.src = result.dataUrl;

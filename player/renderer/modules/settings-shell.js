@@ -129,6 +129,12 @@ async function toggleUsbExclusive(want) {
   saveSettings();
   await loadDevices();
 
+  // 倍速下保持当前混音播放，避免修改偏好时重载曲目、打断复读。
+  if (window.Practice?.altered()) {
+    renderFmtPopover();
+    toast(on ? '恢复原速后将尝试使用 USB 独占' : '已关闭 USB 独占');
+    return;
+  }
   const cur = curTrack();
   if (cur && S.i >= 0 && isExclEligible(cur)) {
     const wasPlaying = !pbPaused();
@@ -871,11 +877,19 @@ function isPlayerWindowBackground() {
 }
 
 function syncFrameVisibility() {
+  // 系统最小化和托盘隐藏可能早于页面可见性事件，所有动效统一使用窗口状态。
+  const background = isPlayerWindowBackground();
+  document.body.classList.toggle('flow-hidden', background);
   syncRhythm();
-  if (isPlayerWindowBackground()) {
+  if (background) {
+    resetCoverTilt();
+    stopLyricAnimations();
     stopFrame();
     finishAudioFade?.();
-  } else if (!pbPaused()) {
+    return;
+  }
+  refreshFlowArtwork();
+  if (!pbPaused()) {
     if (!S.excl.active) syncClock();
     startFrame();
   } else {
@@ -1232,11 +1246,6 @@ function bind() {
   ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'ratechange']
     .forEach(event => onTransport(event, scheduleSharedCueEnd));
   document.addEventListener('visibilitychange', () => {
-    document.body.classList.toggle('flow-hidden', document.hidden);
-    if (document.hidden) {
-      resetCoverTilt();
-      stopLyricAnimations();
-    }
     if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
   });
   window.addEventListener('resize', sizeRhythmCanvas);
@@ -1793,7 +1802,7 @@ function syncFlowingLight() {
     }
   }
   refreshFlowArtwork();
-  document.body.classList.toggle('flow-hidden', document.hidden);
+  document.body.classList.toggle('flow-hidden', isPlayerWindowBackground());
 }
 
 function syncToggles() {

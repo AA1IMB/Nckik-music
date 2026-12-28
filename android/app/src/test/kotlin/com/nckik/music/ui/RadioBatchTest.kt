@@ -20,9 +20,47 @@ class RadioBatchTest {
         assertNotEquals(song.radioIdentity(), song.copy(artist="另一位").radioIdentity())
         assertEquals(song.id,song.copy(artist="").radioIdentity())
     }
+    @Test fun refillRechecksManualInsertsHistoryAndFeedback() {
+        val live = song.copy(id = "现场", title = "夜晚 (Live)")
+        val heard = song.copy(id = "已播", title = "日出")
+        val disliked = song.copy(id = "排除", title = "日落")
+        val same = song.copy(id = "另一音源", artist = " 歌手 ")
+        val picks = listOf(same, heard, disliked, live, live.copy(id = "重复现场"))
+        assertEquals(listOf(live), freshRadioTracks(picks, listOf(song),
+            setOf(heard.radioIdentity())::contains, setOf(disliked.radioIdentity())::contains))
+        assertTrue(freshRadioTracks(listOf(song), emptyList(), setOf(song.id)::contains, { false }).isEmpty())
+        assertEquals(song.id, song.copy(artist = " 未知艺人 ").radioIdentity())
+    }
+
+    @Test fun cancelledScanKeepsCompletedRowsAndSkipsHealthyTracks() = runBlocking {
+        var visible = emptyList<Inspection>()
+        try {
+            collectInspections(List(24) { song.copy(id = it.toString()) }, { visible = it }) { index, track ->
+                if (index == 23) throw kotlinx.coroutines.CancellationException()
+                Inspection(track, if (index == 0) emptySet() else setOf("缺封面", "缺译文"), "")
+            }
+            fail("应当传播取消")
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            assertEquals(22, visible.size)
+            assertEquals("22", visible.last().track.id)
+            assertFalse(visible.last().needsLyrics(false))
+            assertTrue(visible.last().needsLyrics(true))
+        }
+    }
+
+    @Test fun translationPreviewRequiresNewTranslation() {
+        val row = Inspection(song, setOf("缺译文"), "")
+        val plain = com.nckik.music.sources.ResolvedLyrics(lrc = "[00:01]原文")
+        assertFalse(row.acceptsLyrics(plain))
+        assertTrue(row.acceptsLyrics(plain.copy(tr = "[00:01]译文")))
+        assertTrue(row.copy(flags = setOf("缺歌词")).acceptsLyrics(plain))
+    }
+
     @Test fun batchRequiresArtistTitleAndDuration() {
         val candidate = OnlineTrack("ne:5","netease","夜晚","歌手","专辑",183.0)
         assertEquals(100,healthScore(song,candidate))
+        assertEquals(100, healthScore(song.copy(artist = "甲  乙"), candidate.copy(artist = "甲 乙")))
+        assertTrue(healthScore(song.copy(artist = "未知艺人"), candidate.copy(artist = "未知艺人")) < 90)
         assertEquals(90,healthScore(song,candidate.copy(album="其他")))
         assertTrue(healthScore(song,candidate.copy(durationSec=184.0)) < 90)
         assertTrue(healthScore(song,candidate.copy(artist="未知")) < 90)

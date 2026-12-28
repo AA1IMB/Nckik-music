@@ -328,7 +328,7 @@ function switchLyricLine(nodes, from, to) {
   const duration = lyricTravelMs(S.settings.lyricSpeed, S.excl.active ? 1 : audio.playbackRate, interval);
   $('#lnInner').style.setProperty('--line-fade', Math.round(duration * .75) + 'ms');
   const animate = from >= 0 && to >= 0 && Math.abs(to - from) <= 3 && !audio.seeking &&
-    !S.settings.lowMotion && !document.hidden && !document.body.classList.contains('lyr-resize') &&
+    !S.settings.lowMotion && !isPlayerWindowBackground() && !document.body.classList.contains('lyr-resize') &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches;
   const visible = animate ? nodes.slice(Math.max(0, to - 10), to + 11) : [];
   const before = visible.map(node => node.getBoundingClientRect());

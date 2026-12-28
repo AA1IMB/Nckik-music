@@ -566,7 +566,7 @@ async function loadQueueTrack(qi, opts, seq) {
   }
   const preflight = isNet(k) || isBil(k) || (qualitySourceOf(k) && window.api.resolveQuality);
   if (!fallback && preflight) {
-    info = opts.handoff?.info || await (window.PersonalMusic?.active ? window.PersonalMusic.preflight(k) : resolvePlaybackInfo(k));
+    info = opts.handoff?.info || await (window.PersonalMusic?.active ? window.PersonalMusic.preflight(k, () => seq === loadSeq) : resolvePlaybackInfo(k));
     if (seq !== loadSeq) return;
     markTrial(k, info);
     if (!radioPick && S.settings.autoSourceFallback === true && !opts._fbTried && !opts.ignoreFallback && canAutoFallback(k, info)) {
@@ -1163,7 +1163,7 @@ async function maybeQueueGaplessNext(force = false) {
       return false;
     }
     if (window.PersonalMusic?.automatic?.(nxt.path)) {
-      const info = await window.PersonalMusic.preflight(nxt);
+      const info = await window.PersonalMusic.preflight(nxt, isCurrent);
       if (!isCurrent()) return false;
       if (!info?.ok || isTrialPlayback(nxt, info)) {
         clearGaplessQueue();

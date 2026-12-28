@@ -1593,15 +1593,24 @@ input:focus-visible {
   -webkit-mask-image: linear-gradient(180deg, transparent 0px, rgba(0, 0, 0, .55) 8px, #000 18px, #000 calc(100% - 18px), rgba(0, 0, 0, .55) calc(100% - 8px), transparent 100%);
   mask-image: linear-gradient(180deg, transparent 0px, rgba(0, 0, 0, .55) 8px, #000 18px, #000 calc(100% - 18px), rgba(0, 0, 0, .55) calc(100% - 8px), transparent 100%);
 }
-body[data-glass="liquid"]:not(.low-motion) .seg,
-body[data-glass="liquid"]:not(.low-motion) .group,
-body[data-glass="liquid"]:not(.low-motion) .sleep-chip {
-  background: color-mix(in srgb, var(--field) 66%, transparent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16);
+/* 面板承担采样和着色，内部只保留分组线与交互状态。 */
+body[data-glass="liquid"]:not(.low-motion) :is(.drawer, #statsModal, .pop, #artistPanel, .idn-pop) .group {
+  background: transparent;
+  box-shadow: none;
+}
+body[data-glass="liquid"]:not(.low-motion) :is(.drawer, #statsModal, .pop, #artistPanel, .idn-pop)
+  :is(.seg, .sleep-chip:not(.on):not(:hover)) {
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  box-shadow: none;
+}
+body[data-glass="liquid"]:not(.low-motion) :is(#statsModal, #health)::backdrop,
+body:is([data-glass="liquid"], .low-motion) :is(#localViews, #matchLocal):not([hidden]),
+body.low-motion #health, body.low-motion #health::backdrop {
+  backdrop-filter: none;
 }
 
 /* 省电 / 低动效模式：去掉非当前句模糊和大半径玻璃滤镜，减轻集显与高分屏 GPU 合成负担 */
-body.low-motion { --lyr-blur-mul: 0 !important; }
+body.low-motion { --lyr-blur-mul: 0 !important; --blur-panel: none; }
 body.low-motion .ln { filter: none; transition: opacity .2s ease; }
 body.low-motion .ln:not(.on) { opacity: .44; }
 body.low-motion .ln:hover:not(.on) { filter: none; opacity: .76; }
@@ -2012,15 +2021,34 @@ body:not(.low-motion) :is(.drawer, #artistPanel, #statsModal, .pop, .idn-pop, .l
   border-color: var(--panelBd);
   box-shadow: inset 0 1px #ffffff18, 0 16px 52px #0002;
 }
-body[data-glass="liquid"] { --glass-edge: #ffffff4a; --glass-glint: #ffffff20; }
-body[data-glass="liquid"][data-tone="light"] { --glass-edge: #ffffffcf; --glass-glint: #ffffff54; }
-body[data-glass="liquid"]:not(.low-motion) :is(.drawer, #artistPanel, #statsModal, .pop, .idn-pop, .lyr-tools, .fs-exit) {
-  background: linear-gradient(145deg, var(--glass-glint), transparent 23%, transparent 77%, var(--glass-glint)),
-    color-mix(in srgb, var(--panel) var(--liquid-tint, 45%), transparent);
-  backdrop-filter: blur(var(--liquid-blur, 15px)) saturate(165%);
+/* 只调节模糊后的底图，保留前景原色。反相两次将暗部抬起，同时保留纯白。 */
+body[data-glass="liquid"] {
+  --glass-edge: #ffffff4a; --glass-glint: #ffffff20;
+  --glass-light: brightness(.48);
+}
+body[data-glass="liquid"][data-tone="light"] {
+  --glass-edge: #ffffffcf; --glass-glint: #ffffff54;
+  --glass-light: invert(1) brightness(.51) invert(1);
+}
+body[data-glass="liquid"].mini:not(.low-motion) .mini-shell {
+  box-shadow: inset 0 1px var(--glass-edge), inset 0 -1px var(--glass-glint);
+}
+body[data-glass="liquid"]:not(.low-motion) :is(.drawer, #artistPanel, #statsModal, #health, #tagMenu, #tagEditor, .pop, .idn-pop, .lyr-tools, .fs-exit) {
+  /* 透明底上保留时间、数量、说明和操作图标的对比度，避免强色封面压过文字。 */
+  --fg2: color-mix(in srgb, var(--fg) 90%, transparent);
+  --fg3: color-mix(in srgb, var(--fg) 82%, transparent);
+  --ctl: color-mix(in srgb, var(--fg) 92%, transparent);
+  background: color-mix(in srgb, var(--panel) var(--liquid-tint, 45%), transparent);
+  backdrop-filter: blur(var(--liquid-blur, 15px)) saturate(88%) var(--glass-light);
   border-color: var(--glass-edge) var(--panelBd) var(--glass-edge) var(--panelBd);
   box-shadow: inset 1px 1px 1px var(--glass-edge), inset -1px -1px 1px var(--glass-glint),
-    inset 0 0 14px var(--glass-glint), 0 2px 5px #0001, 0 18px 56px #0003;
+    inset 0 0 5px var(--glass-glint), 0 2px 5px #0001, 0 18px 56px #0003;
+}
+body[data-glass="liquid"]:not(.low-motion) #plSearch::placeholder { color: var(--fg3); }
+/* 与流光共用可见性标记，恢复显示后交由合成器重新取样。 */
+body[data-glass="liquid"].flow-hidden :is(.drawer, #artistPanel, #statsModal, #health, #tagMenu, #tagEditor, .pop, .idn-pop, .lyr-tools, .fs-exit) {
+  background: var(--panel);
+  backdrop-filter: none;
 }
 #artistPanel[open] { display: flex; flex-direction: column; gap: 16px; }
 #artistPanel::backdrop { background: #0002; }

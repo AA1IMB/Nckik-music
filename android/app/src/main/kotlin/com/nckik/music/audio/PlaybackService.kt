@@ -102,6 +102,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToLong
 
+// 倍速仅影响实际输出，不覆盖用户选择或设备场景中的独占偏好。
+internal fun practiceOutput(rate: Float, preferred: UsbExclusiveMode): UsbExclusiveMode =
+    if (rate == 1f) preferred else UsbExclusiveMode.Off
+
+// 起点也要给终点留出最短区间，避免短曲和曲尾形成无法完成的标记。
+internal fun validPracticeRange(start: Long?, end: Long?, duration: Long): Boolean {
+    if (start == null) return end == null
+    if (duration < 400L || start < 0L || start > duration - 400L) return false
+    return end == null || end in (start + 400L)..duration
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -931,7 +942,6 @@ class PlaybackService : MediaSessionService() {
         timer.cancel()
         sceneSettings.value = null
         setLoop()
-        savedMode = null
         practiceState.value = Practice()
         activeService = null
         getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputCallback)
@@ -1403,27 +1413,19 @@ class PlaybackService : MediaSessionService() {
         private val practiceState = MutableStateFlow(Practice())
         val practice: kotlinx.coroutines.flow.StateFlow<Practice> = practiceState
         private var loopJob: kotlinx.coroutines.Job? = null
-        private var savedMode: UsbExclusiveMode? = null
 
         fun speed(rate: Float) {
             val service = activeService ?: return
             if (rate !in .5f..2f || rate == practice.value.rate) return
-            if (savedMode == null) savedMode = service.usbSink.mode
             practiceState.value = practice.value.copy(rate = rate)
-            val target = if (rate == 1f) savedMode ?: UsbExclusiveMode.Off else UsbExclusiveMode.Off
-            if (rate == 1f) savedMode = null
             service.player.setPlaybackSpeed(rate)
-            if (service.usbSink.mode != target) {
-                service.usbSink.mode = target
-                service.renegotiateOutput()
-            }
+            applyPracticeOutput(service, usbOverride ?: service.settings.usbExclusive)
         }
 
         fun setLoop(start: Long? = null, end: Long? = null): Boolean {
             val service = activeService ?: return false
             val player = service.player
-            if (start != null && (start < 0 || start >= player.duration ||
-                    (end != null && (end - start < 400 || end > player.duration)))) return false
+            if (!validPracticeRange(start, end, player.duration)) return false
             loopJob?.cancel()
             loopJob = null
             practiceState.value = practice.value.copy(a = start, b = end)
@@ -1472,13 +1474,13 @@ class PlaybackService : MediaSessionService() {
 
         fun updateUsbExclusiveMode(mode: UsbExclusiveMode) {
             usbOverride = mode
-            if (practice.value.rate != 1f) {
-                savedMode = mode
-                return
-            }
-            val service = activeService ?: return
-            if (service.usbSink.mode == mode) return
-            service.usbSink.mode = mode
+            applyPracticeOutput(activeService ?: return, mode)
+        }
+
+        private fun applyPracticeOutput(service: PlaybackService, preferred: UsbExclusiveMode) {
+            val target = practiceOutput(practice.value.rate, preferred)
+            if (service.usbSink.mode == target) return
+            service.usbSink.mode = target
             service.renegotiateOutput()
         }
 

@@ -431,11 +431,15 @@ private fun FloatingSourceBar(pager: PagerState, backdrop: LiquidBackdrop?, clea
                 if (liveLens)
                     Modifier.glassSurface(shape, Color.Transparent, level = GlassLevel.Control, backdrop = backdrop)
                 else Modifier
-            ).clip(shape).background(tokens.panel.copy(alpha = if (tokens.isLiquidGlass) .24f - lift * .14f else .82f))
-                .background(if (tokens.isLiquidGlass) Brush.linearGradient(listOf(Color.White.copy(if (tokens.isDark) .19f else .34f),
-                    Color.Transparent, tokens.ac.copy(.12f), Color.White.copy(.1f)))
-                    else Brush.verticalGradient(listOf(Color.White.copy(if (tokens.isDark) .08f else .22f), Color.Transparent)))
-                .border(.8.dp, rim, shape))
+            ).clip(shape).background(tokens.panel.copy(alpha = when {
+                liveLens -> .10f - lift * .06f
+                tokens.isLiquidGlass -> .24f
+                else -> .82f
+            }))
+                // 实时透镜已有轮廓高光，避免第二道描边与主题色带叠加。
+                .then(if (liveLens) Modifier else Modifier
+                    .background(Brush.verticalGradient(listOf(Color.White.copy(if (tokens.isDark) .08f else .22f), Color.Transparent)))
+                    .border(.8.dp, rim, shape)))
             Row(Modifier.fillMaxSize()) {
                 sourceLabels.forEachIndexed { index, label ->
                     val weight = sourceWeight(position, index)

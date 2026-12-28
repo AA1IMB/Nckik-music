@@ -171,6 +171,7 @@ internal class RadioSession(
     fun start() {
         if (active.value || starting.value || !vm.uiState.value.settings.radioEnabled) return
         startup = null
+        unavailable.clear()
         fetch(true)
     }
 
@@ -179,7 +180,10 @@ internal class RadioSession(
         expected?.let { if (state.currentTrack?.id != it && state.currentTrack?.radioItem != true) return else expected = null }
         if (!state.isPlaying) return
         val current = state.currentTrack ?: return
-        if (!played.contains(current.id)) played.edit().putBoolean(current.id, true).putBoolean(current.radioIdentity(), true).apply()
+        val identity = current.radioIdentity()
+        if (!played.contains(current.id) || !played.contains(identity)) {
+            played.edit().putBoolean(current.id, true).putBoolean(identity, true).apply()
+        }
         val threshold = if (startupRefill) RADIO_BATCH_SIZE - 1 else 9
         if (state.queue.size - state.currentIndex > threshold || request?.isActive == true) return
         startupRefill = false
@@ -231,9 +235,9 @@ internal class RadioSession(
                     playback.setPlayMode("seq")
                     playback.setQueue(picked)
                 } else if (active.value) {
-                    val pending = now.queue.map { it.id }.toSet()
-                    playback.insertTracks(picked.filterNot { it.id in pending || played.contains(it.id) })
-                    playback.trimRadioHistory()
+                    // 请求期间用户可能插歌、切歌或提交反馈，以提交时的队列和记录为准。
+                    val fresh = freshRadioTracks(picked, now.queue, played::contains, dislikes::contains)
+                    if (playback.insertTracks(fresh)) playback.trimRadioHistory()
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -343,7 +347,26 @@ internal class RadioSession(
     }
 }
 
+internal fun freshRadioTracks(
+    picked: List<LocalTrack>,
+    queue: List<LocalTrack>,
+    played: (String) -> Boolean,
+    disliked: (String) -> Boolean,
+): List<LocalTrack> {
+    val ids = queue.mapTo(mutableSetOf()) { it.id }
+    val identities = queue.mapTo(mutableSetOf()) { it.radioIdentity() }
+    return buildList {
+        for (track in picked) {
+            val key = track.radioIdentity()
+            if (track.id in ids || key in identities || played(track.id) || played(key) || disliked(key)) continue
+            ids.add(track.id)
+            identities.add(key)
+            add(track)
+        }
+    }
+}
+
 private val radioSpaces = Regex("\\s+")
 
-internal fun LocalTrack.radioIdentity(): String = if (title.isBlank() || artist.isBlank() || artist == "未知艺人") id else
+internal fun LocalTrack.radioIdentity(): String = if (title.isBlank() || artist.isBlank() || artist.trim() == "未知艺人") id else
     "song|" + listOf(title, artist).joinToString("|") { it.trim().lowercase().replace(radioSpaces, " ") }

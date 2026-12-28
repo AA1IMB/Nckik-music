@@ -484,3 +484,23 @@ test('日推为空时只从选定音源补入收藏，手动加入的歌曲保�
   app.manualItem('ne:31');
   assert.equal(app.automatic('ne:31'),false);
 });
+
+test('取消电台选曲后不再发送超时重试请求', async () => {
+  let attempts = 0;
+  const started = Promise.withResolvers();
+  const { app, calls } = radioContext({
+    neDaily: async () => ({ tracks: [{ path: 'ne:7' }] }),
+    resolvePlaybackInfo: async () => {
+      attempts++;
+      started.resolve();
+      return { ok:false, error:{code:'PLAY_TIMEOUT'} };
+    }
+  });
+  const boot = app.coldStart();
+  await started.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  app.cancelStart();
+  await boot;
+  assert.equal(attempts, 1);
+  assert.deepEqual(calls, []);
+});

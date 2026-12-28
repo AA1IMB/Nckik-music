@@ -13,7 +13,7 @@ import com.nckik.music.audio.PlaybackService
 @Composable
 internal fun PracticeSheet(close: () -> Unit) {
     val state by PlaybackService.practice.collectAsState()
-    var message by remember { mutableStateOf("") }
+    var message by remember(state.a, state.b) { mutableStateOf("") }
     GlassModalSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(true)) {
         GlassSheetHeader("倍速与复读", onDismiss = close)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp).navigationBarsPadding()) {
@@ -28,7 +28,7 @@ internal fun PracticeSheet(close: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Text(state.a?.let { "A " + it / 1000.0 + " 秒" + (state.b?.let { b -> " 至 B " + b / 1000.0 + " 秒" } ?: " · 请设置终点") } ?: "长按歌词可复读这一句。")
             Row {
-                GlassTextButton({ message = if (PlaybackService.markStart()) "" else "请先播放歌曲。" }) { Text("设起点") }
+                GlassTextButton({ message = if (PlaybackService.markStart()) "" else "请在曲目结束前至少 0.4 秒设置起点。" }) { Text("设起点") }
                 GlassTextButton({ message = if (PlaybackService.markEnd()) "" else "终点至少要比起点晚 0.4 秒。" }, enabled = state.a != null) { Text("设终点") }
                 GlassTextButton({ PlaybackService.setLoop(); message = "" }, enabled = state.a != null) { Text("清除区间") }
             }

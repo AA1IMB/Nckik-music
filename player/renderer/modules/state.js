@@ -126,7 +126,9 @@ function applyPlaybackGain() {
   refreshFormat();
 }
 
+let seekRevision = 0;
 function pbSeek(sec) {
+  const revision = ++seekRevision;
   cancelCrossfade();
   const dur = pbDuration();
   const target = dur > 0 ? clamp(Number(sec) || 0, 0, dur) : Math.max(0, Number(sec) || 0);
@@ -141,7 +143,10 @@ function pbSeek(sec) {
         playback.position = null;
         playback.seek = seek;
       }
+      const sequence = loadSeq;
       window.api.exclSeek(target).then(r => {
+        // 连续拖动、复读回跳或换曲后，旧请求的回执不能覆盖新位置。
+        if (sequence !== loadSeq || revision !== seekRevision || !S.excl?.active) return;
         if (r && r.ok && Number.isFinite(Number(r.pos))) {
           S.excl.pos = Number(r.pos);
           if (playback?.seek === seek) playback.position = S.excl.pos;

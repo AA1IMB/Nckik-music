@@ -48,7 +48,7 @@ const errors = [], telemetryCalls = [];
 const json = JSON.stringify;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let tmp, profile, win, track, photo, otherPhoto, fonts, openPath, openOptions, savePath, watchdog, finishing;
-let passed = 0;
+let passed = 0, lyricFetchCount = 0;
 const file = name => path.join(tmp, name);
 const read = filePath => JSON.parse(fs.readFileSync(filePath, 'utf8'));
 const js = code => win.webContents.executeJavaScript(code, true);
@@ -175,7 +175,7 @@ function mockNativePlayback() {
       {...track, source:'netease', key:'ne:1'}
     ]}),
     'health:cover': (_e, key) => key === 'ne:1' ? 'data:image/png;base64,' + fs.readFileSync(photo).toString('base64') : null,
-    'lyric:fetchCandidate': () => ({ok:false}),
+    'lyric:fetchCandidate': () => { lyricFetchCount++; return {ok:true,text:'[00:00]仅原文',tr:''}; },
     'excl:status': () => ({ ok: true, available: true }), 'excl:devices': () => ({ ok: true, devices: [] }),
     'excl:load': (_e, args) => ({ ok: true, pos: args.seekTo, duration: 90, hwRate: 48000, hwBits: 16 }),
     'excl:pause': result, 'excl:play': result, 'excl:stop': result,
@@ -188,12 +188,160 @@ function mockNativePlayback() {
   }
 }
 
+// 用黑白与高饱和色块验证实际合成结果，不读取用户封面或桌面。
+async function probeGlass() {
+  const before = await js(`(() => {
+    const b = document.body;
+    const saved = [S.settings.glassStyle, S.settings.theme, b.classList.contains('low-motion')];
+    const field = document.createElement('div');
+    field.id = 'probeGlass';
+    field.style.cssText = 'position:fixed;inset:0;z-index:99999;background:linear-gradient(90deg,#000 25%,#fff 25% 50%,red 50% 75%,blue 75%)';
+    const panel = document.createElement('div');
+    panel.className = 'pop';
+    panel.style.cssText = 'display:block;position:absolute;inset:5%;animation:none;transition:none;--liquid-tint:30%';
+    field.append(panel);
+    b.append(field);
+    S.settings.glassStyle = 'liquid';
+    b.classList.remove('low-motion');
+    return saved;
+  })()`);
+  try {
+    for (const tone of ['dark', 'light']) {
+      await js(`S.settings.theme = ${json(tone)}; applyTheme(); void 0`);
+      await sleep(250);
+      const shot = await win.webContents.capturePage();
+      const { width, height } = shot.getSize();
+      const pixels = shot.toBitmap({ scaleFactor: 1 });
+      const sample = n => {
+        const i = 4 * (Math.floor(height / 2) * width + Math.floor(width * (2 * n + 1) / 8));
+        return [pixels[i + 2], pixels[i + 1], pixels[i]];
+      };
+      const [black, white, red, blue] = [0, 1, 2, 3].map(sample);
+      check('液态玻璃在黑白背景上保留层次并控制明暗 ' + tone,
+        white[0] - black[0] > 50 && (tone === 'dark' ? white[0] < 120 : black[0] > 125), { black, white });
+      check('液态玻璃保留红蓝背景色相 ' + tone, red[0] > red[2] + 40 && blue[2] > blue[0] + 40, { red, blue });
+    }
+    // 真实队列和设置面板在彩色背景下的边界、遮罩与滚动布局。
+    await js(`(() => {
+      const field = $('#probeGlass');
+      field.style.zIndex = '20';
+      field.style.pointerEvents = 'none';
+      field.style.background = 'repeating-linear-gradient(90deg,#000 0 84px,#fff 84px 168px,#f00 168px 252px,#00f 252px 336px)';
+      field.firstChild.hidden = true;
+      field.firstChild.style.display = 'none';
+    })()`);
+    for (const [trigger, panel, tone] of [['#btnPl','#popPl','dark'], ['#btnSet','#dSet','light']]) {
+      await js(`S.settings.theme = ${json(tone)}; applyTheme(); void 0`);
+      await click(trigger);
+      await sleep(400);
+      const bounds = await js(`(() => {
+        const el = $(${json(panel)}), r = el.getBoundingClientRect();
+        const first = $('#plBody .pl-row');
+        const valid = el.id === 'popPl' ? first && first.getBoundingClientRect().top >= $('#plBody').getBoundingClientRect().top - 1
+          && getComputedStyle($('#plBody')).maskImage === 'none'
+          : Math.abs(r.left + r.width / 2 - innerWidth / 2) <= 1 && Math.abs(r.top + r.height / 2 - innerHeight / 2) <= 1;
+        return valid && r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth + 1
+          && r.top >= 0 && r.bottom <= innerHeight + 1 && getComputedStyle(el).backdropFilter.includes('blur(')
+          ? { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.floor(r.width), height: Math.floor(r.height) } : null;
+      })()`);
+      check(panel === '#popPl' ? '彩色背景上队列首行无渐隐遮罩' : '彩色背景上设置面板居中且完整可见', !!bounds);
+      if (process.env.NCKIK_GLASS_PROBE === '1') {
+        const shot = await win.webContents.capturePage(bounds);
+        fs.writeFileSync(path.join(__dirname, '../../.tmp/glass-' + tone + '.png'), shot.toPNG());
+      }
+      await js('closePops(); closeDrawers(); void 0');
+    }
+    await js("$('#probeGlass .pop').hidden = false; $('#probeGlass .pop').style.display = 'block'; void 0");
+    check('隐藏时停止玻璃采样，重新显示后恢复', await js(`(() => {
+      const classes = document.body.classList;
+      const filter = () => getComputedStyle($('#probeGlass .pop')).backdropFilter;
+      classes.add('flow-hidden');
+      const paused = filter() === 'none';
+      classes.remove('flow-hidden');
+      return paused && filter().includes('blur(');
+    })()`));
+    check('省电模式关闭面板及体检窗口的背景滤镜', await js(`(() => {
+      document.body.classList.add('low-motion');
+      return ['#probeGlass .pop', '#health', '#localViews', '#tagMenu', '#tagEditor'].every(s => getComputedStyle($(s)).backdropFilter === 'none')
+        && getComputedStyle($('#health'), '::backdrop').backdropFilter === 'none';
+    })()`));
+  } finally {
+    await js(`(() => {
+      $('#probeGlass').remove();
+      const [glass, tone, low] = ${json(before)};
+      const b = document.body;
+      S.settings.glassStyle = glass;
+      S.settings.theme = tone;
+      applyTheme();
+      b.classList.toggle('low-motion', low);
+    })()`);
+  }
+}
+
+// 可选性能采样，仅比较同一窗口中的帧回调间隔，不推算设备功耗。
+async function probeFlowTiming() {
+  const report = await js(`(async () => {
+    const body = document.body, canvas = $('#flowArtwork canvas'), panel = $('#popPl');
+    const saved = [body.className, body.dataset.glass, canvas.className];
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const result = { width: innerWidth, height: innerHeight, scale: devicePixelRatio, samples: [] };
+    try {
+      const ctx = canvas.getContext('2d');
+      const gradient = ctx.createLinearGradient(0, 0, canvas.width, 0);
+      gradient.addColorStop(0, '#da6855');
+      gradient.addColorStop(1, '#295bb9');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      canvas.classList.add('current');
+      body.dataset.glass = 'liquid';
+      body.classList.add('flow-light');
+      body.classList.remove('flow-static', 'flow-hidden');
+      $('#btnPl').click();
+      for (const low of [false, true]) {
+        body.classList.toggle('low-motion', low);
+        body.classList.add('flow-playing');
+        await wait(350);
+        const animation = canvas.getAnimations().find(a => a.animationName === 'cover-turn');
+        const times = [], start = animation?.currentTime || 0;
+        let last = await frame();
+        for (let i = 0; i < 120; i++) {
+          const now = await frame();
+          times.push(now - last);
+          last = now;
+        }
+        times.sort((a,b) => a-b);
+        const advance = (animation?.currentTime || 0) - start;
+        body.classList.remove('flow-playing');
+        await wait(100);
+        const idle = animation?.currentTime || 0;
+        await wait(400);
+        result.samples.push({ low, p50: times[59], p95: times[113],
+          slow: times.filter(t => t > times[59] * 1.5).length, advance,
+          idleAdvance: (animation?.currentTime || 0) - idle,
+          filter: getComputedStyle(panel).backdropFilter });
+      }
+      return result;
+    } finally {
+      closePops();
+      [body.className, body.dataset.glass, canvas.className] = saved;
+      canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    }
+  })()`);
+  console.log('流光帧间隔', JSON.stringify(report));
+  check('暂停后流光时间线停止，省电时关闭旋转和玻璃滤镜',
+    report.samples.every(s => s.idleAdvance === 0) && report.samples[1].advance === 0 && report.samples[1].filter === 'none');
+}
+
 async function probeLayout() {
+  await probeGlass();
+  if (process.env.NCKIK_FLOW_TIMING === '1') await probeFlowTiming();
   const buttons = await js(`$$('.bar button, .stage button, .ctrl button').map(el => el.id)`);
   check('主界面按钮清单与本地曲库入口符合基线', isDeepStrictEqual(buttons, stageButtons)
     && await js("plSources()[0].name === '本地曲库'"), buttons);
   check('流光使用实际封面，高斯模糊不留暗边，背景覆盖窗口对角线并随播放启停', await js(`(async () => {
     const image = $('#coverImg'), original = image.getAttribute('src');
+    const photo = $('#bgPhotoLayer'), wasHidden = photo.hidden;
     const settings = S.settings.flowingLight, classes = document.body.className;
     try {
       const art = document.createElement('canvas');
@@ -216,9 +364,27 @@ async function probeLayout() {
       const playing = reduced ? style.animationName === 'none'
         : style.animationPlayState === 'running' && style.animationDuration === '90s';
       document.body.classList.remove('flow-playing');
-      return pixel(0)[3] === 255 && pixel(47)[0] > 100 && pixel(47)[0] < 165
-        && canvas.offsetWidth >= Math.hypot(innerWidth, innerHeight) && playing && (reduced || style.animationPlayState === 'paused');
+      const paused = reduced || style.animationPlayState === 'paused';
+      photo.hidden = false;
+      ctx.fillStyle = 'red'; ctx.fillRect(0, 0, 96, 96);
+      image.src = art.toDataURL();
+      await image.decode();
+      refreshFlowArtwork();
+      const deferred = $('#flowArtwork canvas.current') === canvas;
+      photo.hidden = true;
+      const minimized = window.P2.onWinState({ minimized: true });
+      if (minimized) syncFrameVisibility();
+      syncFlowingLight();
+      const held = document.body.classList.contains('flow-hidden') && $('#flowArtwork canvas.current') === canvas;
+      if (window.P2.onWinState({ minimized: false })) syncFrameVisibility();
+      const resumed = $('#flowArtwork canvas.current');
+      const rgba = resumed.getContext('2d').getImageData(48, 48, 1, 1).data;
+      return deferred && held && !document.body.classList.contains('flow-hidden') && resumed !== canvas && rgba[0] > 245 && rgba[1] < 10
+        && pixel(0)[3] === 255 && pixel(47)[0] > 100 && pixel(47)[0] < 165
+        && canvas.offsetWidth >= Math.hypot(innerWidth, innerHeight) && playing && paused;
     } finally {
+      if (window.P2.onWinState({ minimized: false })) syncFrameVisibility();
+      photo.hidden = wasHidden;
       if (original) image.src = original; else image.removeAttribute('src');
       document.body.className = classes;
       S.settings.flowingLight = settings;
@@ -252,13 +418,30 @@ async function probeLayout() {
   await click('#healthScan');
   await expect('离线扫描保留本地歌词，识别缺少封面', "$('#healthStatus').textContent === '已检查 1 首' && $('#healthRows').textContent.includes('缺封面') && !$('#healthRows').textContent.includes('缺歌词')");
   check('匹配要求歌名、歌手和时长一致',await js("Health.score({title:'A',artist:'B',duration:90},{title:'a',artist:'B',duration:92})===90 && Health.score({title:'A',artist:'B',duration:90},{title:'A Live',artist:'B',duration:90})<90"));
+  check('未知歌手不参与批量高分匹配', await js("Health.score({title:'歌',artist:'未知艺人',duration:90},{title:'歌',artist:'未知艺人',duration:90}) < 90"));
+  check('暂停后取消可重新补齐，不改动检查结果', await js(`(async () => {
+    const task = $('#healthBatch').onclick();
+    $('#healthPause').click();
+    $('#healthCancel').click();
+    await task;
+    return $('#healthStatus').textContent.includes('已取消') && !$('#healthBatch').disabled
+      && $('#healthRows').textContent.includes('缺封面');
+  })()`));
+  const requestsBefore = lyricFetchCount;
   const beforeScan = fs.readFileSync(track.path);
   await click('#healthBatch');
   await expect('仅补齐高分候选，封面写入应用缓存', "$('#healthStatus').textContent.includes('已更新 1 首') && !$('#healthRows').textContent.includes('缺封面')");
+  check('已有本地歌词时批量补封面不请求译文', lyricFetchCount === requestsBefore);
   await click('#healthScan');
   await expect('重新扫描识别缓存封面', "$('#healthStatus').textContent === '已检查 1 首' && !$('#healthRows').textContent.includes('缺封面')");
   check('批量匹配不改写音频和歌词', beforeScan.equals(fs.readFileSync(track.path)) &&
     fs.readFileSync(track.path.replace(/\.wav$/, '.lrc'),'utf8') === '[00:00.00]离线测试歌词\n[00:03.00]下一句\n');
+  await click('#healthRows button');
+  await expect('可选择版本预览译文', "$('#healthPreview button') !== null");
+  await click('#healthPreview button');
+  await expect('只有原文的候选不会覆盖已有歌词', "$('#healthPreview').textContent.includes('没有可用') && !$('#healthPreview div button')");
+  await js("$('#healthSource').dispatchEvent(new Event('change'))");
+  check('修改优先音源后清除旧预览', await js("!$('#healthPreview').textContent"));
   await click('#healthClose');
   await click('#localDetail button:nth-child(4)');
   check('从未听过显示测试曲目', await js("$('#localDetail [aria-pressed=true]').textContent === '从未听过' && $('#libCount').textContent === '1 首'"));
@@ -284,6 +467,20 @@ async function probeLayout() {
   check('专辑面板显示当前专辑和可用音轨', await js("$('#artistPanel').open && $('#artistName').textContent === '测试专辑' && $('#artistSongs .artist-row') !== null"));
   await click('#artistClose');
   await click('#btnSet');
+  check('液态设置面板只在外层取样，内部分组不叠色', await js(`(() => {
+    const body = document.body, old = body.dataset.glass, low = body.classList.contains('low-motion');
+    try {
+      body.dataset.glass = 'liquid';
+      body.classList.remove('low-motion');
+      const group = getComputedStyle($('#popSet .group'));
+      return getComputedStyle($('#dSet')).backdropFilter.includes('blur(')
+        && group.backgroundColor === 'rgba(0, 0, 0, 0)' && group.boxShadow === 'none'
+        && group.backdropFilter === 'none';
+    } finally {
+      if (old == null) delete body.dataset.glass; else body.dataset.glass = old;
+      body.classList.toggle('low-motion', low);
+    }
+  })()`));
   check('侧栏九个分区', isDeepStrictEqual(await js("$$('#setNav button[data-sec]').map(el => el.dataset.sec)"), sections));
   for (const id of sections) {
     await click(`#setNav button[data-sec="${id}"]`);
@@ -737,6 +934,22 @@ async function probeRhythm() {
   await expect('恢复原速后回到独占', "S.excl.active && !pbPaused() && audio.playbackRate===1");
   await js('toggleUsbExclusive(false)');
   await expect('切回混音继续真实播放', '!S.excl.active && !audio.paused');
+  await click('#speedSteps button:nth-child(4)');
+  check('倍速期间修改独占偏好不重载当前歌曲', await js(`(async () => {
+    const before = loadSeq;
+    await toggleUsbExclusive(true);
+    return before === loadSeq && !S.excl.active && S.settings.usbExclusive && audio.playbackRate === 1.25;
+  })()`));
+  await click('#speedSteps button:nth-child(3)');
+  await expect('恢复原速采用倍速期间新开启的独占偏好', 'S.excl.active && !pbPaused()');
+  await click('#speedSteps button:nth-child(4)');
+  await expect('再次调速进入混音', '!S.excl.active && !audio.paused');
+  check('倍速期间关闭独占，恢复原速继续混音', await js(`(async () => {
+    const before = loadSeq;
+    await toggleUsbExclusive(false);
+    $('#speedSteps button:nth-child(3)').click();
+    return before === loadSeq && !S.excl.active && !S.settings.usbExclusive && audio.playbackRate === 1;
+  })()`));
 
   const barAlpha = `(() => {
     if (!rhythm.pen) return 0;
@@ -988,6 +1201,33 @@ async function run() {
   await probeBackup();
   await probeCoverTilt();
   await probeRhythm();
+  check('队列滚动后拖动首个可见行，按原下标排序并清除落点', await js(`(async () => {
+    closeDrawers();
+    closePops();
+    S.settings.playlist = Array.from({length:24}, (_, i) => ({ id:'ne:' + (i+10), title:'测试' + i, artist:'测试' }));
+    rebuildQueue();
+    $('#btnPl').click();
+    const body = $('#plBody');
+    const wait = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await wait();
+    body.scrollTop = 4 * PL_ROW_H;
+    await wait();
+    await wait();
+    const row = body.querySelector('[data-i="4"]');
+    const top = body.getBoundingClientRect().top;
+    if (!row || Math.abs(row.getBoundingClientRect().top - top) > 1) return false;
+    const send = (target, type, index) => target.dispatchEvent(new PointerEvent(type, {
+      bubbles:true, pointerId:17, button:0, clientY:top + (index + .5) * PL_ROW_H
+    }));
+    send(row, 'pointerdown', 0);
+    send(window, 'pointermove', 2);
+    const marked = !!body.querySelector('[data-i="6"].pl-drop-after');
+    send(window, 'pointerup', 2);
+    const valid = marked && plItems()[6].id === 'ne:14' && !body.classList.contains('dragging')
+      && !body.querySelector('.pl-drop-after') && getComputedStyle(body).maskImage === 'none';
+    closePops();
+    return valid;
+  })()`));
   await js(`(() => {
     closeDrawers();
     const items = ['甲', '乙', '丙'].map((title,i) => ({ title, artist: '测试', id: 'ne:' + (i+1) }));

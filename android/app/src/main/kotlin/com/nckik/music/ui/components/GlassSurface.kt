@@ -114,6 +114,8 @@ import com.nckik.music.ui.theme.NckikUiTokens
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
+private val LocalGlassPanel = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 private fun NckikUiTokens.fillFor(level: GlassLevel) = when (level) {
     GlassLevel.Subtle -> badgeFill
     GlassLevel.Card -> glassCard
@@ -148,7 +150,8 @@ internal fun Modifier.glassSurface(
     if (shape == tokens.badgeShape && fill == tokens.glassCardStrong) {
         return clip(shape).background(tokens.badgeFill)
     }
-    val base = glassSpec(resolved, tokens.isLiquidGlass)
+    val inset = insetGlass(resolved, tokens.isLiquidGlass, LocalGlassPanel.current)
+    val base = inset ?: glassSpec(resolved, tokens.isLiquidGlass)
     val spec = if (tokens.isLiquidGlass && base.amount > 0.dp &&
         (refractionHeight != null || refractionAmount != null || chromaticAberration != null)
     ) base.copy(
@@ -156,7 +159,11 @@ internal fun Modifier.glassSurface(
         amount = refractionAmount ?: base.amount,
         dispersion = chromaticAberration ?: base.dispersion,
     ) else base
-    return renderGlass(shape, resolved, color, borderWidth, backdrop, spec,
+    // 保留开关、选中态和自定义按钮的语义颜色。
+    val surface = if (inset != null && (color == tokens.glassCard || color == tokens.glassCardStrong)) {
+        color.copy(alpha = color.alpha * .35f)
+    } else color
+    return renderGlass(shape, resolved, surface, borderWidth, if (inset == null) backdrop else null, spec,
         externalShadow = legacyFloating && !tokens.isLiquidGlass)
 }
 
@@ -255,36 +262,51 @@ internal fun GlassSheetHeader(
     }
 }
 
-@Composable
-private fun GlassWindowBlur(level: GlassLevel) {
-    val tokens = LocalNckikTheme.current
-    ApplyDialogWindowBlur(glassSpec(level, tokens.isLiquidGlass).windowBlur(Build.VERSION.SDK_INT, tokens.lowMotion))
+// 系统省电、旧系统或厂商停用跨窗口模糊时，增加底色遮盖，避免背后文字透出。
+internal fun panelFill(fill: Color, blurred: Boolean, dark: Boolean): Color {
+    if (blurred) return fill
+    val floor = if (dark) .92f else .95f
+    return if (fill.alpha >= floor) fill else fill.copy(alpha = floor)
 }
 
 @Composable
-internal fun ApplyDialogWindowBlur(blurRadiusPx: Int) {
-    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
-    val lowMotion = LocalNckikTheme.current.lowMotion
-    if (Build.VERSION.SDK_INT < 31) return
-    DisposableEffect(window, lowMotion, blurRadiusPx) {
+private fun glassWindowFill(level: GlassLevel): Color {
+    val tokens = LocalNckikTheme.current
+    val fill = tokens.fillFor(level)
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val radius = glassSpec(level, tokens.isLiquidGlass).windowBlur(Build.VERSION.SDK_INT, tokens.lowMotion)
+    if (Build.VERSION.SDK_INT < 31 || window == null || radius <= 0) {
+        return panelFill(fill, false, tokens.isDark)
+    }
+    var blurred by remember(window, radius) { mutableStateOf(false) }
+    DisposableEffect(window, radius) {
+        val manager = window.windowManager
+        var active = true
         fun clearBlur() {
             runCatching {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 window.attributes = window.attributes.apply { blurBehindRadius = 0 }
-                window.setBackgroundBlurRadius(0)
             }
         }
-        if (lowMotion || blurRadiusPx <= 0) clearBlur() else {
-            runCatching {
-                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                val attrs = window.attributes
-                attrs.blurBehindRadius = blurRadiusPx
-                window.attributes = attrs
-                window.setBackgroundBlurRadius(minOf(36, blurRadiusPx))
-            }.onFailure { clearBlur() }
+        // 透明窗口只需一次背后模糊，避免再给整块窗口背景叠加第二层。
+        val listener = java.util.function.Consumer<Boolean> { enabled ->
+            if (active) {
+                blurred = enabled && runCatching {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.attributes = window.attributes.apply { blurBehindRadius = radius }
+                }.isSuccess
+                if (!blurred) clearBlur()
+            }
         }
-        onDispose { clearBlur() }
+        runCatching { manager.addCrossWindowBlurEnabledListener(listener) }
+            .onFailure { clearBlur() }
+        onDispose {
+            active = false
+            runCatching { manager.removeCrossWindowBlurEnabledListener(listener) }
+            clearBlur()
+        }
     }
+    return panelFill(fill, blurred, tokens.isDark)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -421,14 +443,14 @@ internal fun GlassModalSheet(
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
-        GlassWindowBlur(GlassLevel.Sheet)
+        val sheetFill = glassWindowFill(GlassLevel.Sheet)
         // 让玻璃延伸至导航栏下方，仅对内容应用安全边距。
         Column(
             Modifier.fillMaxWidth().then(
                 if (handleDragOnly) Modifier.onSizeChanged { height = it.height }
                     .graphicsLayer { translationY = offset.value } else Modifier,
             ).then(blockSheetDrag)
-                .glassSurface(shape, level = GlassLevel.Sheet, backdrop = null)
+                .glassSurface(shape, sheetFill, level = GlassLevel.Sheet, backdrop = null)
                 .windowInsetsPadding(BottomSheetDefaults.windowInsets),
         ) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -450,7 +472,9 @@ internal fun GlassModalSheet(
                     }
                 }
             }
-            content()
+            CompositionLocalProvider(LocalGlassPanel provides tokens.isLiquidGlass, LocalLiquidBackdrop provides null) {
+                content()
+            }
         }
     }
 }
@@ -464,13 +488,13 @@ internal fun GlassDialog(
     com.nckik.music.ui.theme.GlassRegion("popup") {
         val tokens = LocalNckikTheme.current
         Dialog(onDismissRequest = onDismissRequest, properties = properties) {
-            GlassWindowBlur(GlassLevel.Elevated)
+            val dialogFill = glassWindowFill(GlassLevel.Elevated)
             val window = (LocalView.current.parent as? DialogWindowProvider)?.window
             SideEffect { window?.setDimAmount(tokens.glassScrim.alpha) }
-            CompositionLocalProvider(LocalContentColor provides tokens.fg, LocalLiquidBackdrop provides null) {
+            CompositionLocalProvider(LocalContentColor provides tokens.fg, LocalLiquidBackdrop provides null, LocalGlassPanel provides tokens.isLiquidGlass) {
                 Column(
                     Modifier.fillMaxWidth().glassSurface(
-                        tokens.dialogShape, level = GlassLevel.Elevated,
+                        tokens.dialogShape, dialogFill, level = GlassLevel.Elevated,
                     ),
                     content = content,
                 )
@@ -516,7 +540,10 @@ internal fun GlassDropdownMenu(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
-            modifier = Modifier.glassSurface(tokens.controlShape, level = GlassLevel.Elevated, backdrop = null),
+            modifier = Modifier.glassSurface(
+                tokens.controlShape, panelFill(tokens.glassElevated, false, tokens.isDark),
+                level = GlassLevel.Elevated, backdrop = null,
+            ),
             shape = tokens.controlShape,
             containerColor = Color.Transparent,
             shadowElevation = 0.dp,

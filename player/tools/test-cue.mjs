@@ -80,9 +80,57 @@ async function verifyPlaybackClock(track) {
     pbSeek(2.25);
     assert.equal(pbTime(), 2.25);
     assert.equal(audio.currentTime, bounds.start);
+    const pending = [];
+    window.api.exclSeek = () => new Promise(resolve => pending.push(resolve));
+    pbSeek(1);
+    pbSeek(2);
+    pending[1]({ok:true, pos:2.01});
+    await Promise.resolve();
+    pending[0]({ok:true, pos:1});
+    await Promise.resolve();
+    assert.equal(pbTime(), 2.01);
+    pbSeek(1);
+    loadSeq++;
+    S.excl.pos = 0;
+    pending[2]({ok:true, pos:1});
+    await Promise.resolve();
+    assert.equal(pbTime(), 0);
   })()`, ctx);
   assert.deepEqual(seeks, [2.25]);
 }
+
+// 用可控时钟覆盖实时时钟难以精确命中的 400 毫秒边界。
+async function verifyPracticeRange() {
+  const elements = new Map();
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, { style: {}, append() {}, addEventListener() {} });
+    return elements.get(id);
+  }
+  let time = 1;
+  const seek = [];
+  const context = createContext({
+    window: {}, $: element, document: { createElement: () => ({ setAttribute() {} }) },
+    pbDuration: () => 3, pbTime: () => time, pbSeek: value => seek.push(value),
+    cancelCrossfade() {}, clearGaplessQueue() {}, onTransport() {}, clearInterval() {}, setInterval() {}
+  });
+  runInContext(await readFile(new URL('../renderer/modules/practice.js', import.meta.url), 'utf8'), context);
+  element('#markA').onclick();
+  time = 1.399;
+  element('#markB').onclick();
+  assert.deepEqual(seek, []);
+  time = 1.4;
+  element('#markB').onclick();
+  assert.deepEqual(seek, [1]);
+  context.window.Practice.reset();
+  time = 2.601;
+  element('#markA').onclick();
+  assert.equal(context.window.Practice.busy(), false);
+  time = 2.6;
+  element('#markA').onclick();
+  assert.equal(context.window.Practice.busy(), true);
+}
+
+await verifyPracticeRange();
 
 const dir = await mkdtemp(join(tmpdir(), 'nckik-cue-'));
 try {
