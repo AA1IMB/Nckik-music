@@ -174,6 +174,7 @@ private enum class Category(val label: String, val icon: ImageVector) {
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SettingsSheet(
+    coverAccent: String?,
     onResetRadio: () -> Unit,
     progress: com.nckik.music.audio.LoudnessScanProgress,
     scanGain: (Boolean) -> Unit,
@@ -260,7 +261,7 @@ fun SettingsSheet(
                                 )
                             }
                             Category.Playback, Category.Audio, Category.Lyrics -> {
-                                PlaybackSettings(requireNotNull(category), onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
+                                PlaybackSettings(coverAccent, requireNotNull(category), onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
                                 if (category == Category.Audio) UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
                             }
                             Category.Storage -> {
@@ -783,6 +784,7 @@ internal fun DeviceProfileSettings(settings: AppSettingsState, onUpdate: ((AppSe
 
 @Composable
 private fun PlaybackSettings(
+    coverAccent: String?,
     page: Category,
     onResetRadio: () -> Unit,
     progress: com.nckik.music.audio.LoudnessScanProgress,
@@ -910,6 +912,32 @@ private fun PlaybackSettings(
             }
             SettingSlider("行间距", settings.lyricSpacing.toDouble(), 70f..160f, "%.0f%%", steps = 17) { value ->
                 onUpdate { it.copy(lyricSpacing = value.toInt()) }
+            }
+        }
+        GlassSection("填充颜色") {
+            val fromCover = settings.lyricFill == "cover"
+            var manualFill by rememberSaveable { mutableStateOf("") }
+            val ink = LocalNckikTheme.current.fg
+            val tint = com.nckik.music.ui.components.lyricFillColor(settings.lyricFill, coverAccent, ink)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                Text("已唱部分", color = tint, style = MaterialTheme.typography.titleMedium)
+                Text(" · 未唱部分", color = ink.copy(alpha = .55f), style = MaterialTheme.typography.titleMedium)
+            }
+            SwitchRow("跟随封面", fromCover) { enabled ->
+                if (enabled) manualFill = settings.lyricFill
+                val next = if (enabled) "cover" else manualFill
+                onUpdate { it.copy(lyricFill = next) }
+            }
+            if (!fromCover) {
+                DesktopLyricColorField("已唱部分", settings.lyricFill,
+                    listOf("" to "默认") + sungColorPresets.drop(1), ink) { color ->
+                    onUpdate { it.copy(lyricFill = color) }
+                }
+            }
+        }
+        GlassSection("通知栏歌词", "锁屏时也可能显示歌词") {
+            SwitchRow("在歌名位置显示歌词", settings.notificationLyrics) { enabled ->
+                onUpdate { it.copy(notificationLyrics = enabled) }
             }
         }
         GlassSection("歌词匹配") {
@@ -1083,13 +1111,21 @@ private fun UpdateSettings(update: AppUpdateUiState, actions: AppUpdateActions) 
                         val label = release.version.toString() + if (isPrerelease) "（预发布）" else ""
                         GlassBadge("发现新版本 $label", tinted = true)
                         val size = release.apk.sizeBytes.takeIf { it > 0 }?.let(::updateFileSize) ?: "未知"
-                        Text("APK 大小 $size", color = tokens.ctl)
+                        Text("安装包大小 $size", color = tokens.ctl)
                         if (release.notes.isNotBlank()) {
-                            Text(release.notes, maxLines = 6, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            androidx.compose.runtime.key(label) {
+                                val height = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+                                Text(
+                                    release.notes,
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = height * .36f)
+                                        .verticalScroll(rememberScrollState()),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                             GlassButton(onClick = actions.onDownload) { Text("下载并安装") }
-                            GlassTextButton(onClick = { actions.onOpenUrl(release.apk.url) }) { Text("浏览器下载") }
+                            GlassTextButton(onClick = { actions.onOpenUrl(release.apk.url) }) { Text("用浏览器下载") }
                         }
                     }
                 }

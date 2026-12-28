@@ -478,17 +478,17 @@ function updRender() {
     stEl.textContent = '正在检查…';
     subEl.textContent = '';
   } else if (upd.status === 'latest') {
-    stEl.textContent = '已是最新';
+    stEl.textContent = '已是最新版本';
     stEl.classList.add('ok');
     subEl.textContent = info ? `当前版本 v${info.currentVersion}` : '';
   } else if (upd.status === 'available') {
-    stEl.textContent = info ? `发现 v${info.latestVersion}` : '发现新版本';
+    stEl.textContent = info ? `发现新版本 v${info.latestVersion}` : '发现新版本';
     stEl.classList.add('new');
     if (info && info.asset) {
       const sz = info.asset.size ? ` · ${fmtBytes(info.asset.size)}` : '';
       subEl.textContent = `当前 v${info.currentVersion} → v${info.latestVersion}（${info.asset.name}${sz}）`;
     } else if (info) {
-      subEl.textContent = `当前 v${info.currentVersion} → v${info.latestVersion}（发布页暂未附带安装包）`;
+      subEl.textContent = `当前 v${info.currentVersion} → v${info.latestVersion}（暂未提供安装包）`;
     }
   } else if (upd.status === 'downloading') {
     stEl.textContent = `${upd.percent}%`;
@@ -501,7 +501,7 @@ function updRender() {
       ? `v${info.latestVersion} 安装包已下载`
       : '更新包已下载';
   } else if (upd.status === 'error') {
-    stEl.textContent = '检查失败';
+    stEl.textContent = hasNew ? '更新失败' : '检查失败';
     stEl.classList.add('err');
     subEl.textContent = upd.err || '检查更新时出现错误';
   }
@@ -509,7 +509,10 @@ function updRender() {
   if (notesEl) {
     const showNotes = !!(info && info.hasUpdate && info.notes);
     notesEl.hidden = !showNotes;
-    if (showNotes) notesEl.textContent = info.notes;
+    if (showNotes && notesEl.textContent !== info.notes) {
+      notesEl.textContent = info.notes;
+      notesEl.scrollTop = 0;
+    }
   }
 
   if (progEl && barEl && ptxtEl) {
@@ -549,6 +552,8 @@ async function updCheck({ silent = false } = {}) {
   if (!window.api || !window.api.updCheck) return null;
   if (silent && upd.status !== 'idle') return null;
   if (upd.status === 'checking' || upd.status === 'downloading') return null;
+  const ready = upd.status === 'downloaded' && upd.filePath ? upd.info : null;
+  upd.info = null;
   upd.status = 'checking';
   upd.err = '';
   updRender();
@@ -569,7 +574,9 @@ async function updCheck({ silent = false } = {}) {
     }
     upd.info = res;
     if (res.hasUpdate) {
-      if (upd.filePath && upd.status === 'downloaded') {
+      if (ready?.asset?.url && ready.latestVersion === res.latestVersion
+          && ready.asset.url === res.asset?.url && ready.asset.size === res.asset.size
+          && ready.asset.name === res.asset.name && ready.asset.digest === res.asset.digest) {
         upd.status = 'downloaded';
       } else {
         upd.status = 'available';

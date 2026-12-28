@@ -1329,8 +1329,10 @@ body.rhy-bars:not(.rhy-bars-backdrop) .app.no-lyr .meta { max-width: 100%; }
 #updState.ok { color: #46c489; }
 #updState.new { color: var(--ac); font-weight: 600; }
 #updState.err { color: #ef7d6b; }
+.upd-notes:focus-visible { outline: 2px solid var(--fg2); outline-offset: 2px; }
 .upd-notes {
-  max-height: 112px; overflow-y: auto;
+  max-height: clamp(112px, 32vh, 320px); overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 8px 10px; border-radius: var(--r-md);
   background: var(--inset); border: 1px solid var(--border-subtle);
   font-size: var(--fs-sm); line-height: 1.55; color: var(--fg2);

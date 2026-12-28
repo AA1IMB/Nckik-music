@@ -630,10 +630,10 @@ class PlaybackController(
 
     private fun updateAssets(track: LocalTrack?) {
         if (track == null) return
-        val desktop = settings.desktopLyrics.enabled
-        val loadLyricsNow = shouldLoadLyrics(uiVisible, desktop, mutableState.value.isPlaying)
+        val backgroundLyrics = settings.desktopLyrics.enabled || settings.notificationLyrics
+        val loadLyricsNow = shouldLoadLyrics(uiVisible, backgroundLyrics, mutableState.value.isPlaying)
         // 开启悬浮窗后，暂停或短暂缓冲时让在途请求完成。完成的任务也标记本曲已尝试过。
-        if (!uiVisible && !desktop && lyricJob?.isActive == true) {
+        if (!uiVisible && !backgroundLyrics && lyricJob?.isActive == true) {
             lyricJob?.cancel()
             lyricJob = null
         }
@@ -650,7 +650,7 @@ class PlaybackController(
             }
         }
         if (track.id.isPrivateTrack) return
-        if (!uiVisible && (!desktop || settings.customTheme.accentMode != "cover")) {
+        if (!uiVisible && (!settings.desktopLyrics.enabled || settings.customTheme.accentMode != "cover")) {
             // 失败的远端封面仅在下次进入前台或切歌后重试，普通播放事件不会重复请求。
             if (coverJob?.isActive == true || (mutableState.value.cover == null && !track.coverUrl.isNullOrBlank())) {
                 coverJob?.cancel()

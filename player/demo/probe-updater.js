@@ -104,7 +104,7 @@ const server = http.createServer((req, res) => {
     <link rel="alternate" type="text/html" href="http://127.0.0.1:${port}/AA1IMB/Nckik-music/releases/tag/${nextTag}"/>
     <title>${nextTag} 任务栏缩略图控播与自动更新</title>
     <updated>2026-11-24T09:00:00Z</updated>
-    <content type="html">&lt;p&gt;1. 新增任务栏缩略图控播&lt;br/&gt;2. 新增应用内检查与更新&lt;/p&gt;</content>
+    <content type="html">&lt;p&gt;1. 新增任务栏缩略图控播&lt;br/&gt;2. 新增应用内检查与更新${"&lt;br/&gt;长文本滚动检查".repeat(45)}&lt;br/&gt;最后一行&lt;/p&gt;</content>
   </entry>
 </feed>`);
     return;
@@ -205,7 +205,7 @@ app.on('browser-window-created', (_e, w) => {
   log('\n=== 3. 检查更新：已是最新（API 返回 v0.94 / 0.9.4） ===');
   mode = 'same';
   await js(`document.querySelector('#btnUpdCheck').click(); 0`);
-  await waitFor(() => js(`document.querySelector('#updState')?.textContent === '已是最新'`), 6000);
+  await waitFor(() => js(`document.querySelector('#updState')?.textContent === '已是最新版本'`), 6000);
   const stSame = await js(`({
     state: document.querySelector('#updState')?.textContent,
     sub: document.querySelector('#updSub')?.textContent,
@@ -213,13 +213,17 @@ app.on('browser-window-created', (_e, w) => {
     dot: document.querySelector('#btnSet')?.classList.contains('has-upd')
   })`);
   log('  same:', JSON.stringify(stSame));
-  ok('显示已是最新', stSame.state === '已是最新', stSame.sub);
+  ok('显示已是最新', stSame.state === '已是最新版本', stSame.sub);
   ok('无更新时隐藏下载按钮且不显示红点', stSame.actHidden === true && stSame.dot === false);
 
   log(`\n=== 4. 检查更新：API 403 限流 → Atom + expanded_assets 回退发现 v${nextVer} ===`);
   mode = 'atom_new';
   await js(`document.querySelector('#btnUpdCheck').click(); 0`);
   await waitFor(() => js(`document.querySelector('#updState')?.textContent.includes(${JSON.stringify(nextVer)})`), 6000);
+  ok('更新内容可用键盘聚焦且长文保留末行', await js(`(() => {
+    const notes = document.querySelector('#updNotes');
+    return notes.tabIndex === 0 && getComputedStyle(notes).overflowY === 'auto' && notes.textContent.includes('最后一行');
+  })()`));
   const stNew = await js(`({
     state: document.querySelector('#updState')?.textContent,
     sub: document.querySelector('#updSub')?.textContent,
@@ -232,7 +236,7 @@ app.on('browser-window-created', (_e, w) => {
   })`);
   log('  new:', JSON.stringify(stNew));
   ok('API 403 时自动回退到 atom 解析', stNew.source === 'atom', String(stNew.source));
-  ok(`状态显示发现 v${nextVer}`, stNew.state === `发现 v${nextVer}`, stNew.state);
+  ok(`状态显示发现 v${nextVer}`, stNew.state === `发现新版本 v${nextVer}`, stNew.state);
   ok('显示更新说明内容', !stNew.notesHidden && stNew.notes.includes('缩略图控播'), stNew.notes);
   ok('展示「下载更新」按钮且设置图标出现提醒红点', !stNew.actHidden && stNew.actText === '下载更新' && stNew.dot === true);
 
@@ -249,6 +253,9 @@ app.on('browser-window-created', (_e, w) => {
   ok('下载完成状态变为「已就绪」', stDl.state === '已就绪');
   ok('按钮切换为「立即安装」且进度条 100%', stDl.actText === '立即安装' && stDl.barW === '100%');
   ok('下载文件落盘在 updates 目录且大小匹配', fs.existsSync(stDl.filePath) && fs.statSync(stDl.filePath).size === fakeExe.length, stDl.filePath);
+
+  await js("updCheck().then(() => true)");
+  ok('重新检查同一版本仍可直接安装', await js("upd.status === 'downloaded' && !!upd.filePath && !$('#btnUpdAction').hidden"));
 
   // 点击立即安装（dry-run）
   const instRes = await js(`window.api.updInstall({ filePath: upd.filePath })`);

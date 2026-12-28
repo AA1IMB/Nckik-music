@@ -1,3 +1,3 @@
 package com.nckik.music.core
 
-const val CORE_ALGO_VERSION = "2.8.0"
+const val CORE_ALGO_VERSION = "2.9.0"

@@ -63,6 +63,16 @@ import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.CommandButton
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import androidx.media3.session.SessionError
+import com.nckik.music.data.toTrackReference
+import com.nckik.music.data.userListsRevision
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -311,6 +321,55 @@ class PlaybackService : MediaSessionService() {
     private val skipGuard = UnplayableSkipGuard()
     private lateinit var desktopLyricOverlay: DesktopLyricOverlay
     private var desktopTrackId: String? = null
+    private var cardLines = emptyList<LyricLine>()
+    private var cardOffset = 0.0
+    private var cardLine: String? = null
+    private var cardJob: Job? = null
+    private var favoriteIds = emptySet<String>()
+    private var lastButtons: Pair<Boolean, Boolean>? = null
+    private val heart = SessionCommand("com.nckik.music.HEART", Bundle.EMPTY)
+    private val overlay = SessionCommand("com.nckik.music.OVERLAY", Bundle.EMPTY)
+
+    private fun refreshButtons() {
+        val media = session ?: return
+        val liked = currentTrack()?.id in favoriteIds
+        val enabled = desktopLyricConfigState.value?.enabled == true
+        if (lastButtons == (liked to enabled)) return
+        lastButtons = liked to enabled
+        media.setCustomLayout(listOf(
+            CommandButton.Builder(if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+                .setDisplayName(if (liked) "取消喜欢" else "喜欢").setSessionCommand(heart).build(),
+            CommandButton.Builder(if (enabled) CommandButton.ICON_SUBTITLES_OFF else CommandButton.ICON_SUBTITLES)
+                .setDisplayName(if (enabled) "关闭桌面歌词" else "开启桌面歌词").setSessionCommand(overlay).build(),
+        ))
+    }
+
+    private fun refreshCard() {
+        refreshButtons()
+        val running = settings.notificationLyrics && player.isPlaying && cardLines.isNotEmpty()
+        val line = if (running) notificationLine(cardLines, desktopPositionSec(), cardOffset, true) else null
+        if (line != cardLine) {
+            cardLine = line
+            val metadata = controls.mediaMetadata
+            val events = Player.Events(androidx.media3.common.FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
+            for (listener in controlListeners) {
+                listener.onMediaMetadataChanged(metadata)
+                listener.onEvents(controls, events)
+            }
+        }
+        if (!running) {
+            cardJob?.cancel()
+            cardJob = null
+        } else if (cardJob == null) {
+            cardJob = scope.launch {
+                while (isActive) {
+                    delay(180)
+                    refreshCard()
+                }
+            }
+        }
+    }
+
     private val historyWrites = Channel<LocalTrack>(Channel.UNLIMITED)
     private var recordedTrack: LocalTrack? = null
     private class StatsSession(
@@ -339,6 +398,14 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // 旧系统的通知模板默认只读 title 和 artist，单独映射展示字段。
+        setMediaNotificationProvider(object : androidx.media3.session.DefaultMediaNotificationProvider(this) {
+            override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? =
+                metadata.displayTitle ?: super.getNotificationContentTitle(metadata)
+
+            override fun getNotificationContentText(metadata: MediaMetadata): CharSequence? =
+                metadata.subtitle ?: super.getNotificationContentText(metadata)
+        })
         preferences = AppPreferencesStore(applicationContext)
         val savedSettings = preferences.loadSettings()
         settings = savedSettings
@@ -631,6 +698,16 @@ class PlaybackService : MediaSessionService() {
             .setCallback(SessionCallback())
             .build()
         activeService = this
+        refreshButtons()
+        scope.launch {
+            userListsRevision.collect {
+                favoriteIds = withContext(Dispatchers.IO) {
+                    val rows = preferences.loadUserLists()["favorites"] as? JsonArray
+                    rows.orEmpty().mapNotNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.content }.toSet()
+                }
+                refreshButtons()
+            }
+        }
         // 媒体路由切换不一定触发设备增删回调。
         scope.launch {
             while (isActive) {
@@ -754,6 +831,13 @@ class PlaybackService : MediaSessionService() {
 
     private val controls by lazy {
         object : androidx.media3.common.ForwardingPlayer(player) {
+            // 只修改会话展示信息，保留播放器曲名、队列和统计标识。
+            override fun getMediaMetadata(): MediaMetadata {
+                val original = super.getMediaMetadata()
+                val line = cardLine?.takeIf { currentTrack()?.id == desktopTrackId } ?: return original
+                val subtitle = listOfNotNull(original.title, original.artist).joinToString(" · ")
+                return original.buildUpon().setDisplayTitle(line).setSubtitle(subtitle).build()
+            }
             override fun addListener(listener: Player.Listener) {
                 controlListeners.add(listener)
                 super.addListener(listener)
@@ -847,11 +931,13 @@ class PlaybackService : MediaSessionService() {
         val track = currentTrack()
         if (track?.id != desktopTrackId) {
             desktopTrackId = track?.id
+            cardLines = emptyList()
             desktopLyricOverlay.updateTrack(
                 emptyList(), track?.startSec ?: 0.0, track?.durationSec ?: 0.0, 0.0, track?.title.orEmpty(),
             )
         }
         desktopLyricOverlay.updatePlayback(player.isPlaying, desktopPositionSec())
+        refreshCard()
     }
 
     private fun changeDesktopLyrics(transform: (DesktopLyricConfig) -> DesktopLyricConfig) {
@@ -1257,12 +1343,46 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            if (session.isMediaNotificationController(controller)) {
+                val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(heart).add(overlay).build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(commands).build()
+            }
             if (isAppController(controller)) return super.onConnect(session, controller)
             // 系统媒体控件保留传输控制，曲库条目仅由应用内控制器设置。
             val commands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                 .removeAll(Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS, Player.COMMAND_SET_VOLUME)
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailablePlayerCommands(commands).build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession, controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand, args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (!session.isMediaNotificationController(controller)) {
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            when (customCommand) {
+                heart -> {
+                    val track = currentTrack() ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                    scope.launch {
+                        runCatching { withContext(Dispatchers.IO) { preferences.toggleFavorite(track.toTrackReference(), false) } }
+                            .onSuccess { historyRevision.value++ }
+                            .onFailure { android.widget.Toast.makeText(this@PlaybackService, "保存红心失败，请重试", android.widget.Toast.LENGTH_SHORT).show() }
+                    }
+                }
+                overlay -> {
+                    if (desktopLyricConfigState.value?.enabled != true && !android.provider.Settings.canDrawOverlays(this@PlaybackService)) {
+                        android.widget.Toast.makeText(this@PlaybackService, "请在系统设置中允许本应用显示悬浮窗", android.widget.Toast.LENGTH_LONG).show()
+                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                    }
+                    changeDesktopLyrics { it.copy(enabled = !it.enabled) }
+                }
+                else -> return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
         override fun onAddMediaItems(
@@ -1346,6 +1466,7 @@ class PlaybackService : MediaSessionService() {
                 if (finishPause) service.player.pause()
             }
             service.settings = next
+            service.refreshCard()
             sceneSettings.value = null
             if (!old.deviceProfilesEnabled && next.deviceProfilesEnabled) {
                 service.scene = null
@@ -1538,6 +1659,7 @@ class PlaybackService : MediaSessionService() {
             val next = config.normalized()
             desktopLyricConfigState.value = next
             activeService?.desktopLyricOverlay?.updateConfig(next)
+            activeService?.refreshButtons()
         }
 
         @MainThread
@@ -1549,6 +1671,8 @@ class PlaybackService : MediaSessionService() {
             // 控制器与服务的切歌回调可能交错，旧曲目的异步结果不得覆盖新标题。
             if (trackId != service.currentTrack()?.id) return
             service.desktopTrackId = trackId
+            service.cardLines = lines
+            service.cardOffset = offsetSec
             service.desktopLyricOverlay.updateTrack(lines, clipStartSec, durationSec, offsetSec, fallbackTitle)
             service.syncDesktopPlayback()
         }

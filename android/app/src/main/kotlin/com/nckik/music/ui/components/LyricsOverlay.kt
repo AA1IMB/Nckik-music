@@ -210,6 +210,7 @@ fun LyricsStream(
     lyricScale: Float = 1f,
     lyricSpacing: Float = 1f,
     lyricSpeed: Int = 100,
+    fill: Color = ink,
 ) {
     if (lines.isEmpty()) {
         Box(
@@ -466,7 +467,7 @@ fun LyricsStream(
                         .padding(vertical = NckikSpacing.sm * lyricSpacing),
                     verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
                 ) {
-                    LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, lyricStyle, highlight, opacity)
+                    LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, fill, lyricStyle, highlight, opacity)
                     line.roma?.takeIf { showRoma && it.isNotBlank() && (!showTranslation || it != line.tr) }?.let {
                         Text(it, color = ink.copy(alpha = .72f), style = translationStyle)
                     }
@@ -546,6 +547,7 @@ private fun LyricText(
     nextTime: Double,
     lowMotion: Boolean,
     ink: Color,
+    fill: Color,
     style: TextStyle,
     highlight: State<Float>,
     rowOpacity: State<Float>,
@@ -565,7 +567,11 @@ private fun LyricText(
             if (!selected && h <= HighlightThreshold) return@drawWithContent
             val progress = wipe.drawProgress(if (selected) clock.positionFor(slot) else null, nextTime)
             val unsungAlpha = lyricUnsungAlpha(h, rowOpacity.value)
-            if (unsungAlpha == 1f || progress >= line.text.length) return@drawWithContent
+            if (progress >= line.text.length) {
+                if (selected && fill != ink) drawRect(fill, blendMode = BlendMode.SrcAtop)
+                return@drawWithContent
+            }
+            if (unsungAlpha == 1f && fill == ink) return@drawWithContent
             if (progress <= 0f) {
                 drawRect(Color.Black.copy(alpha = unsungAlpha), blendMode = BlendMode.DstIn)
                 return@drawWithContent
@@ -575,6 +581,19 @@ private fun LyricText(
             val top = band?.top?.coerceIn(0f, size.height) ?: 0f
             val bottom = band?.bottom?.coerceIn(top, size.height) ?: size.height
             val edge = band?.edgeAt(progress) ?: lyricMaskEdge(0f, size.width, progress / line.text.length, rtl = false)
+            if (selected && fill != ink) {
+                // 在现有文字蒙版内着色，保留未唱部分和译文的原色。
+                if (top > 0f) drawRect(fill, size = Size(size.width, top), blendMode = BlendMode.SrcAtop)
+                val clear = fill.copy(alpha = 0f)
+                drawRect(
+                    Brush.horizontalGradient(
+                        if (band?.rtl == true) listOf(clear, fill) else listOf(fill, clear),
+                        startX = edge - LyricFeatherPx, endX = edge + LyricFeatherPx,
+                    ),
+                    topLeft = Offset(0f, top), size = Size(size.width, bottom - top),
+                    blendMode = BlendMode.SrcAtop,
+                )
+            }
             drawLyricGradient(top, bottom, edge, band?.rtl == true, 1f, unsungAlpha)
             if (bottom < size.height) {
                 drawRect(

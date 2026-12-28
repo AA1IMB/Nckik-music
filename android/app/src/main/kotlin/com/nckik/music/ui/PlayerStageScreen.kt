@@ -69,14 +69,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
@@ -443,6 +441,7 @@ fun PlayerStageScreen(
         val appUpdateState by viewModel.appUpdateState.collectAsState()
         stageState.SaveableStateProvider("settings") {
             SettingsSheet(
+                coverAccent = playback.coverAccent,
                 onResetRadio = viewModel.radio::resetHistory,
                 progress = viewModel.loudnessProgress.collectAsState().value,
                 scanGain = { viewModel.scanLoudness(missingOnly = it) },
@@ -686,6 +685,10 @@ private fun MorphingStage(
         targetAccent, if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs),
         label = "专辑环境色",
     )
+    val lyricFill by animateColorAsState(
+        com.nckik.music.ui.components.lyricFillColor(state.settings.lyricFill, playback.coverAccent, ink),
+        if (lowMotion) snap() else tween(360), label = "歌词填充色",
+    )
     val collapse by rememberUpdatedState(onCollapse)
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -854,6 +857,7 @@ private fun MorphingStage(
                                 lyricScale = state.settings.lyricScale / 100f,
                                 lyricSpacing = state.settings.lyricSpacing / 100f,
                                 lyricSpeed = state.settings.lyricSpeed,
+                                fill = lyricFill,
                                 positionSec = playback.lyricPositionSec,
                                 trackId = trackId,
                                 seekRevision = seekRevision,
@@ -966,6 +970,7 @@ private fun MorphingStage(
                     lyricScale = state.settings.lyricScale / 100f,
                     lyricSpacing = state.settings.lyricSpacing / 100f,
                     lyricSpeed = state.settings.lyricSpeed,
+                    fill = lyricFill,
                     positionSec = playback.lyricPositionSec,
                     trackId = trackId,
                     seekRevision = seekRevision,
@@ -988,21 +993,6 @@ private fun MorphingStage(
                         .then(lyricsBlur),
                 )
             }
-        }
-
-        if (!lowMotion && transition > 0f) {
-            val curtainWidth = maxWidth * .36f
-            val curtainCenter = lerp(maxWidth * 1.15f, maxWidth * -.15f, lyricsProgress)
-            val curtainBlur = if (canBlur) Modifier.blur(18.dp, BlurredEdgeTreatment.Unbounded) else Modifier
-            Box(
-                Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(x = curtainCenter - curtainWidth / 2)
-                    .width(curtainWidth).fillMaxHeight().then(curtainBlur)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color.Transparent, tokens.panel.copy(alpha = .28f * transition), Color.Transparent),
-                        ),
-                    ),
-            )
         }
 
         StageCover(

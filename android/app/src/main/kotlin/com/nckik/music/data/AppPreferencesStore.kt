@@ -35,6 +35,8 @@ typealias UserLists = JsonObject
 // 共享核心 PlaylistCodec 已原生支持 glassStyle / hires / lyricBindings，无需额外旁路补丁。
 internal fun decodeAndroidBackup(text: String): JsonObject = PlaylistCodec.decodeBackup(text)
 
+internal val userListsRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
 /** 读写包含阻塞 I/O，请在后台线程调用。 */
 class AppPreferencesStore internal constructor(private val directory: File) {
     constructor(context: Context) : this(context.filesDir)
@@ -82,6 +84,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
 
     fun saveUserLists(lists: UserLists) = synchronized(lock) {
         write(USER_LISTS, JsonObject.serializer(), PlaylistCodec.normalizeUserLists(lists))
+        userListsRevision.value++
     }
 
     internal fun mergeCollection(data: JsonObject): UserLists = synchronized(lock) {
@@ -175,6 +178,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             JsonObject(lists + mapOf(key to JsonArray(after), "updatedAt" to now)),
         )
         write(USER_LISTS, JsonObject.serializer(), updated)
+        userListsRevision.value++
         updated
     }
 
