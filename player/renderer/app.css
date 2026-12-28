@@ -1749,6 +1749,11 @@ body.mini .mini-shell { display: flex; }
 .server-fields, #lanStreamPair { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .server-fields > .vin { flex: 1 1 0; width: 0; min-width: 0; }
 .server-fields:has(> [hidden] + [hidden]) { display: none; }
+#lanStreamPair { flex-wrap: wrap; }
+#lanStreamPair #lanStreamUrl { flex: 1 1 160px; }
+#lanTrustedDevices { flex-basis: 100%; min-width: 0; }
+#lanTrustedDevices .line { gap: 8px; flex-wrap: wrap; }
+#lanTrustedDevices span { flex: 1 1 130px; overflow-wrap: anywhere; }
 #lanStreamQr { flex: 0 0 148px; background: white; border-radius: var(--r-sm); }
 #lanStreamQr svg { display: block; width: 100%; }
 #lanStreamUrl { min-width: 0; overflow-wrap: anywhere; user-select: text; font-size: var(--fs-xs); }

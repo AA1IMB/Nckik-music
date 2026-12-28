@@ -35,6 +35,13 @@ class NotificationLyricsTest {
         assertEquals("第一句", notificationLine(lines, 2.0, 0.0, true))
     }
 
+    @Test fun metadataFollowsOnlyCurrentSong() {
+        assertEquals(CardCaption("当前句", "歌名 · 歌手"), cardCaption("当前句", "a", "a", "歌名", "歌手"))
+        assertNull(cardCaption("上一首", "a", "b", "歌名", "歌手"))
+        assertNull(cardCaption(null, "b", "b", "歌名", "歌手"))
+        assertNull(notificationLine(listOf(LyricLine(0.0, "纯文本\n第二行")), 1.0, 0.0, true))
+    }
+
     @Test fun defaultsAndRestore() {
         val old = Json.decodeFromString<AppSettingsState>("{}")
         assertFalse(old.notificationLyrics)

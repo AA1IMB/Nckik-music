@@ -154,6 +154,7 @@ async function readTrack(file, withCover = false, stat = null, { preciseDuration
     out.bitsPerSample = out.bitDepth;
     out.year = c.year || null;
     out.trackNumber = c.track?.no || null;
+    out.discNumber = c.disk?.no || null;
     out.albumArtist = c.albumartist || '';
     out.bitrate = meta.format?.bitrate || 0;
     out.lossless = !!meta.format?.lossless;

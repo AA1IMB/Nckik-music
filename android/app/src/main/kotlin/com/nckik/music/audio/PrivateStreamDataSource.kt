@@ -8,8 +8,6 @@ import com.nckik.music.sources.ResolvedStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.Proxy
-import java.net.URL
 
 // 私有请求禁止重定向，避免跨主机转发认证头。对播放器始终只暴露原始曲目标识。
 @UnstableApi
@@ -42,7 +40,7 @@ internal class PrivateStreamTransport : java.io.Closeable {
 
     fun open(stream: ResolvedStream, position: Long, length: Long): Long {
         try {
-            val http = URL(stream.url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            val http = com.nckik.music.data.LanSecure.open(stream.url, stream.lanPin)
             connection = http
             http.instanceFollowRedirects = false
             http.useCaches = false

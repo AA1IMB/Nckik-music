@@ -1170,14 +1170,46 @@ function bindLanStream() {
   api.onLanStreamCommand(lanRequest);
   const hosts = $('#selLanStreamHost'), state = $('#lanStreamState');
   const toggle = $('#btnLanStreamToggle'), rotate = $('#btnLanStreamRotate');
+  const offline = $('#lanOfflineAllowed');
+  const secure = $('#lanSecure');
+  const devices = $('#lanTrustedDevices');
+  let deviceSnapshot = '';
+  function renderDevices(status) {
+    const snapshot = JSON.stringify([status.secure, status.trustedDevices, status.pairUrl, status.expired, status.allowOffline]);
+    if (snapshot === deviceSnapshot) return;
+    deviceSnapshot = snapshot;
+    devices.replaceChildren();
+    $('#lanStreamQr').hidden = !status.qrSvg;
+    $('#lanStreamQr').innerHTML = status.qrSvg;
+    $('#lanStreamUrl').textContent = status.expired ? '配对码已过期，请刷新。' : status.pairUrl || (status.secure ? '已配对。添加其他手机请刷新配对码。' : '');
+    for (const device of status.trustedDevices || []) {
+      const row = document.createElement('div');
+      row.className = 'line';
+      const label = document.createElement('span');
+      label.textContent = device.name + ' · ' + new Date(device.savedAt).toLocaleString();
+      const button = document.createElement('button');
+      button.className = 'ghost';
+      button.textContent = '撤销授权';
+      button.onclick = () => refresh(() => api.lanStreamRevoke(device.id));
+      const permission = document.createElement('button');
+      permission.className = 'ghost';
+      permission.disabled = !status.allowOffline;
+      permission.textContent = !status.allowOffline ? '保存已关闭' : device.offline ? '禁止保存' : '允许保存';
+      permission.onclick = () => refresh(() => api.lanStreamAllowDevice({ id: device.id, enabled: !device.offline }));
+      row.append(label, permission, button);
+      devices.append(row);
+    }
+  }
   let running = false, busy = false;
   async function refresh(action) {
     if (busy) return;
     busy = true;
-    toggle.disabled = rotate.disabled = true;
+    offline.disabled = toggle.disabled = rotate.disabled = true;
     try {
       const status = await (action ? action() : api.lanStreamStatus());
       running = status.running;
+      if (running || offline.dataset.running === 'true') offline.checked = running && !!status.allowOffline;
+      offline.dataset.running = String(running);
       $('#lanCollectionAllowed').disabled = running;
       if (running) $('#lanCollectionAllowed').checked = !!status.allowCollection;
       $('#lanStatsAllowed').disabled = running;
@@ -1185,8 +1217,9 @@ function bindLanStream() {
       $('#lanStatsAllowed').closest('label').title = running ? '停止服务后可修改' : '';
       toggle.textContent = running ? '停止服务' : '开启服务';
       $('#lanStreamPair').hidden = !running;
-      $('#lanStreamQr').innerHTML = status.qrSvg;
-      $('#lanStreamUrl').textContent = status.pairUrl;
+      secure.disabled = running;
+      if (running) secure.checked = !!status.secure;
+      renderDevices(status);
       const preferred = status.host || hosts.value;
       const interfaces = await api.lanStreamInterfaces();
       hosts.replaceChildren(...interfaces.map(i => new Option(i.name + ' · ' + i.address, i.address)));
@@ -1199,10 +1232,25 @@ function bindLanStream() {
       busy = false;
       toggle.disabled = !running && !hosts.value;
       rotate.disabled = !running;
+      offline.disabled = false;
     }
   }
-  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value, allowStats: $('#lanStatsAllowed').checked, allowCollection: $('#lanCollectionAllowed').checked }));
+  offline.onchange = () => {
+    if (!running) return;
+    const wanted = offline.checked;
+    refresh(async () => {
+      try { return await api.lanStreamSetOffline(wanted); }
+      catch (err) { offline.checked = !wanted; throw err; }
+    });
+  };
+  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value, secure: secure.checked, allowOffline: $('#lanOfflineAllowed').checked, allowStats: $('#lanStatsAllowed').checked, allowCollection: $('#lanCollectionAllowed').checked }));
   rotate.onclick = () => refresh(() => api.lanStreamRegenerate());
+  setInterval(async () => {
+    if (!running || busy || !secure.checked || document.hidden || !devices.getClientRects().length) return;
+    const previous = deviceSnapshot;
+    const status = await api.lanStreamStatus().catch(() => null);
+    if (status?.running && !busy && previous === deviceSnapshot) renderDevices(status);
+  }, 2500);
   refreshLanStream = () => refresh();
   refreshLanStream();
 }

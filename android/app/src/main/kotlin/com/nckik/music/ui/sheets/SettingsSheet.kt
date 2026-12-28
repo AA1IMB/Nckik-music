@@ -744,7 +744,7 @@ private fun UsbSettings(
         GlassChoiceRow("输出模式", settings.usbExclusive.id, UsbExclusiveMode.entries.map { it.id to it.label }, columns = 2) { id ->
             onUpdate { it.copy(usbExclusiveMode = id) }
         }
-        Text("自动模式优先使用 Android 14+ 系统位完美输出，不支持时尝试已授权的 NDK UAC1/UAC2。独占时自动旁路 ReplayGain，拔出 DAC 会暂停播放。",
+        Text("自动模式优先使用系统位完美输出，不支持时尝试已授权的用户态独占。独占时跳过 ReplayGain，拔出 DAC 后暂停播放。",
             style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
             Text(usbDacInfo?.displayName ?: "未检测到 USB DAC", Modifier.weight(1f))
@@ -887,7 +887,7 @@ private fun PlaybackSettings(
                 onUpdate { it.copy(lowLatencyAudio = value) }
             }
             Text(
-                "优先使用 AAudio。若播放时出现断音，请关闭此选项。",
+                "缩短系统混音的播放延迟。若出现断音，请关闭。USB 独占不受此设置影响。",
                 style = MaterialTheme.typography.bodySmall,
                 color = LocalNckikTheme.current.ctl,
             )

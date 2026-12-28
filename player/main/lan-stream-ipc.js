@@ -46,6 +46,10 @@ function registerLanStreamIpc(ctx) {
   });
   const server = createLanStreamServer({
     appVersion: ctx.appVersion,
+    openTrust: () => {
+      const { app, safeStorage } = require('electron');
+      return require('./lan-trust').openTrust(app.getPath('userData'), safeStorage);
+    },
     getLibrary: async () => (await request('library')).filter(t => isLocalAudioPath(t.path)
       && (!parseCueTrackPath(t.path) || isLocalAudioPath(t.audioFile))
       && (!t.audioFile || isLocalAudioPath(t.audioFile))),
@@ -70,8 +74,8 @@ function registerLanStreamIpc(ctx) {
     return server.status();
   }
   const actions = {
-    interfaces: () => listLanInterfaces(), start: ({ host, allowStats, allowCollection }) => server.start({ host, allowStats, allowCollection }),
-    stop, status: server.status, regenerate: server.regenerateToken
+    interfaces: () => listLanInterfaces(), start: ({ host, secure, allowOffline, allowStats, allowCollection }) => server.start({ host, secure, allowOffline, allowStats, allowCollection }),
+    stop, status: server.status, regenerate: server.regenerateToken, setOffline: server.setOffline, revoke: server.revoke, allowDevice: server.allowDevice
   };
   for (const [name, fn] of Object.entries(actions)) {
     ipcMain.handle('lanStream:' + name, (event, payload) => {

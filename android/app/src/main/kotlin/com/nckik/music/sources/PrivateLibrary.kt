@@ -19,7 +19,9 @@ internal class PrivateLibrary(
 
     // 将凭据绑定到实际配置，防止切换服务器时旧请求把新密码发往旧地址。
     private fun binding(key: String, settings: AppSettingsState) = when (key) {
-        LAN_KEY -> Json.encodeToString(settings.lanServer)
+        LAN_KEY -> settings.lanServer.let {
+            if (it.pin.isNotEmpty()) "tls:" + it.pin else Json.encodeToString(it.copy(autoCollection = false, autoStats = false))
+        }
         ND_KEY -> Json.encodeToString(settings.navidrome)
         WD_KEY -> Json.encodeToString(settings.webdav)
         else -> error("未知曲库")
@@ -44,7 +46,7 @@ internal class PrivateLibrary(
     }
 
     fun target(settings: AppSettingsState) = with(settings.lanServer) {
-        LanLinkTarget(host, port, secret(LAN_KEY, settings))
+        LanLinkTarget(host, port, secret(LAN_KEY, settings), pin)
     }
 
     fun index() = preferences.loadWebDavCache()
@@ -69,7 +71,7 @@ internal class PrivateLibrary(
                 "lan" -> {
                     val pc = target(settings)
                     ResolvedStream(LanLinkClient.streamUrl(pc, track.id), LanLinkClient.authHeaders(pc),
-                        track.mimeType, qualityLabel = "电脑无损串流")
+                        track.mimeType, qualityLabel = "电脑无损串流", lanPin = pc.pin)
                 }
                 ND_KEY -> NavidromeProvider.resolveStream(settings.navidrome, secret(ND_KEY, settings), track.id).requireData()
                 WD_KEY -> WebDavProvider.resolveStream(settings.webdav, secret(WD_KEY, settings), indexed(track.id)).requireData()

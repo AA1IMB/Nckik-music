@@ -13,6 +13,17 @@ import java.nio.ByteOrder
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class AudioPathStateTest {
+    @Test fun usbHighRateCanSupplyFortyMillisecondsWithoutTruncatingFrames() {
+        val frames = 384000 / 25
+        val input = ByteBuffer.allocateDirect(frames * 8).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames * 2) { input.putFloat(.25f) }
+        input.flip()
+        val converter = UsbPcmConverter(C.ENCODING_PCM_FLOAT, 2, 4, 32, 384000)
+        assertEquals(frames * 8, converter.prepare(input).remaining())
+        assertEquals(5 * 8, converter.prepare(input, 5).remaining())
+        assertEquals(0, input.position())
+    }
+
     @Test fun usbBackpressureAdvancesGainOnlyForWritableFrames() {
         val input = ByteBuffer.allocateDirect(40).order(ByteOrder.LITTLE_ENDIAN)
         repeat(20) { input.putShort(30000) }

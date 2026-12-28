@@ -79,6 +79,7 @@ data class ResolvedStream(
     val bitrateKbps: Int = 0,
     val isTrial: Boolean = false,
     val qualityLabel: String = "",
+    val lanPin: String = "",
 )
 
 @Serializable

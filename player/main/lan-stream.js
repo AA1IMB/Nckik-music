@@ -65,7 +65,69 @@ function libraryItem(id, track) {
   };
 }
 
-function libraryPage(tracks, params) {
+function canSave(track) {
+  return !track.cueFile && !track.audioFile && !track.startSec && track.endSec == null
+    && path.isAbsolute(track.path) && MIME.has(extension(track));
+}
+
+// 同名专辑优先按专辑艺人和年份区分，缺少艺人标签时限于同一目录。目录不离开电脑。
+function albumKey(track) {
+  const name = text(track.album).trim().toLowerCase();
+  if (!name) return null;
+  const artist = text(track.albumArtist).trim().toLowerCase();
+  return trackId(JSON.stringify([name, artist || path.dirname(track.path).toLowerCase(), track.year || '']));
+}
+
+function offlineItem(id, track) {
+  return { ...libraryItem(id, track), canSave: true, offlineAlbum: albumKey(track),
+    trackNumber: index(track.trackNumber) ? track.trackNumber : 0 };
+}
+
+function albumPage(tracks, key) {
+  const items = [...tracks].filter(([, track]) => canSave(track) && albumKey(track) === key)
+    .sort(([, a], [, b]) => (a.discNumber || 1) - (b.discNumber || 1)
+      || (a.trackNumber || Infinity) - (b.trackNumber || Infinity)
+      || a.path.localeCompare(b.path, 'zh-CN', { numeric: true }))
+    .map(([id, track], i) => ({ ...offlineItem(id, track), trackNumber: i + 1 }));
+  return { ok: true, items, total: items.length, offset: 0, limit: items.length };
+}
+
+async function offlineFile(session, req, res, track, valid, manifest) {
+  if (!session.details.allowOffline || !canSave(track)) return reject(res, 403, '未允许保存这首歌');
+  if (session.saving) return reject(res, 429, '正在传输其他歌曲，请稍后重试');
+  session.saving = req.socket;
+  let file;
+  try {
+    file = await fs.promises.open(track.path, 'r');
+    const stat = await file.stat();
+    if (!stat.isFile() || !stat.size) return reject(res, 404, '文件不可用');
+    const version = s => crypto.createHash('sha256').update([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':')).digest('hex');
+    const tag = '"' + version(stat) + '"';
+    if (!valid()) return;
+    if (manifest) {
+      const hash = crypto.createHash('sha256');
+      for await (const chunk of file.createReadStream({ autoClose: false })) {
+        if (!valid()) return;
+        hash.update(chunk);
+      }
+      if (version(await file.stat()) !== version(stat)) return reject(res, 409, '文件已更改，请重试');
+      if (valid()) respond(res, 200, { ok: true, size: stat.size, etag: tag, sha256: hash.digest('hex'), ext: extension(track) });
+      return;
+    }
+    if (req.headers['if-match'] !== tag) return reject(res, 412, '文件已更改，请重新获取');
+    const ranges = parseRanges(req.headers.range, stat.size);
+    if (ranges.length !== 1) return reject(res, 416, '无效的下载范围');
+    const [{ start, end }] = ranges;
+    res.writeHead(206, { ETag: tag, 'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Content-Length': end - start + 1, 'Content-Type': MIME.get(extension(track)) });
+    await pipeline(file.createReadStream({ start, end }), res);
+  } finally {
+    session.saving = null;
+    await file?.close();
+  }
+}
+
+function libraryPage(tracks, params, offline) {
   const q = (params.get('q') || '').trim().toLowerCase();
   const start = Math.trunc(Number(params.get('offset')));
   const count = Math.trunc(Number(params.get('limit') ?? 200));
@@ -75,7 +137,7 @@ function libraryPage(tracks, params) {
   let total = 0;
   for (const [id, track] of tracks) {
     if (q && ![track.title, track.artist, track.album].some(field => text(field).toLowerCase().includes(q))) continue;
-    if (total++ >= offset && items.length < limit) items.push(libraryItem(id, track));
+    if (total++ >= offset && items.length < limit) items.push(offline && canSave(track) ? offlineItem(id, track) : libraryItem(id, track));
   }
   return { ok: true, total, offset, limit, items };
 }
@@ -242,7 +304,7 @@ async function streamFile(req, res, track, media) {
 
 function createLanStreamServer({
   getLibrary, getPlayerState, runRemoteCommand, exportHandoff, applyHandoff, getTrackMedia,
-  appVersion, syncStats, syncCollection, allowLoopback = false
+  appVersion, syncStats, syncCollection, openTrust, allowLoopback = false
 }) {
   const deviceName = text(os.hostname());
   let active = null;
@@ -251,19 +313,47 @@ function createLanStreamServer({
     return {
       running: !!active?.details, host: '', port: 0, pairUrl: '', qrSvg: '', tokenPreview: '', deviceName,
       startedAt: null, trackCount: active?.trackCount ?? 0, activeClients: active?.sockets.size ?? 0,
-      ...active?.details
+      ...active?.details,
+      ...(active?.trust && active.secret && Date.now() >= active.expires
+        ? { pairUrl: '', qrSvg: '', expired: true } : {}),
+      trustedDevices: active?.trust?.list() || []
     };
+  }
+
+  function setOffline(allowed) {
+    if (!active?.details) throw new Error('局域网串流未启动');
+    active.details.allowOffline = allowed === true;
+    if (!active.details.allowOffline) active.saving?.destroy();
+    return status();
+  }
+
+  function allowDevice({ id, enabled }) {
+    if (!active?.trust) throw Error('请先开启加密配对');
+    active.trust.allow(id, enabled);
+    if (enabled !== true && active.authorized.get(active.saving)?.id === id) active.saving.destroy();
+    return status();
+  }
+
+  function revoke(id) {
+    if (!active?.trust) throw Error('请先开启加密配对');
+    active.trust.revoke(id);
+    for (const [socket, device] of active.authorized) if (device.id === id) socket.destroy();
+    return status();
   }
 
   function regenerateToken() {
     if (!active?.details) throw new Error('局域网串流未启动');
     const { host, port } = active.details;
     const token = crypto.randomBytes(24).toString('base64url');
-    const pairUrl = `http://${host}:${port}/pair?token=${token}`;
+    const pairUrl = active.trust
+      ? `https://${host}:${port}/pair?token=${token}#${active.trust.pin}`
+      : `http://${host}:${port}/pair?token=${token}`;
+    active.expires = Date.now() + 120000;
     const qr = qrcode(0, 'M');
     qr.addData(pairUrl);
     qr.make();
     const qrSvg = qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+    if (!active.trust) active.saving?.destroy();
     active.secret = Buffer.from(token);
     active.errors = 0;
     Object.assign(active.details, { pairUrl, qrSvg, tokenPreview: token.slice(0, 6) + '…' });
@@ -275,6 +365,7 @@ function createLanStreamServer({
     active = null;
     const socket = response?.req.socket;
     if (socket) response.once('finish', () => socket.destroySoon());
+    session.unpublish?.();
     session.server?.close();
     for (const connection of session.sockets) {
       if (connection !== socket) connection.destroy();
@@ -311,7 +402,22 @@ function createLanStreamServer({
     const url = new URL('http://localhost' + (req.url.startsWith('/') ? req.url : '/'));
     const bearer = /^Bearer +(.+)$/i.exec(req.headers.authorization || '');
     const { secret } = session;
-    if (!tokenMatches(bearer?.[1], secret) && !tokenMatches(url.searchParams.get('token'), secret)) {
+    const device = session.trust?.identify(bearer?.[1]);
+    if (session.trust && req.method === 'POST' && url.pathname === '/api/enroll') {
+      if (!secret || Date.now() >= session.expires || !tokenMatches(bearer?.[1], secret)) return reject(res, 403, '请刷新配对码');
+      const body = await readBody(req, res, 1);
+      if (res.writableEnded || session !== active || res.destroyed) return;
+      if (secret !== session.secret || Date.now() >= session.expires) return reject(res, 403, '配对码已过期');
+      session.secret = null;
+      session.details.qrSvg = session.details.pairUrl = '';
+      return respond(res, 200, { ok: true, token: session.trust.issue(text(body?.name), session.details.allowOffline) });
+    }
+    if (device) {
+      session.authorized.set(req.socket, device);
+      req.socket.once('close', () => session.authorized.delete(req.socket));
+    } else if (session.trust) {
+      return reject(res, 403, '设备未授权');
+    } else if (!tokenMatches(bearer?.[1], secret) && !tokenMatches(url.searchParams.get('token'), secret)) {
       if (++session.errors >= MAX_ERRORS) {
         closeSession(session, res);
         return reject(res, 429, '鉴权失败次数过多，请重新生成配对码');
@@ -321,18 +427,22 @@ function createLanStreamServer({
     session.errors = 0;
     const valid = () => {
       if (session !== active || res.destroyed) return false;
-      if (secret === session.secret) return true;
+      if (device ? session.trust.identify(bearer[1])?.id === device.id : secret === session.secret) return true;
       reject(res, 403, '访问被拒绝');
       return false;
     };
     const { pathname, searchParams } = url;
     const get = req.method === 'GET';
+    if (device && get && pathname === '/api/ping') {
+      res.writeHead(204);
+      return res.end();
+    }
     const command = pathname === '/api/remote/command';
     const receive = pathname === '/api/handoff/receive';
     const stats = pathname === '/api/stats/sync' && session.details.allowStats;
     const collection = pathname === '/api/collection/sync' && session.details.allowCollection;
     const post = req.method === 'POST' && (command || receive || stats || collection);
-    const mediaRoute = /^\/api\/(stream|cover|lyrics)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
+    const mediaRoute = /^\/api\/(stream|cover|lyrics|manifest|download|album)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
     const read = get && ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname);
     if (!read && !post && !(mediaRoute && (get || (req.method === 'HEAD' && mediaRoute[1] === 'stream')))) {
       return reject(res, 404, '端点不存在');
@@ -356,10 +466,11 @@ function createLanStreamServer({
     }
     const tracks = await library(session);
     if (!valid()) return;
+    const offline = session.details.allowOffline && (!device || session.trust.identify(bearer[1])?.offline === true);
     if (pathname === '/pair' || pathname === '/api/info') {
       const info = {
         ok: true, schema: 'nckik-lan-link', version: 1, appVersion: text(appVersion), deviceName,
-        capabilities: ['stream', 'remote', 'handoff', ...(session.details.allowStats ? ['stats'] : []), ...(session.details.allowCollection ? ['collection'] : [])], trackCount: tracks.size
+        capabilities: ['stream', 'remote', 'handoff', ...(offline ? ['offline'] : []), ...(session.details.allowStats ? ['stats'] : []), ...(session.details.allowCollection ? ['collection'] : [])], trackCount: tracks.size
       };
       const wantsJson = req.headers.accept?.split(',').some(type => type.split(';')[0].trim() === 'application/json');
       if (pathname === '/api/info' || wantsJson) return respond(res, 200, info, { Vary: 'Accept' });
@@ -371,10 +482,21 @@ function createLanStreamServer({
         'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
       });
     }
-    if (pathname === '/api/library') return respond(res, 200, libraryPage(tracks, searchParams));
+    if (pathname === '/api/library') return respond(res, 200, libraryPage(tracks, searchParams, offline));
     if (mediaRoute) {
       const track = tracks.get('lan:' + mediaRoute[2]);
       if (!track) return reject(res, 404, '曲目不存在');
+      if (['album', 'manifest', 'download'].includes(mediaRoute[1]) && !offline) {
+        res.setHeader('X-Nckik-Offline', 'disabled');
+        return reject(res, 403, '电脑已关闭保存权限');
+      }
+      if (mediaRoute[1] === 'album') {
+        if (!session.details.allowOffline || !canSave(track) || !albumKey(track)) return reject(res, 403, '无法保存此专辑');
+        return respond(res, 200, albumPage(tracks, albumKey(track)));
+      }
+      if (['manifest', 'download'].includes(mediaRoute[1])) {
+        return offlineFile(session, req, res, track, valid, mediaRoute[1] === 'manifest');
+      }
       const media = await getTrackMedia(track, mediaRoute[1]) || {};
       if (!valid()) return;
       if (mediaRoute[1] === 'stream') return streamFile(req, res, track, media);
@@ -408,7 +530,7 @@ function createLanStreamServer({
     respond(res, 200, { ok: true, appliedCount });
   }
 
-  async function start({ host, allowStats = false, allowCollection = false } = {}) {
+  async function start({ host, secure = false, allowOffline = false, allowStats = false, allowCollection = false } = {}) {
     const available = listLanInterfaces();
     host ??= available[0]?.address;
     if (!host) throw new Error('未检测到私有 IPv4 网卡，请连接局域网后重试');
@@ -416,7 +538,7 @@ function createLanStreamServer({
       throw new Error('请选择本机私有 IPv4 网卡');
     }
     stop();
-    const session = active = { sockets: new Set(), errors: 0 };
+    const session = active = { sockets: new Set(), authorized: new Map(), errors: 0 };
     const checkActive = () => { if (session !== active) throw new Error('会话已取消'); };
     try {
       await library(session);
@@ -425,7 +547,13 @@ function createLanStreamServer({
         if (res.headersSent) res.destroy();
         else if (!res.destroyed) reject(res, 500, '局域网串流请求失败');
       });
-      const server = session.server = http.createServer({
+      if (secure === true) {
+        session.trust = await openTrust();
+        checkActive();
+      }
+      const transport = session.trust ? require('node:https') : http;
+      const server = session.server = transport.createServer({
+        ...session.trust?.tls,
         headersTimeout: 10_000, requestTimeout: 30_000, connectionsCheckingInterval: 1000
       }, handle);
       server.maxConnections = 16;
@@ -445,7 +573,8 @@ function createLanStreamServer({
         server.listen({ host, port: 0 });
       });
       checkActive();
-      session.details = { host, port: server.address().port, startedAt: Date.now(), allowStats: allowStats === true && !!syncStats, allowCollection: allowCollection === true && !!syncCollection };
+      if (session.trust && host !== LOOPBACK) session.unpublish = require('./lan-trust').advertise(host, server.address().port, session.trust.pin);
+      session.details = { host, secure: !!session.trust, port: server.address().port, startedAt: Date.now(), allowOffline: allowOffline === true, allowStats: allowStats === true && !!syncStats, allowCollection: allowCollection === true && !!syncCollection };
       return regenerateToken();
     } catch (error) {
       closeSession(session);
@@ -453,7 +582,7 @@ function createLanStreamServer({
     }
   }
 
-  return { start, stop, status, regenerateToken };
+  return { start, stop, status, regenerateToken, setOffline, revoke, allowDevice };
 }
 
 module.exports = { createLanStreamServer };

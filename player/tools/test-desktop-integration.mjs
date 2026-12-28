@@ -199,6 +199,8 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   });
   const status = await api.lanStreamStart({ host: '127.0.0.1' });
   assert.equal(status.trackCount, 1);
+  assert.equal((await api.lanStreamSetOffline(true)).allowOffline, true);
+  assert.equal((await api.lanStreamSetOffline(false)).allowOffline, false);
   const address = new URL(status.pairUrl);
   const headers = { Authorization: 'Bearer ' + address.searchParams.get('token') };
   const get = (route, options) => fetch(address.origin + '/api/' + route, { headers, ...options });

@@ -6,7 +6,8 @@ import com.nckik.music.sources.WebDavIndexedTrack
 fun LanTrackItem.playable(): LocalTrack {
     require(id.startsWith("lan:"))
     return LocalTrack(id, "", title, artist, album, duration, mimeType,
-        startSec = startSec, endSec = endSec, sourceId = "lan")
+        startSec = startSec, endSec = endSec, sourceId = "lan", albumId = offlineAlbum,
+        trackNumber = trackNumber.takeIf { it > 0 }?.toString().orEmpty())
 }
 
 fun WebDavIndexedTrack.playable() = LocalTrack(id, "", title, artist, album, 0.0, mimeType,

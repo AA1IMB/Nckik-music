@@ -1709,8 +1709,8 @@ function lanRequest(action, payload) {
   switch (action) {
     case 'library':
       return S.tracks.filter(isLocalFile).map(({ path, title, artist, album, duration, audioFile,
-        cueFile, trackNo, startSec, endSec, cover, embeddedLyrics }) => ({
-        path, title, artist, album, duration, audioFile, cueFile, trackNo, startSec, endSec,
+        cueFile, trackNo, trackNumber, discNumber, albumArtist, year, startSec, endSec, cover, embeddedLyrics }) => ({
+        path, title, artist, album, duration, audioFile, cueFile, trackNo, trackNumber, discNumber, albumArtist, year, startSec, endSec,
         hasCover: !!cover || !!getCover(path), hasLyrics: !!embeddedLyrics
       }));
     case 'collection': return window.PersonalMusic.syncCollection(payload);

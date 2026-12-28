@@ -3,9 +3,7 @@ package com.nckik.music.data
 import com.nckik.music.core.ListeningStats
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.Proxy
 import java.net.URI
-import java.net.URL
 import java.net.URLEncoder
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -14,10 +12,10 @@ import kotlinx.serialization.json.*
 @Serializable
 data class LanServerConfig(
     val host: String = "", val port: Int = 0, val deviceName: String = "", val appVersion: String = "",
-    val autoCollection: Boolean = false, val autoStats: Boolean = false,
+    val autoCollection: Boolean = false, val autoStats: Boolean = false, val pin: String = "",
 )
 
-data class LanLinkTarget(val host: String, val port: Int, val token: String) {
+data class LanLinkTarget(val host: String, val port: Int, val token: String, val pin: String = "") {
     override fun toString() = "LanLinkTarget(host=$host, port=$port)"
 }
 
@@ -30,7 +28,8 @@ data class LanLinkInfo(
 data class LanTrackItem(
     val id: String, val title: String, val artist: String = "", val album: String = "",
     val duration: Double = 0.0, val mimeType: String = "", val startSec: Double? = null,
-    val endSec: Double? = null, val hasCover: Boolean = false, val hasLyrics: Boolean = false,
+    val endSec: Double? = null, val hasCover: Boolean = false, val hasLyrics: Boolean = false, val canSave: Boolean = false,
+    val offlineAlbum: String? = null, val trackNumber: Int = 0,
 )
 
 @Serializable
@@ -72,6 +71,12 @@ object LanLinkClient {
         val raw = rawUrl.trim()
         val uri = runCatching { URI(raw) }.getOrNull()
         require(uri != null && uri.rawPath in setOf("/pair", "/api/info")) { "配对链接路径无效" }
+        if (uri.scheme == "https") {
+            require(uri.rawPath == "/pair" && uri.rawUserInfo == null &&
+                Regex("[0-9a-f]{64}").matches(uri.rawFragment.orEmpty()) &&
+                Regex("token=[a-zA-Z0-9_-]{32}").matches(uri.rawQuery.orEmpty()))
+            return LanLinkTarget(uri.host.orEmpty(), uri.port, uri.rawQuery.substringAfter('='), uri.rawFragment).also(::validate)
+        }
         val target = LanTransferClient.parseAndValidateLanUrl(raw.replaceFirst(uri.rawPath + "?", "/api/info?"))
         return LanLinkTarget(target.host, target.port, target.token).also { validate(it) }
     }
@@ -85,7 +90,8 @@ object LanLinkClient {
 
     private fun url(target: LanLinkTarget, path: String): String {
         validate(target)
-        return "http://${target.host}:${target.port}$path"
+        val scheme = if (target.pin.isEmpty()) "http" else "https"
+        return "$scheme://${target.host}:${target.port}$path"
     }
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
@@ -99,10 +105,89 @@ object LanLinkClient {
 
     fun coverUrl(target: LanLinkTarget, trackId: String) = url(target, "/api/cover/${encode(trackId)}")
 
+    internal fun enroll(target: LanLinkTarget, name: String): LanLinkTarget {
+        require(target.pin.isNotEmpty())
+        val result = request(target, "/api/enroll", buildJsonObject { put("name", name.take(48)) }.toString())
+        val token = result["token"]?.jsonPrimitive?.contentOrNull ?: invalid()
+        if (!Regex("[a-zA-Z0-9_-]{43}").matches(token)) invalid()
+        return target.copy(token = token)
+    }
+
+    internal fun reachable(target: LanLinkTarget): Boolean = runCatching {
+        val conn = LanSecure.open(url(target, "/api/ping"), target.pin)
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 1500
+            conn.readTimeout = 1500
+            conn.useCaches = false
+            authHeaders(target).forEach(conn::setRequestProperty)
+            conn.responseCode == 204
+        } finally { conn.disconnect() }
+    }.getOrDefault(false)
+
     fun fetchInfo(target: LanLinkTarget): LanLinkInfo = decode { json.decodeFromJsonElement(request(target, "/api/info")) }
 
     fun fetchLibrary(target: LanLinkTarget, query: String = "", offset: Int = 0, limit: Int = 200): LanLibraryPage =
         decode { json.decodeFromJsonElement(request(target, "/api/library?q=${encode(query)}&offset=$offset&limit=$limit")) }
+
+    internal fun album(target: LanLinkTarget, seed: LocalTrack): List<LocalTrack> = decode {
+        val page = json.decodeFromJsonElement<LanLibraryPage>(request(target, "/api/album/${encode(seed.id)}"))
+        if (seed.albumId == null || page.total != page.items.size || page.items.none { it.id == seed.id } ||
+            page.items.any { !it.canSave || it.offlineAlbum != seed.albumId || !Regex("lan:[a-f0-9]{24}").matches(it.id) }) invalid()
+        page.items.map { it.playable() }
+    }
+
+    internal fun offlineCover(target: LanLinkTarget, id: String): ByteArray? {
+        val connection = LanSecure.open(coverUrl(target, id), target.pin)
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            connection.useCaches = false
+            authHeaders(target).forEach(connection::setRequestProperty)
+            if (connection.responseCode != 200 || connection.contentType !in setOf("image/png", "image/jpeg", "image/webp") ||
+                connection.contentLength !in 1..8 * 1024 * 1024) return null
+            val bytes = ByteArray(connection.contentLength)
+            java.io.DataInputStream(connection.inputStream).use { it.readFully(bytes) }
+            return bytes
+        } finally { connection.disconnect() }
+    }
+
+    private fun accessDenied(connection: HttpURLConnection): LanTransferException =
+        if (connection.getHeaderField("X-Nckik-Offline") == "disabled")
+            LanTransferException("请在电脑端打开「允许保存到手机」，然后重试", stopBatch = true)
+        else LanTransferException("电脑端拒绝访问，请重新配对", stopBatch = true)
+
+    internal fun manifest(target: LanLinkTarget, id: String): OfflineManifest =
+        decode { json.decodeFromJsonElement(request(target, "/api/manifest/${encode(id)}")) }
+
+    internal fun download(target: LanLinkTarget, id: String, info: OfflineManifest, offset: Long,
+        consume: (java.io.InputStream) -> Unit) {
+        val connection = LanSecure.open(url(target, "/api/download/${encode(id)}"), target.pin)
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 20_000
+            connection.useCaches = false
+            authHeaders(target).forEach(connection::setRequestProperty)
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            connection.setRequestProperty("If-Match", info.etag)
+            connection.setRequestProperty("Range", "bytes=$offset-")
+            when (connection.responseCode) {
+                206 -> Unit
+                412 -> throw LanTransferException("电脑上的文件已更改，请重新保存")
+                429 -> throw LanTransferException("电脑正在传输其他歌曲，请稍后重试", stopBatch = true)
+                403 -> throw accessDenied(connection)
+                else -> throw LanTransferException("下载中断，请重新保存以继续")
+            }
+            if (connection.getHeaderField("ETag") != info.etag ||
+                connection.getHeaderField("Content-Range") != "bytes $offset-${info.size - 1}/${info.size}" ||
+                connection.contentLengthLong != info.size - offset) throw LanTransferException("文件分段不匹配，请重试")
+            connection.inputStream.use(consume)
+        } finally {
+            connection.disconnect()
+        }
+    }
 
     fun fetchLyrics(target: LanLinkTarget, trackId: String): Pair<String, String> = decode {
         val lyrics = request(target, "/api/lyrics/${encode(trackId)}")
@@ -192,11 +277,11 @@ object LanLinkClient {
     }
 
     private fun request(target: LanLinkTarget, path: String, body: String? = null, limit: Int = MAX_BYTES): JsonObject {
-        val connection = URL(url(target, path)).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        val connection = LanSecure.open(url(target, path), target.pin)
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
-            connection.readTimeout = 10_000
+            connection.readTimeout = if (path.startsWith("/api/manifest/")) 60_000 else 10_000
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
@@ -212,7 +297,8 @@ object LanLinkClient {
             }
             when (val status = connection.responseCode) {
                 in 200..299 -> Unit
-                401, 403 -> throw LanTransferException("电脑端拒绝访问，请重新配对")
+                401, 403 -> throw accessDenied(connection)
+                429 -> throw LanTransferException("电脑正忙，请稍后重试", stopBatch = true)
                 else -> throw LanTransferException("电脑端请求失败（HTTP $status）")
             }
             val output = ByteArrayOutputStream()
@@ -231,7 +317,7 @@ object LanLinkClient {
         } catch (error: LanTransferException) {
             throw error
         } catch (_: java.io.IOException) {
-            throw LanTransferException("连接电脑端失败，请检查网络或配对状态")
+            throw LanTransferException("连接电脑端失败，请检查网络或配对状态", stopBatch = true)
         } catch (_: IllegalArgumentException) {
             invalid()
         } finally {

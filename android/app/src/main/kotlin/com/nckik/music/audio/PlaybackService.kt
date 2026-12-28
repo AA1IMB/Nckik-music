@@ -276,6 +276,7 @@ class PlaybackService : MediaSessionService() {
         publishAudioPath()
     }
 
+    private var networkWake = false
     private lateinit var player: ExoPlayer
     private lateinit var peqProcessor: PeqAudioProcessor
     private var appliedPeq: EffectivePeq? = null
@@ -324,6 +325,7 @@ class PlaybackService : MediaSessionService() {
     private var cardLines = emptyList<LyricLine>()
     private var cardOffset = 0.0
     private var cardLine: String? = null
+    private var cardOwner: String? = null
     private var cardJob: Job? = null
     private var favoriteIds = emptySet<String>()
     private var lastButtons: Pair<Boolean, Boolean>? = null
@@ -344,13 +346,17 @@ class PlaybackService : MediaSessionService() {
         ))
     }
 
-    private fun refreshCard() {
+    private fun refreshCard(metadataChanged: Boolean = false) {
         refreshButtons()
-        val running = settings.notificationLyrics && player.isPlaying && cardLines.isNotEmpty()
+        val running = settings.notificationLyrics && fadeIntent.effectiveIsPlaying(player.isPlaying) && cardLines.isNotEmpty()
         val position = if (running) desktopPositionSec() else 0.0
         val line = if (running) notificationLine(cardLines, position, cardOffset, true) else null
-        if (line != cardLine) {
+        val owner = line?.let { desktopTrackId }
+        // 播放器会在切歌或解析标签后再次发布原始标题，需在同一批事件末尾重新应用当前句。
+        if (line != cardLine || owner != cardOwner || (metadataChanged && line != null)) {
             cardLine = line
+            cardOwner = owner
+            islandPresenter.refresh()
             val metadata = controls.mediaMetadata
             val events = Player.Events(androidx.media3.common.FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
             for (listener in controlListeners) {
@@ -420,7 +426,9 @@ class PlaybackService : MediaSessionService() {
         }
         gainSettings = gainOverride ?: ReplayGain.Settings(savedSettings.replayGain, savedSettings.rgPreamp, true)
         unplayableAction = actionOverride ?: savedSettings.trackAction
-        bufferSizes = LowLatencyBufferSizeProvider(lowLatencyOverride ?: savedSettings.lowLatencyAudio)
+        bufferSizes = LowLatencyBufferSizeProvider(lowLatencyOverride ?: savedSettings.lowLatencyAudio) {
+            ::usbSink.isInitialized && usbSink.isOfficialBitPerfect()
+        }
         sourceRegistry = SourceRegistry(SecureCredentialStore(applicationContext), preferences)
         scope.launch(Dispatchers.IO) {
             for (track in historyWrites) {
@@ -545,7 +553,7 @@ class PlaybackService : MediaSessionService() {
         artworkLoader = TrackArtworkLoader(applicationContext, scope) { uri ->
             incomingArtworkTracks[uri] ?: queuedArtworkTracks[uri]
         }
-        islandPresenter = IslandPresenter(this, player, openActivity, liveUpdatesOverride ?: savedSettings.liveUpdatesEnabled)
+        islandPresenter = IslandPresenter(this, controls, openActivity, liveUpdatesOverride ?: savedSettings.liveUpdatesEnabled)
         desktopLyricOverlay = DesktopLyricOverlay(
             context = this,
             readPositionSec = ::desktopPositionSec,
@@ -573,7 +581,7 @@ class PlaybackService : MediaSessionService() {
                     skipGuard.reset()
                     errorDetailState.value = null
                 }
-                syncDesktopPlayback()
+                syncDesktopPlayback(events.contains(Player.EVENT_MEDIA_METADATA_CHANGED))
                 updateArtwork()
                 updateWidget()
                 publishAudioPath()
@@ -734,6 +742,7 @@ class PlaybackService : MediaSessionService() {
     private val controlListeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
 
     private fun notifyControlPlayState(playWhenReady: Boolean, isPlaying: Boolean) {
+        refreshCard()
         val events = Player.Events(
             androidx.media3.common.FlagSet.Builder()
                 .add(Player.EVENT_PLAY_WHEN_READY_CHANGED)
@@ -833,9 +842,10 @@ class PlaybackService : MediaSessionService() {
             // 只修改会话展示信息，保留播放器曲名、队列和统计标识。
             override fun getMediaMetadata(): MediaMetadata {
                 val original = super.getMediaMetadata()
-                val line = cardLine?.takeIf { currentTrack()?.id == desktopTrackId } ?: return original
-                val subtitle = listOfNotNull(original.title, original.artist).joinToString(" · ")
-                return original.buildUpon().setDisplayTitle(line).setSubtitle(subtitle).build()
+                val caption = cardCaption(cardLine, cardOwner, currentTrack()?.id, original.title, original.artist)
+                    ?: return original
+                return original.buildUpon().setTitle(caption.title).setDisplayTitle(caption.title)
+                    .setArtist(caption.subtitle).setSubtitle(caption.subtitle).build()
             }
             override fun addListener(listener: Player.Listener) {
                 controlListeners.add(listener)
@@ -926,7 +936,7 @@ class PlaybackService : MediaSessionService() {
     private fun desktopPositionSec(): Double =
         player.currentPosition.coerceAtLeast(0L) / 1000.0 + (currentTrack()?.startSec ?: 0.0)
 
-    private fun syncDesktopPlayback() {
+    private fun syncDesktopPlayback(metadataChanged: Boolean = false) {
         val track = currentTrack()
         if (track?.id != desktopTrackId) {
             desktopTrackId = track?.id
@@ -936,7 +946,7 @@ class PlaybackService : MediaSessionService() {
             )
         }
         desktopLyricOverlay.updatePlayback(player.isPlaying, desktopPositionSec())
-        refreshCard()
+        refreshCard(metadataChanged)
     }
 
     private fun changeDesktopLyrics(transform: (DesktopLyricConfig) -> DesktopLyricConfig) {
@@ -1256,6 +1266,12 @@ class PlaybackService : MediaSessionService() {
         val track = currentTrack()
         val format = inputFormat.takeIf { track != null }
         val path = if (track == null) AudioPathSnapshot() else usbSink.currentAudioPath()
+        // 仅在 USB 独占串流时请求网络保活，暂停、结束和释放由播放器统一管理。
+        val needsNetwork = path.exclusiveActive && track?.isOnline == true
+        if (networkWake != needsNetwork) {
+            player.setWakeMode(if (needsNetwork) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+            networkWake = needsNetwork
+        }
         val bypass = path.exclusiveActive && gainSettings.replayGain != "off"
         val gain = ReplayGain.computeRgGain(
             ReplayGain.Track(track?.replayGain), gainSettings, ReplayGain.Playback(path.exclusiveActive, 1.0, false),
@@ -1760,6 +1776,7 @@ internal fun isStreamFailure(code: Int): Boolean = when (code) {
 @androidx.annotation.OptIn(UnstableApi::class)
 private class LowLatencyBufferSizeProvider(
     @Volatile var enabled: Boolean,
+    private val officialUsb: () -> Boolean,
 ) : DefaultAudioSink.AudioTrackBufferSizeProvider {
     private val standard = DefaultAudioTrackBufferSizeProvider.Builder().build()
     private val lowLatency = DefaultAudioTrackBufferSizeProvider.Builder()
@@ -1780,7 +1797,8 @@ private class LowLatencyBufferSizeProvider(
         bitrate: Int,
         maxAudioTrackPlaybackSpeed: Double,
     ): Int {
-        requestLowLatency = enabled && outputMode == DefaultAudioSink.OUTPUT_MODE_PCM
+        // 系统位完美输出保留标准缓冲，不套用低延迟模式的小缓冲。
+        requestLowLatency = enabled && !officialUsb() && outputMode == DefaultAudioSink.OUTPUT_MODE_PCM
         val provider = if (requestLowLatency) lowLatency else standard
         return provider.getBufferSizeInBytes(
             minBufferSizeInBytes, encoding, outputMode, pcmFrameSize, sampleRate, bitrate, maxAudioTrackPlaybackSpeed,
@@ -1788,7 +1806,7 @@ private class LowLatencyBufferSizeProvider(
     }
 
     fun createAudioTrack(config: AudioSink.AudioTrackConfig, attributes: AudioAttributes, sessionId: Int): AudioTrack {
-        if (requestLowLatency && !config.tunneling && !config.offload && Util.isEncodingLinearPcm(config.encoding)) {
+        if (requestLowLatency && !officialUsb() && !config.tunneling && !config.offload && Util.isEncodingLinearPcm(config.encoding)) {
             val fastTrack = runCatching {
                 AudioTrack.Builder()
                     .setAudioAttributes(attributes.getAudioAttributesV21().audioAttributes)

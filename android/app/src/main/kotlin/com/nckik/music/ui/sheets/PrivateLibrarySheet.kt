@@ -70,11 +70,16 @@ internal fun LibraryRow(title: String, detail: String, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun TrackList(tracks: List<LocalTrack>, onPlay: (Int) -> Unit) {
+internal fun TrackList(tracks: List<LocalTrack>, action: (@Composable (LocalTrack) -> Unit)? = null, onPlay: (Int) -> Unit) {
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
         items(tracks.size) { i ->
             val track = tracks[i]
-            LibraryRow(track.title, listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")) { onPlay(i) }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    LibraryRow(track.title, listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")) { onPlay(i) }
+                }
+                action?.invoke(track)
+            }
         }
     }
 }

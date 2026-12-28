@@ -86,7 +86,10 @@ internal class IslandPresenter(
         val percent = if (duration == null) 0 else ((position / duration) * 100).coerceIn(0.0, 100.0).toInt()
         val index = player.currentMediaItemIndex
         val cover = artwork.takeIf { item.mediaMetadata.artworkUri == artworkUri }
-        if (previous == null || cover !== previous.artwork || item != previous.item || index != previous.index || playing != previous.playing ||
+        val metadata = player.mediaMetadata
+        val title = metadata.title?.takeIf { it.isNotBlank() }?.toString() ?: "未知曲目"
+        val detail = metadata.artist?.toString()
+        if (previous == null || title != previous.title || detail != previous.detail || cover !== previous.artwork || item != previous.item || index != previous.index || playing != previous.playing ||
             (now - previous.timeMs >= UPDATE_INTERVAL_MS && abs(percent - previous.percent) >= 1)
         ) {
             val posted = runCatching {
@@ -99,11 +102,10 @@ internal class IslandPresenter(
                     )
                     channelCreated = true
                 }
-                val metadata = player.mediaMetadata
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_music)
-                    .setContentTitle(metadata.title?.takeIf { it.isNotBlank() } ?: "未知曲目")
-                    .setContentText(metadata.artist)
+                    .setContentTitle(title)
+                    .setContentText(detail)
                     .setOnlyAlertOnce(true)
                     .setShowWhen(false)
                     .setOngoing(playing)
@@ -117,7 +119,7 @@ internal class IslandPresenter(
                 cancel()
                 return
             }
-            lastUpdate = Update(item, index, playing, percent, now, cover)
+            lastUpdate = Update(item, index, playing, percent, now, cover, title, detail)
         }
         handler.postDelayed(tick, minOf(UPDATE_INTERVAL_MS, pauseTimeLeft ?: UPDATE_INTERVAL_MS))
     }
@@ -136,6 +138,8 @@ internal class IslandPresenter(
         val percent: Int,
         val timeMs: Long,
         val artwork: Bitmap?,
+        val title: String,
+        val detail: String?,
     )
 
     private class LiveUpdateApi {

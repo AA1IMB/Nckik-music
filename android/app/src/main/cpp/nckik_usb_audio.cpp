@@ -1,4 +1,6 @@
 #include <jni.h>
+#include <android/log.h>
+#include <time.h>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -13,17 +15,34 @@
 #include <unistd.h>
 
 namespace {
-// 高采样率下为解码线程调度抖动预留约 250 毫秒。普通格式维持原容量。
-constexpr unsigned kCapacity = 512 * 1024;
+// 兼顾高采样率的供数余量和拖动进度时的内存开销，容量保持为二的幂以支持计数回绕。
+constexpr unsigned kCapacity = 1024 * 1024;
 constexpr unsigned bufferLimit(unsigned rate, unsigned frame) {
-    const unsigned target = rate * frame / 4;
+    const unsigned target = rate * frame / 2;
     return target < 256 * 1024 ? 256 * 1024 : target > kCapacity ? kCapacity : target;
 }
 static_assert(bufferLimit(48000, 4) == 256 * 1024);
-static_assert(bufferLimit(192000, 8) == 384000);
+static_assert(bufferLimit(192000, 8) == 768000);
 static_assert(bufferLimit(384000, 8) == kCapacity);
-constexpr unsigned kPackets = 8;
-constexpr unsigned kPool = 16;
+// 高速短间隔端点合并微帧，减少线程唤醒。单次提交限制在 48 KiB 内。
+constexpr unsigned kPackets = 32;
+constexpr unsigned kPool = 24;
+struct Schedule {
+    unsigned packets, slots;
+};
+constexpr Schedule schedule(unsigned ticks, unsigned interval, unsigned maxPacket) {
+    const unsigned perMs = ticks / 1000;
+    unsigned packets = 8;
+    while (packets < kPackets && packets * interval < 4 * perMs &&
+           packets * 2 * maxPacket <= 48 * 1024) packets *= 2;
+    const unsigned duration = packets * interval;
+    const unsigned slots = (48 * perMs + duration - 1) / duration;
+    return {packets, slots < 4 ? 4 : slots};
+}
+static_assert(schedule(8000, 1, 1024).packets == 32 && schedule(8000, 1, 1024).slots == 12);
+static_assert(schedule(8000, 1, 3072).packets == 16 && schedule(8000, 1, 3072).slots <= kPool);
+static_assert(schedule(8000, 2, 1024).slots == 12 && schedule(8000, 4, 1024).slots == 12);
+static_assert(schedule(1000, 1, 1023).slots == 6 && schedule(1000, 2, 1023).slots == 4);
 constexpr size_t kUrbSize = sizeof(usbdevfs_urb) + kPackets * sizeof(usbdevfs_iso_packet_desc);
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 
@@ -79,7 +98,11 @@ struct Engine {
     unsigned phase = 0;
     Ring ring;
     Slot pool[kPool];
-    unsigned poolSize = 4;
+    unsigned poolSize = 4, packetCount = 8;
+    // 仅工作线程写入，退出后汇总。只统计恢复过的缺帧，排除启动前及尾音后的静音。
+    bool started = false, starved = false;
+    unsigned underruns = 0;
+    int64_t lastCompletion = 0, maxGapUs = 0;
     pthread_t thread;
     bool running = false;
     std::atomic<bool> stop{false}, disconnected{false}, paused{false}, muted{false};
@@ -106,6 +129,13 @@ struct Engine {
         if (!running) return;
         stop.store(true);
         pthread_join(thread, nullptr);
+        if (underruns || maxGapUs > 20000) {
+            __android_log_print(ANDROID_LOG_INFO, "NckikUAC",
+                "供数中断=%u 最大回收间隔=%lldus 每组包数=%u 组数=%u",
+                underruns, static_cast<long long>(maxGapUs), packetCount, poolSize);
+        }
+        lastCompletion = maxGapUs = underruns = 0;
+        started = starved = false;
         running = false;
     }
 
@@ -115,9 +145,9 @@ struct Engine {
         urb->type = USBDEVFS_URB_TYPE_ISO;
         urb->flags = USBDEVFS_URB_ISO_ASAP;
         urb->endpoint = endpoint;
-        urb->number_of_packets = kPackets;
+        urb->number_of_packets = packetCount;
         urb->buffer = slot.payload;
-        for (unsigned i = 0; i < kPackets; ++i) {
+        for (unsigned i = 0; i < packetCount; ++i) {
             // 分子保留余数，例如全速 44.1 kHz 每十包中有一包为 45 帧。
             phase += increment;
             unsigned frames = phase / ticks;
@@ -125,7 +155,15 @@ struct Engine {
             if (frames > maxPacket / frameSize) frames = maxPacket / frameSize;
             const unsigned bytes = frames * frameSize;
             auto* dst = slot.payload + urb->buffer_length;
-            const unsigned media = paused.load() ? 0 : ring.read(dst, bytes);
+            const bool idle = paused.load(std::memory_order_relaxed);
+            const unsigned media = idle ? 0 : ring.read(dst, bytes);
+            if (idle) {
+                started = starved = false;
+            } else if (bytes) {
+                if (media && starved) ++underruns;
+                started = started || media;
+                starved = started && media < bytes;
+            }
             if (media > 0 && muted.load(std::memory_order_relaxed)) {
                 memset(dst, 0, media);
             }
@@ -155,14 +193,17 @@ struct Engine {
             if (!submit(pool[i])) return false;
         }
         while (!stop.load()) {
-            pollfd pfd{fd, POLLOUT, 0};
-            const int result = poll(&pfd, 1, 5);
-            if (result < 0 && errno == EINTR) continue;
-            if (result < 0 || (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) return false;
-            if (result == 0) continue;
+            // 先连续取完已完成的请求，队列空时才等待，避免延迟唤醒后反复轮询。
             usbdevfs_urb* urb = nullptr;
             if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &urb) < 0) {
-                if (errno == EAGAIN || errno == EINTR) continue;
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN) {
+                    pollfd pfd{fd, POLLOUT, 0};
+                    const int result = poll(&pfd, 1, 8);
+                    if (result < 0 && errno == EINTR) continue;
+                    if (result < 0 || (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) return false;
+                    continue;
+                }
                 // 包括 ENODEV、ESHUTDOWN、EPIPE，终止会话，交由上层回退。
                 return false;
             }
@@ -170,8 +211,13 @@ struct Engine {
             if (!slot) return false;
             slot->active = false;
             if (urb->status != 0) return false;
+            timespec ts{};
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            const int64_t now = static_cast<int64_t>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+            if (lastCompletion && now - lastCompletion > maxGapUs) maxGapUs = now - lastCompletion;
+            lastCompletion = paused.load(std::memory_order_relaxed) ? 0 : now;
             unsigned frames = 0;
-            for (unsigned i = 0; i < kPackets; ++i) {
+            for (unsigned i = 0; i < packetCount; ++i) {
                 const auto& packet = urb->iso_frame_desc[i];
                 if (packet.status != 0 || packet.actual_length < slot->mediaBytes[i]) {
                     played.fetch_add(frames);
@@ -271,13 +317,13 @@ Java_com_nckik_music_audio_UsbUacNative_nativeOpen(
     e->ring.limit = bufferLimit(sampleRate, e->frameSize);
     e->ticks = ticks;
     e->increment = static_cast<unsigned>(increment);
-    // 高速端点每微帧一次时，原四组请求仅覆盖 4 ms，后台线程稍晚唤醒就会断流。
-    // 将高速短间隔端点预排到 16 ms，全速和较长间隔仍保持四组。
-    if (isHighSpeed && intervalFrames < 4) e->poolSize = kPool / intervalFrames;
+    const auto plan = schedule(ticks, intervalFrames, maxPacketSize);
+    e->packetCount = plan.packets;
+    e->poolSize = plan.slots;
     for (unsigned i = 0; i < e->poolSize; ++i) {
         auto& slot = e->pool[i];
         slot.urb = static_cast<usbdevfs_urb*>(calloc(1, kUrbSize));
-        slot.payload = static_cast<uint8_t*>(malloc(kPackets * maxPacketSize));
+        slot.payload = static_cast<uint8_t*>(malloc(e->packetCount * maxPacketSize));
         if (!slot.urb || !slot.payload) {
             e->destroy();
             return 0;

@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class UsbExclusiveMode(val id: String, val label: String) {
     Off("off", "关闭"),
-    Auto("auto", "自动（官方优先）"),
+    Auto("auto", "自动（系统优先）"),
     BitPerfect("bit_perfect", "Android 14+ 位完美"),
     UserSpace("user_space", "NDK 用户态独占");
 

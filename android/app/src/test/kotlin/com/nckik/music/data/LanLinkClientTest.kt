@@ -32,6 +32,42 @@ class LanLinkClientTest {
         }
     }
 
+    @Test fun desktopInterop() {
+        // 单独构建安卓端时无需安装桌面依赖。
+        val tools = java.io.File("../../player/tools")
+        org.junit.Assume.assumeTrue(tools.resolve("../node_modules/node-forge").isDirectory)
+        val process = ProcessBuilder("node", "lan-test-server.cjs").directory(tools).start()
+        try {
+            val link = client.parseAndValidatePairUrl(process.inputStream.bufferedReader().readLine())
+            val wrong = link.copy(pin = "0".repeat(64))
+            assertThrows(LanTransferException::class.java) { client.enroll(wrong, "未核对") }
+            val pc = client.enroll(link, "测试设备")
+            assertTrue(client.reachable(pc))
+            assertEquals(1, client.fetchInfo(pc).trackCount)
+            val song = client.fetchLibrary(pc).items.single().playable()
+            assertEquals(song.id, client.album(pc, song).single().id)
+            val manifest = client.manifest(pc, song.id)
+            client.download(pc, song.id, manifest, 12) { assertArrayEquals(ByteArray(8180) { 42 }, it.readBytes()) }
+        } finally {
+            process.outputStream.close()
+            if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
+        }
+    }
+
+    @Test fun securePairingAndDiscoveryRequireOriginalIdentity() {
+        val pin = "f".repeat(64)
+        val url = "https://192.168.1.2:443/pair?token=${"a".repeat(32)}#$pin"
+        val pc = client.parseAndValidatePairUrl(url)
+        assertEquals(pin, pc.pin)
+        assertFalse(pc.toString().contains("aaa"))
+        assertThrows(IllegalArgumentException::class.java) { client.parseAndValidatePairUrl(url.dropLast(1)) }
+        assertThrows(IllegalArgumentException::class.java) { client.parseAndValidatePairUrl(url.replace("https:", "http:")) }
+        assertNull(LanSecure.candidate(pc, "192.168.1.3", "NCKIK/1 8899 ${"a".repeat(64)}"))
+        assertNull(LanSecure.candidate(pc, "8.8.8.8", "NCKIK/1 8899 $pin"))
+        assertEquals(pc.copy(host = "192.168.1.3", port = 8899),
+            LanSecure.candidate(pc, "192.168.1.3", "NCKIK/1 8899 $pin"))
+    }
+
     @Test
     fun streamingRemoteAndHandoff() {
         val server = JvmHttpServer()

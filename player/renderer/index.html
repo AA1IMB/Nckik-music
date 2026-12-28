@@ -993,12 +993,16 @@
         <section class="set-pane" id="pane-secLink" data-pane="secLink" aria-labelledby="secLink">
           <div class="lbl" id="secLink">设备互联</div>
           <div class="group server-card" id="lanStreamCard">
-            <div class="line"><div class="k">共享本地曲库<small>仅在可信网络开启。持有码的设备可播放歌曲和控制电脑。</small></div>
+            <div class="line"><div class="k">共享本地曲库<small>仅在可信网络开启。已配对设备可播放歌曲和控制电脑。</small></div>
               <span id="lanStreamState" role="status">已停止</span></div>
+            <label class="line"><span class="k">加密配对<small>每个码仅限一台手机，2 分钟内有效。旧版手机请先关闭此项，使用临时连接。</small></span>
+              <input type="checkbox" class="setting-checkbox" id="lanSecure" checked></label>
             <label class="line"><span class="k">允许同步听歌统计<small>本次服务期间，已配对设备可双向合并歌曲记录、播放时间与时长。</small></span>
               <input type="checkbox" class="setting-checkbox" id="lanStatsAllowed"></label>
             <label class="line"><span class="k">允许同步在线曲库<small>合并红心、歌单、电台已播记录和歌词偏移。保留本机偏移，不同步删除。</small></span>
               <input type="checkbox" class="setting-checkbox" id="lanCollectionAllowed"></label>
+            <label class="line"><span class="k">允许保存到手机<small>已配对设备可保存本地歌曲。关闭会中断保存，串流播放不受影响。</small></span>
+              <input type="checkbox" class="setting-checkbox" id="lanOfflineAllowed"></label>
             <select class="vin" id="selLanStreamHost" aria-label="串流网卡"></select>
             <div class="authrow lan-actions">
               <button class="ghost" id="btnLanStreamToggle">开启服务</button>
@@ -1007,6 +1011,7 @@
             <div id="lanStreamPair" hidden>
               <div id="lanStreamQr" role="img" aria-label="手机配对二维码"></div>
               <div id="lanStreamUrl"></div>
+              <div id="lanTrustedDevices"></div>
             </div>
           </div>
         </section>

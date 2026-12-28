@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import https from 'node:https';
+import trust from '../main/lan-trust.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -15,7 +17,7 @@ const cover = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
 const online = ['ne:123', 'bil:BV1234567890:2', 'qq:12345678', 'kg:' + 'a'.repeat(32)];
 const bytes = Buffer.concat([Buffer.from('fLaC'), Buffer.from(Array.from({ length: 65537 }, (_, i) => i % 256))]);
 
-async function setup(t) {
+async function setup(t, allowOffline = false) {
   const dir = await mkdtemp(join(tmpdir(), 'nckik-lan-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const filePath = join(dir, '原盘.FLAC');
@@ -56,7 +58,7 @@ async function setup(t) {
     applyHandoff: payload => received.push(payload)
   });
   t.after(() => server.stop());
-  const details = await server.start({ host });
+  const details = await server.start({ host, allowOffline });
   const url = new URL(details.pairUrl);
   const token = url.searchParams.get('token');
   const request = (path, options = {}) => fetch(url.origin + path, {
@@ -78,6 +80,115 @@ async function setup(t) {
   });
   return { server, details, url, token, request, json, post, tracks, id, commands, received, dir };
 }
+
+test('保存默认关闭，授权后只接受本地整曲，文件替换后拒绝旧分段', async t => {
+  const normal = await setup(t);
+  const track = (await normal.json('/api/library')).items[1];
+  assert.equal(track.canSave, undefined);
+  await normal.json('/api/manifest/' + track.id, 403);
+  const { request, json, tracks, id } = await setup(t, true);
+  const items = (await json('/api/library')).items;
+  assert.equal(items[0].canSave, undefined);
+  await json('/api/manifest/' + id, 403);
+  assert.equal(items[1].canSave, true);
+  const manifest = await json('/api/manifest/' + items[1].id);
+  assert.equal(manifest.sha256, createHash('sha256').update(bytes.subarray(8)).digest('hex'));
+  const path = '/api/download/' + items[1].id;
+  const headers = { Range: 'bytes=10-', 'If-Match': manifest.etag };
+  const response = await request(path, { headers });
+  assert.equal(response.status, 206);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(18));
+  await writeFile(tracks[1].path, bytes);
+  await json(path, 412, { headers });
+});
+
+test('离线专辑跨搜索分页，按碟号和曲号排序，隔离同名专辑和分轨', async t => {
+  const { tracks, dir, json } = await setup(t, true);
+  Object.assign(tracks[1], { albumArtist: '甲', trackNumber: 3 });
+  tracks.push({ ...tracks[1], path: join(dir, 'a.wav'), title: '开头', trackNumber: 1 },
+    { ...tracks[1], path: join(dir, 'b.wav'), title: '下碟', discNumber: 2, trackNumber: 1 },
+    { ...tracks[1], path: join(dir, 'c.wav'), albumArtist: '乙' });
+  const [seed] = (await json('/api/library?q=雨&limit=1')).items;
+  const { items } = await json('/api/album/' + seed.id);
+  assert.deepEqual(items.map(row => row.title), ['开头', '雨', '下碟']);
+  assert.deepEqual(items.map(row => row.trackNumber), [1, 2, 3]);
+  assert.ok(items.every(row => row.offlineAlbum === seed.offlineAlbum && row.canSave));
+  const normal = await setup(t);
+  await normal.json('/api/album/' + (await normal.json('/api/library')).items[1].id, 403);
+});
+
+test('运行中撤销保存权限会中断下载，保留原有串流和配对', async t => {
+  const { server, request, json, tracks, details } = await setup(t);
+  const item = (await json('/api/library')).items[1];
+  await writeFile(tracks[1].path, Buffer.alloc(16 * 1024 * 1024));
+  assert.equal(server.setOffline(true).pairUrl, details.pairUrl);
+  const manifest = await json('/api/manifest/' + item.id);
+  const response = await request('/api/download/' + item.id, {
+    headers: { Range: 'bytes=0-', 'If-Match': manifest.etag }
+  });
+  assert.equal(response.status, 206);
+  server.setOffline(false);
+  await assert.rejects(response.arrayBuffer());
+  const denied = await request('/api/manifest/' + item.id);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('x-nckik-offline'), 'disabled');
+  assert.equal((await json('/api/library')).items[1].canSave, undefined);
+  const stream = await request('/api/stream/' + item.id, { headers: { Range: 'bytes=0-7' } });
+  assert.equal((await stream.arrayBuffer()).byteLength, 8);
+  server.setOffline(true);
+  assert.equal((await json('/api/library')).items[1].canSave, true);
+});
+
+test('加密配对只有一次，重启可重连，撤权只影响指定手机', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'nckik-trust-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storage = { isEncryptionAvailable: () => true, encryptString: v => Buffer.from(v), decryptString: v => v.toString() };
+  const openTrust = () => trust.openTrust(dir, storage);
+  const server = createLanStreamServer({ allowLoopback: true, openTrust, getLibrary: async () => [] });
+  t.after(() => server.stop());
+  const start = () => server.start({ host, secure: true });
+  const identity = await openTrust();
+  let url = new URL((await start()).pairUrl);
+  assert.equal(url.hash, '#' + identity.pin);
+  const call = (path, token, name) => new Promise((resolve, reject) => {
+    const req = https.request(new URL(path, url), {
+      method: name ? 'POST' : 'GET', ca: identity.tls.cert, agent: false,
+      checkServerIdentity: (_, cert) => cert.fingerprint256.replaceAll(':', '').toLowerCase() === identity.pin
+        ? undefined : Error('电脑身份不匹配'),
+      headers: { Authorization: 'Bearer ' + token }
+    }, res => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, ...JSON.parse(data || '{}') }));
+    });
+    req.on('error', reject);
+    req.end(name ? JSON.stringify({ name }) : undefined);
+  });
+  const enroll = name => call('/api/enroll', url.searchParams.get('token'), name);
+  const first = await enroll('手机甲');
+  assert.equal(first.status, 200);
+  assert.equal((await enroll('重复')).status, 403);
+  assert.equal((await call('/api/library', url.searchParams.get('token'))).status, 403);
+  url = new URL(server.regenerateToken().pairUrl);
+  const second = await enroll('手机乙');
+  assert.equal(second.status, 200);
+  server.stop();
+  url = new URL((await start()).pairUrl);
+  const status = server.status();
+  assert.equal(status.trustedDevices.length, 2);
+  assert.ok(!JSON.stringify(status).includes(first.token));
+  assert.equal((await call('/api/ping', first.token)).status, 204);
+  server.setOffline(true);
+  server.allowDevice({ id: status.trustedDevices[0].id, enabled: true });
+  assert.ok((await call('/api/info', first.token)).capabilities.includes('offline'));
+  assert.ok(!(await call('/api/info', second.token)).capabilities.includes('offline'));
+  server.allowDevice({ id: status.trustedDevices[0].id, enabled: false });
+  assert.ok(!(await call('/api/info', first.token)).capabilities.includes('offline'));
+  server.revoke(status.trustedDevices[0].id);
+  assert.equal((await call('/api/library', first.token)).status, 403);
+  assert.equal((await call('/api/library', second.token)).status, 200);
+  assert.equal((await openTrust()).list().length, 1);
+});
 
 test('只允许本机私网地址或显式启用的回环地址，配对页支持网页和 JSON', async t => {
   for (const allowLoopback of [false, 1]) {

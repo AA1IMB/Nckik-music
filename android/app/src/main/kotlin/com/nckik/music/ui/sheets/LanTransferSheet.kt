@@ -196,10 +196,21 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
         }
     }
 
+    var pending by remember { mutableStateOf<String?>(null) }
+    pending?.let { raw ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("记住这台电脑？") },
+            text = { Text("确认配对码来自你的电脑。以后打开应用时，将在局域网内自动重连。") },
+            confirmButton = { GlassTextButton(onClick = { pending = null; onConnect(raw) }) { Text("配对并记住") } },
+            dismissButton = { GlassTextButton(onClick = { pending = null }) { Text("取消") } },
+        )
+    }
+
     fun connect(rawUrl: String) {
         focus.clearFocus()
         link = ""
-        onConnect(rawUrl)
+        if (rawUrl.trim().startsWith("https://")) pending = rawUrl else onConnect(rawUrl)
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
@@ -471,7 +482,9 @@ private class QrCamera(
             null
         } ?: return
         try {
-            LanTransferClient.parseAndValidateLanUrl(text)
+            if (runCatching { java.net.URI(text).rawPath }.getOrNull() == "/pair")
+                com.nckik.music.data.LanLinkClient.parseAndValidatePairUrl(text)
+            else LanTransferClient.parseAndValidateLanUrl(text)
         } catch (_: IllegalArgumentException) {
             return
         }

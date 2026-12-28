@@ -31,7 +31,7 @@ data class LanSessionInfo(
     val apiUrl: String,
 )
 
-class LanTransferException(message: String) : IOException(message)
+class LanTransferException(message: String, val stopBatch: Boolean = false) : IOException(message)
 
 /** 网络操作为阻塞式，请在后台线程调用。 */
 object LanTransferClient {

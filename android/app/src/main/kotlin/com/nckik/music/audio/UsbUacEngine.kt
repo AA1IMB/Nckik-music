@@ -422,7 +422,11 @@ internal class UsbPcmConverter(
     private val sampleRate: Int = 48_000,
 ) {
     private val inputBytes = pcmEncodingToBitDepth(encoding) / 8
-    private val scratch by lazy { ByteBuffer.allocateDirect(32 * 1024).order(ByteOrder.LITTLE_ENDIAN) }
+    private val scratch by lazy {
+        // 高采样率时为每次解码预留约 40 毫秒，仍按可写帧数限制实际转换量。
+        val capacity = (sampleRate.toLong() * channels * bytes / 25).coerceIn(32L * 1024, 256L * 1024)
+        ByteBuffer.allocateDirect(capacity.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+    }
     @Volatile private var targetGain = 1.0
     private var currentGain = 1.0
     private val stepPerFrame = 1.0 / (sampleRate.coerceAtLeast(8_000) * 0.015).coerceAtLeast(1.0)

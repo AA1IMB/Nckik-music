@@ -93,6 +93,8 @@ import com.nckik.music.ui.sheets.WebLoginPlatform
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import com.nckik.music.data.OfflineMusic
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -236,6 +238,82 @@ class MainViewModel(
     private val lyricMatches = LyricMatchStore(application.filesDir)
     private val playback = PlaybackController(application, sourceRegistry = sourceRegistry, lyricMatches = lyricMatches)
     private val writes = Mutex()
+    private val offlineWriter = Mutex()
+    private val offlineDir get() = java.io.File(application.filesDir, "pc-music")
+
+    internal suspend fun offlineUsage() = io { OfflineMusic.manage(offlineDir, uiState.value.tracks) }
+
+    internal suspend fun removeOffline(track: LocalTrack?) = offlineWriter.withLock {
+        writes.withLock {
+            val state = uiState.value
+            val updated = if (track == null) state.tracks else {
+                if (!track.id.startsWith("pcfile:") || track !in state.tracks)
+                    throw LanTransferException("曲库已更新，请重新选择")
+                val lists = io { store.loadUserLists() }
+                fun JsonObject.rows(key: String) = (get(key) as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+                val refs = lists.rows("favorites") + lists.rows("playlists").flatMap { it.rows("tracks") }
+                if (refs.any { it["id"] == JsonPrimitive(track.id) } || playback.state.value.queue.any { it.id == track.id })
+                    throw LanTransferException("请先从播放队列、红心和歌单中移除这首歌")
+                state.tracks.filterNot { it.id == track.id }
+            }
+            withContext(NonCancellable) {
+                if (track != null) {
+                    io { store.saveLibraryCache(updated) }
+                    mutableState.update { it.copy(tracks = updated) }
+                }
+                io { OfflineMusic.manage(offlineDir, updated + playback.state.value.queue, track, track == null) }
+            }
+        }
+    }
+
+    internal suspend fun pcAlbum(seed: LocalTrack) = io {
+        LanLinkClient.album(privateLibrary.target(uiState.value.settings), seed)
+    }
+
+    internal suspend fun savePcTrack(track: LocalTrack, progress: (Int) -> Unit) = offlineWriter.withLock {
+        val settings = uiState.value.settings
+        val saved = withContext(Dispatchers.IO) {
+            val pc = privateLibrary.target(settings)
+            val info = LanLinkClient.manifest(pc, track.id)
+            val file = try {
+                OfflineMusic.save(offlineDir, info, {
+                    ensureActive()
+                    if (settings.lanServer != uiState.value.settings.lanServer) throw LanTransferException("已断开连接")
+                }, progress) { start, consume -> LanLinkClient.download(pc, track.id, info, start, consume) }
+            } catch (error: LanTransferException) {
+                throw error
+            } catch (_: java.io.IOException) {
+                throw LanTransferException("保存中断，请检查网络和手机空间，再次保存可继续", stopBatch = true)
+            }
+            fun localUri(asset: java.io.File) = androidx.core.content.FileProvider.getUriForFile(
+                application, application.packageName + ".fileprovider", asset).toString()
+            ensureActive()
+            val lyrics = OfflineMusic.attachment(offlineDir, "lrc") {
+                LanLinkClient.fetchLyrics(pc, track.id).first.takeIf { it.isNotBlank() }?.toByteArray()
+            }
+            ensureActive()
+            val cover = OfflineMusic.attachment(offlineDir, "cover") {
+                LanLinkClient.offlineCover(pc, track.id)
+            }
+            LocalTrack("pcfile:${info.sha256}:${track.id.substringAfter(':')}", localUri(file), track.title, track.artist,
+                track.album, track.durationSec, track.mimeType, file.name, "电脑离线音乐", info.size,
+                albumArtUri = cover?.let(::localUri), sidecarLrcUri = lyrics?.let(::localUri),
+                albumId = track.albumId, trackNumber = track.trackNumber,
+                codec = info.ext, libraryAddedAt = System.currentTimeMillis())
+        }
+        writes.withLock {
+            val current = uiState.value.tracks
+            val existing = current.firstOrNull { it.id == saved.id }
+            val merged = existing?.copy(albumArtUri = saved.albumArtUri ?: existing.albumArtUri,
+                sidecarLrcUri = saved.sidecarLrcUri ?: existing.sidecarLrcUri, trackNumber = saved.trackNumber) ?: saved
+            if (merged != existing) {
+                val updated = if (existing == null) current + merged else current.map { if (it.id == saved.id) merged else it }
+                io { store.saveLibraryCache(updated) }
+                mutableState.update { it.copy(tracks = updated) }
+            }
+        }
+    }
+
     private val scans = Channel<Boolean>(Channel.CONFLATED)
     private val mutableState = MutableStateFlow(MainUiState())
     val uiState = mutableState.asStateFlow()
@@ -385,7 +463,7 @@ class MainViewModel(
                     saveSettings(settings.copy(customFontName = "", customFontFile = "", customFontRevision = 0L))
                     notify("本机字体不可用，已恢复系统默认")
                 }
-                if ((tracks.isEmpty() || tracks.any { it.codec.isBlank() }) && (hasAudioPermission() || settings.safFolderUris.isNotEmpty())) {
+                if ((tracks.none { !it.id.startsWith("pcfile:") } || tracks.any { it.codec.isBlank() }) && (hasAudioPermission() || settings.safFolderUris.isNotEmpty())) {
                     scans.trySend(false)
                 }
             }
@@ -590,7 +668,7 @@ class MainViewModel(
             val folders = uiState.value.settings.safFolderUris
             val hasPermission = hasAudioPermission()
             val cached = uiState.value.tracks.associateBy { it.id }
-            val tracks = io {
+            val scannedTracks = io {
                 val saf = scanner.scanSafFolders(application, folders)
                 val media = if (hasPermission) scanner.scanMediaStore(application) else emptyList()
                 val importedAt = System.currentTimeMillis()
@@ -606,6 +684,12 @@ class MainViewModel(
             writes.withLock {
                 val state = uiState.value
                 if (folders != state.settings.safFolderUris || hasPermission != hasAudioPermission()) return@withLock
+                // 扫描期间可能有新下载，合并时以写锁内的最新曲库为准。
+                val tracks = io {
+                    scannedTracks + state.tracks.filter {
+                        it.id.startsWith("pcfile:") && java.io.File(offlineDir, it.fileName).isFile
+                    }
+                }
                 val rebound = io {
                     store.saveLibraryCache(tracks)
                     store.rebindStoredLocalTracks(tracks)
@@ -1458,7 +1542,7 @@ class MainViewModel(
 
     internal suspend fun autoSync() {
         uiState.map { it.settings.lanServer }.distinctUntilChanged().collectLatest { pc ->
-            if (pc.host.isBlank() || (!pc.autoCollection && !pc.autoStats)) return@collectLatest
+            if (pc.host.isBlank() || (pc.pin.isBlank() && !pc.autoCollection && !pc.autoStats)) return@collectLatest
             syncStatus.value = ""
             while (true) {
                 delay(3000)
@@ -1468,6 +1552,29 @@ class MainViewModel(
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (_: Exception) { false }
+                if (pc.pin.isNotEmpty()) {
+                    val found = io {
+                        runCatching { com.nckik.music.data.LanSecure.locate(privateLibrary.target(uiState.value.settings)) }.getOrNull()
+                    }
+                    if (found == null) {
+                        syncStatus.value = "暂时连不上电脑，请检查共享和设备授权"
+                        delay(27000)
+                        continue
+                    }
+                    if (found.host != pc.host || found.port != pc.port) {
+                        writes.withLock {
+                            val state = uiState.value.settings
+                            if (state.lanServer == pc && found.pin == pc.pin)
+                                saveSettings(state.copy(lanServer = pc.copy(host = found.host, port = found.port)))
+                        }
+                        return@collectLatest
+                    }
+                    if (!pc.autoCollection && !pc.autoStats) {
+                        syncStatus.value = "已连接"
+                        delay(57000)
+                        continue
+                    }
+                }
                 val collectionOk = !pc.autoCollection || attempt { syncCollection() }
                 val statsOk = !pc.autoStats || attempt { syncListeningStats() }
                 val ok = collectionOk && statsOk
@@ -1520,10 +1627,11 @@ class MainViewModel(
         if (state.busyMessage != null || state.preview != null || state.result != null) return
         if (runCatching { java.net.URI(rawUrl.trim()).rawPath }.getOrNull() == "/pair") {
             runLanOperation("正在配对…", "配对失败，请检查地址、令牌和电脑端服务") {
-                val target = LanLinkClient.parseAndValidatePairUrl(rawUrl)
+                val link = LanLinkClient.parseAndValidatePairUrl(rawUrl)
+                val target = if (link.pin.isEmpty()) link else io { LanLinkClient.enroll(link, android.os.Build.MODEL) }
                 val info = io { LanLinkClient.fetchInfo(target) }
                 configureLibrary(LAN_KEY, target.token) {
-                    it.copy(lanServer = LanServerConfig(target.host, target.port, info.deviceName, info.appVersion))
+                    it.copy(lanServer = LanServerConfig(target.host, target.port, info.deviceName, info.appVersion, pin = target.pin))
                 }
                 LanTransferUiState()
             }
