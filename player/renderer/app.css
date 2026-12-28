@@ -147,7 +147,7 @@ body::before {
 }
 #flowArtwork canvas {
   position: absolute; left: 50%; top: 50%; width: calc(hypot(100vw, 100vh) + 4px); height: auto;
-  transform: translate(-50%, -50%); opacity: 0; transition: opacity .85s ease;
+  transform: translate(-50%, -50%); opacity: 0; transition: opacity 1s ease;
 }
 #flowArtwork canvas.current { opacity: 1; }
 body.flow-light:has(#bgPhotoLayer[hidden]) #flowArtwork { opacity: var(--flow-strength,.34); }
@@ -2025,11 +2025,11 @@ body:not(.low-motion) :is(.drawer, #artistPanel, #statsModal, .pop, .idn-pop, .l
 }
 /* 只调节模糊后的底图，保留前景原色。反相两次将暗部抬起，同时保留纯白。 */
 body[data-glass="liquid"] {
-  --glass-edge: #ffffff4a; --glass-glint: #ffffff20;
+  --glass-edge: #ffffff42; --glass-glint: #ffffff18;
   --glass-light: brightness(.48);
 }
 body[data-glass="liquid"][data-tone="light"] {
-  --glass-edge: #ffffffcf; --glass-glint: #ffffff54;
+  --glass-edge: #ffffffba; --glass-glint: #ffffff38;
   --glass-light: invert(1) brightness(.51) invert(1);
 }
 body[data-glass="liquid"].mini:not(.low-motion) .mini-shell {
@@ -2041,14 +2041,14 @@ body[data-glass="liquid"]:not(.low-motion) :is(.drawer, #artistPanel, #statsModa
   --fg3: color-mix(in srgb, var(--fg) 82%, transparent);
   --ctl: color-mix(in srgb, var(--fg) 92%, transparent);
   background: color-mix(in srgb, var(--panel) var(--liquid-tint, 45%), transparent);
-  backdrop-filter: blur(var(--liquid-blur, 15px)) saturate(88%) var(--glass-light);
+  backdrop-filter: blur(var(--liquid-blur, 15px)) saturate(82%) var(--glass-light);
   border-color: var(--glass-edge) var(--panelBd) var(--glass-edge) var(--panelBd);
   box-shadow: inset 1px 1px 1px var(--glass-edge), inset -1px -1px 1px var(--glass-glint),
-    inset 0 0 5px var(--glass-glint), 0 2px 5px #0001, 0 18px 56px #0003;
+    inset 0 0 3px var(--glass-glint), 0 2px 5px #0001, 0 18px 56px #0003;
 }
 body[data-glass="liquid"]:not(.low-motion) #plSearch::placeholder { color: var(--fg3); }
 /* 与流光共用可见性标记，恢复显示后交由合成器重新取样。 */
-body[data-glass="liquid"].flow-hidden :is(.drawer, #artistPanel, #statsModal, #health, #tagMenu, #tagEditor, .pop, .idn-pop, .lyr-tools, .fs-exit) {
+body[data-glass="liquid"]:is(.flow-hidden, .low-motion) :is(.drawer, #artistPanel, #statsModal, #health, #tagMenu, #tagEditor, .pop, .idn-pop, .lyr-tools, .fs-exit) {
   background: var(--panel);
   backdrop-filter: none;
 }

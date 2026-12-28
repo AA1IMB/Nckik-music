@@ -126,7 +126,19 @@ function applyPlaybackGain() {
   refreshFormat();
 }
 
-let seekRevision = 0;
+let seekRevision = 0, pendingExclusiveSeek = 0, exclusiveIntent = 0;
+function requestExclusivePlay() {
+  const request = ++exclusiveIntent, sequence = loadSeq;
+  const current = () => request === exclusiveIntent && sequence === loadSeq && S.excl.active;
+  return window.api.exclPlay().then(r => {
+    if (!current()) return;
+    if (!r?.ok) { toast(r?.message || '无法恢复独占播放，请检查输出设备'); return; }
+    S.excl.playing = S.playing = true;
+    syncPlayIcon();
+    syncClock();
+    startFrame();
+  }).catch(() => { if (current()) toast('无法恢复独占播放，请检查输出设备'); });
+}
 function pbSeek(sec) {
   const revision = ++seekRevision;
   cancelCrossfade();
@@ -144,6 +156,7 @@ function pbSeek(sec) {
         playback.seek = seek;
       }
       const sequence = loadSeq;
+      pendingExclusiveSeek = revision;
       window.api.exclSeek(target).then(r => {
         // 连续拖动、复读回跳或换曲后，旧请求的回执不能覆盖新位置。
         if (sequence !== loadSeq || revision !== seekRevision || !S.excl?.active) return;
@@ -154,6 +167,7 @@ function pbSeek(sec) {
           renderFrameOnce();
         }
       }).catch(() => {}).finally(() => {
+        if (pendingExclusiveSeek === revision) pendingExclusiveSeek = 0;
         if (playback?.seek === seek) playback.seek = null;
       });
     }
@@ -167,6 +181,9 @@ function pbSeek(sec) {
 
 function deactivateExclusive(stopNative = true) {
   if (!S.excl) return;
+  ++exclusiveIntent;
+  ++seekRevision;
+  pendingExclusiveSeek = 0;
   const was = S.excl.active;
   S.excl.active = false;
   S.excl.playing = false;

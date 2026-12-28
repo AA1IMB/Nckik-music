@@ -700,9 +700,9 @@
           <div class="lbl" id="secAudio">音频</div>
           <div class="group">
             <div class="line"><div class="k">输出设备</div><div class="v" id="setDev">默认设备</div></div>
-            <div class="line"><div class="k">USB 独占<small id="usbExclSub">绕过系统混音直通 USB DAC（WASAPI 独占，支持本地无损与在线音源自适应直通）</small></div>
+            <div class="line"><div class="k">USB 独占<small id="usbExclSub">使用 WASAPI 独占输出，其他应用可能暂时无法发声</small></div>
               <button type="button" role="switch" aria-label="USB 独占" data-sync-switch class="sw" id="swUsbExcl"><i></i></button></div>
-            <div class="line"><div class="k">无缝播放<small id="gaplessSub">开启后同采样率曲目在 USB 独占下零间隙衔接（适合现场与概念专辑）</small></div>
+            <div class="line"><div class="k">无缝播放<small id="gaplessSub">使用 USB 独占时，连续播放同采样率的歌曲</small></div>
               <button type="button" role="switch" aria-label="无缝播放" data-sync-switch class="sw" id="swGapless"><i></i></button></div>
           </div>
           <div class="group">

@@ -13,6 +13,15 @@ import org.junit.Test
 class NotificationLyricsTest {
     private val lines = listOf(LyricLine(2.0, "第一句"), LyricLine(4.0, "第二句"), LyricLine(6.0, " "))
 
+    @Test fun scheduleOnlyUpcomingLines() {
+        assertNull(nextCardDelayMs(emptyList(), 0.0, 0.0, 1f))
+        assertEquals(1000L, nextCardDelayMs(lines, 0.0, 0.0, 2f))
+        assertEquals(500L, nextCardDelayMs(lines, 1.0, .5, 1f))
+        assertTrue(nextCardDelayMs(lines, 3.0, 0.0, 2f)!! in 479L..481L)
+        assertNull(nextCardDelayMs(lines, 6.0, 0.0, 1f))
+        assertEquals(5000L, nextCardDelayMs(listOf(LyricLine(60.0, "远句")), 0.0, 0.0, 1f))
+    }
+
     @Test fun titleFallback() {
         assertNull(notificationLine(emptyList(), 3.0, 0.0, true))
         assertNull(notificationLine(lines, 1.0, 0.0, true))

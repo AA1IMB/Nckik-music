@@ -13,7 +13,15 @@
 #include <unistd.h>
 
 namespace {
-constexpr unsigned kCapacity = 256 * 1024;
+// 高采样率下为解码线程调度抖动预留约 250 毫秒。普通格式维持原容量。
+constexpr unsigned kCapacity = 512 * 1024;
+constexpr unsigned bufferLimit(unsigned rate, unsigned frame) {
+    const unsigned target = rate * frame / 4;
+    return target < 256 * 1024 ? 256 * 1024 : target > kCapacity ? kCapacity : target;
+}
+static_assert(bufferLimit(48000, 4) == 256 * 1024);
+static_assert(bufferLimit(192000, 8) == 384000);
+static_assert(bufferLimit(384000, 8) == kCapacity);
 constexpr unsigned kPackets = 8;
 constexpr unsigned kPool = 16;
 constexpr size_t kUrbSize = sizeof(usbdevfs_urb) + kPackets * sizeof(usbdevfs_iso_packet_desc);
@@ -22,11 +30,12 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 // 单写单读。仅在工作线程退出后清零两个计数器，利用无符号差值处理回绕。
 struct Ring {
     uint8_t data[kCapacity];
+    unsigned limit = kCapacity;
     std::atomic<uint32_t> head{0}, tail{0};
 
     unsigned write(const uint8_t* src, unsigned bytes, unsigned frame) {
         const uint32_t w = head.load(std::memory_order_relaxed);
-        const unsigned free = kCapacity - (w - tail.load(std::memory_order_acquire));
+        const unsigned free = limit - (w - tail.load(std::memory_order_acquire));
         if (bytes > free) bytes = free;
         bytes -= bytes % frame;
         const unsigned start = w % kCapacity;
@@ -259,6 +268,7 @@ Java_com_nckik_music_audio_UsbUacNative_nativeOpen(
     e->endpoint = endpointAddress;
     e->maxPacket = maxPacketSize;
     e->frameSize = channels * subframeBytes;
+    e->ring.limit = bufferLimit(sampleRate, e->frameSize);
     e->ticks = ticks;
     e->increment = static_cast<unsigned>(increment);
     // 高速端点每微帧一次时，原四组请求仅覆盖 4 ms，后台线程稍晚唤醒就会断流。
@@ -290,7 +300,7 @@ Java_com_nckik_music_audio_UsbUacNative_nativeWritableFrames(JNIEnv*, jclass, jl
     Engine* e = lookup(handle);
     if (!e || e->disconnected.load()) return -1;
     const auto used = e->ring.head.load() - e->ring.tail.load();
-    return static_cast<jint>((kCapacity - used) / e->frameSize);
+    return static_cast<jint>((e->ring.limit - used) / e->frameSize);
 }
 
 extern "C" JNIEXPORT jint JNICALL

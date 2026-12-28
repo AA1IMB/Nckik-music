@@ -254,6 +254,15 @@ uniform float padding;
 uniform float heightPx;
 uniform float amountPx;
 uniform float dispersion;
+uniform float darkSurface;
+
+// 依据已模糊的局部亮度平滑保护文字对比度，避免整块玻璃随单个亮点闪动。
+half4 adaptTone(half4 c) {
+    float y = dot(float3(c.rgb), float3(0.2126, 0.7152, 0.0722));
+    float glare = mix(float(c.a) - y, y, darkSurface);
+    float weight = smoothstep(0.20, 0.46, glare) * 0.11;
+    return half4(mix(c.rgb, half3((1.0 - darkSurface) * c.a), half(weight)), c.a);
+}
 
 // 有限斜率的圆弧近似，边缘不再因开方精度丢失产生突跳。
 float circleMap(float x) {
@@ -265,25 +274,25 @@ half4 main(float2 pixel) {
     float radius = radiusAt(p);
     float sd = sdRoundedRect(p, radius);
     if (sd > 0.0) return half4(0.0);
-    if (sd <= -heightPx) return content.eval(pixel);
+    if (sd <= -heightPx) return adaptTone(content.eval(pixel));
     float curvature = circleMap(smoothstep(-heightPx, 0.0, sd));
     float2 shift = -gradSdRoundedRect(p, radius) * (curvature * amountPx);
     float2 uv = pixel + shift;
 """
 
 private const val Refraction = LensBody + """
-    return content.eval(uv);
+    return adaptTone(content.eval(uv));
 }
 """
 
 // 采用三通道 RGB 光学色散替代七次全纹理采样，兼顾边缘棱镜质感与高帧率。
 private const val RefractionWithDispersion = LensBody + """
-    float2 spread = shift * dispersion * (0.10 + 0.28 * abs(p.x * p.y / max(extent.x * extent.y, 1.0)));
+    float2 spread = shift * dispersion * (0.055 + 0.16 * abs(p.x * p.y / max(extent.x * extent.y, 1.0)));
     half4 red = content.eval(uv + spread);
     half4 green = content.eval(uv);
     half4 blue = content.eval(uv - spread);
     half a = (red.a + green.a + blue.a) * 0.333333;
-    return half4(min(half3(red.r, green.g, blue.b), half3(a)), a);
+    return adaptTone(half4(min(half3(red.r, green.g, blue.b), half3(a)), a));
 }
 """
 
@@ -293,7 +302,7 @@ half4 main(float2 pixel) {
     float2 p = pixel - extent;
     float2 grad = gradSdRoundedRect(p, radiusAt(p));
     float d = dot(grad, float2(-0.68, -0.73));
-    float intensity = (0.06 + 0.94 * pow(abs(d), 2.2)) * (d >= 0.0 ? 1.0 : 0.35);
+    float intensity = (0.035 + 0.965 * pow(abs(d), 2.8)) * (d >= 0.0 ? 1.0 : 0.35);
     return half4(intensity);
 }
 """
@@ -312,12 +321,13 @@ private class LiquidShaders {
     fun highlight(size: Size, radii: FloatArray): Brush =
         ShaderBrush(program("光泽", DirectionalHighlight, size, radii))
 
-    fun refract(size: Size, radii: FloatArray, lens: LiquidLens, padding: Float): RenderEffect {
+    fun refract(size: Size, radii: FloatArray, lens: LiquidLens, padding: Float, dark: Boolean): RenderEffect {
         val shader = if (lens.dispersion > 0f) {
             program("RefractionWithDispersion", RefractionWithDispersion, size, radii).apply {
                 setFloatUniform("dispersion", lens.dispersion)
             }
         } else program("Refraction", Refraction, size, radii)
+        shader.setFloatUniform("darkSurface", if (dark) 1f else 0f)
         shader.setFloatUniform("padding", padding)
         shader.setFloatUniform("heightPx", lens.height)
         shader.setFloatUniform("amountPx", lens.amount)
@@ -330,7 +340,7 @@ private class LiquidShaders {
 internal fun glassContrastMatrix(dark: Boolean): FloatArray {
     val gain = if (dark) .46f else .48f
     val offset = if (dark) 0f else 1f - gain
-    return vibrancyMatrix(saturation = 1.22f, brightness = 0f).apply {
+    return vibrancyMatrix(saturation = 1.08f, brightness = 0f).apply {
         for (row in 0..2) {
             for (col in 0..2) this[row * 5 + col] *= gain
             this[row * 5 + 4] = offset * 255f
@@ -412,7 +422,7 @@ private fun Modifier.sampleBackdrop(
                     val fullRadii = shape.radii(size, this, layoutDirection)
                     val scaledRadii = FloatArray(fullRadii.size) { fullRadii[it] * sampleScale }
                     runCatching {
-                        RenderEffect.createChainEffect(shaders.refract(scaledSize, scaledRadii, lens, pad.toFloat()), base)
+                        RenderEffect.createChainEffect(shaders.refract(scaledSize, scaledRadii, lens, pad.toFloat(), dark), base)
                     }.getOrDefault(base)
                 } else base
                 sample.renderEffect = effect.asComposeRenderEffect()
@@ -522,14 +532,14 @@ internal fun Modifier.renderGlass(
         ) else null
         val gleam = if (spec.diffuse > 0f || blend != null) Brush.verticalGradient(
             0f to Color.White, .36f to Color.White.copy(alpha = .32f), 1f to Color.Transparent,
-            endY = minOf(size.height * .78f, 72.dp.toPx()).coerceAtLeast(1f),
+            endY = minOf(size.height * .55f, 56.dp.toPx()).coerceAtLeast(1f),
         ) else null
         val diagonal = if (liquid) Brush.linearGradient(
             0f to Color.White, .32f to Color.White.copy(alpha = .38f), .60f to Color.White.copy(alpha = .08f),
             1f to Color.White.copy(alpha = .35f), end = Offset(size.width, size.height),
         ) else null
         val arc = if (liquid && strong && !tokens.lowMotion) Brush.radialGradient(
-            listOf(Color.White.copy(alpha = .12f), Color.Transparent),
+            listOf(Color.White.copy(alpha = .085f), Color.Transparent),
             center = Offset(size.width * .23f, -size.width * .18f),
             radius = (size.width * .18f + minOf(size.height * .62f, 76.dp.toPx())).coerceAtLeast(1f),
         ) else null

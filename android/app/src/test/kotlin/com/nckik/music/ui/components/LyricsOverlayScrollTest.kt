@@ -103,4 +103,10 @@ class LyricsOverlayScrollTest {
         assertEquals(42.4f, nextFlowAngle(42f, 30_000_000_000L, 100), .001f)
         assertEquals(.4f, nextFlowAngle(359.6f, 100_000_000L, 200), .001f)
     }
+
+    @org.junit.Test fun slowLinesDoNotOvershoot() {
+        assertEquals(80f, boundedFollowVelocity(120f, 10f, 64f), .001f)
+        assertEquals(-80f, boundedFollowVelocity(-120f, -10f, 64f), .001f)
+        assertEquals(20f, boundedFollowVelocity(20f, 10f, 64f), .001f)
+    }
 }

@@ -20,6 +20,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.requiredSize
 import kotlin.math.hypot
@@ -108,16 +113,21 @@ fun PlayerBackdrop(
         label = "舞台主题色",
     )
     Box(modifier.fillMaxSize().clipToBounds().background(base)) {
-        Crossfade(cover, animationSpec = if (lowMotion) snap() else tween(NckikMotion.BackdropTransitionDurationMs), label = "封面背景") { artwork ->
-            if (artwork != null) {
-                // 切歌时仅执行一次低分辨率预柔化，避免每帧在全屏放大图像上运行 72dp 高斯模糊。
-                val image = remember(artwork, flowingLight, flowBlur) {
-                    if (flowingLight) {
-                        val edge = minOf(artwork.width, artwork.height)
-                        val square = Bitmap.createBitmap(artwork, (artwork.width - edge) / 2, (artwork.height - edge) / 2, edge, edge)
-                        softenCover(square, 48f, gaussian = true, strength = flowBlur).asImageBitmap()
-                    } else softenCover(artwork).asImageBitmap()
-                }
+        // 在后台只处理最新封面。准备期间沿用上张小纹理，避免快速切歌时保留多张原图。
+        val blurKey = if (flowingLight) flowBlur else 0
+        var texture by remember { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(cover, flowingLight, blurKey) {
+            val source = cover
+            texture = if (source == null) null else withContext(Dispatchers.Default) {
+                if (flowingLight) {
+                    val edge = minOf(source.width, source.height)
+                    val square = Bitmap.createBitmap(source, (source.width - edge) / 2, (source.height - edge) / 2, edge, edge)
+                    softenCover(square, 48f, gaussian = true, strength = blurKey).asImageBitmap()
+                } else softenCover(source).asImageBitmap()
+            }
+        }
+        Crossfade(texture, animationSpec = if (lowMotion) snap() else tween(if (flowingLight) 1000 else NckikMotion.BackdropTransitionDurationMs), label = "封面背景") { image ->
+            if (image != null) {
                 val scrim = remember(dark, flowingLight, flowStrength) {
                     val adjust = (34 - flowStrength.coerceIn(15, 50)) / 100f
                     Brush.verticalGradient(

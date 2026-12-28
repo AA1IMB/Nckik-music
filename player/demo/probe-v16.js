@@ -93,7 +93,7 @@ async function until(predicate, timeout = 6500) {
 async function expect(name, expression, timeout) {
   const ok = await until(() => js('Boolean(' + expression + ')'), timeout);
   const detail = ok ? undefined : await js(`({
-    hidden: document.hidden, tiltEnabled: coverTiltEnabled(), tiltX: coverTilt.x, tiltY: coverTilt.y,
+    hoverEvents: window.__hoverEvents, hidden: document.hidden, tiltEnabled: coverTiltEnabled(), tiltX: coverTilt.x, tiltY: coverTilt.y,
     pane: $('#setNav .on')?.dataset.sec, src: audio.currentSrc, paused: audio.paused, mediaError: audio.error?.message,
     backend: rhythm.backend, audioContext: rhythm.context?.state, bodyClasses: document.body.className,
     bass: ${css('rhy-bass')}, glow: ${css('rhy-glow')}, theme: S.settings?.customTheme, status: $('#themeStatus').textContent,
@@ -880,11 +880,24 @@ async function probeCoverTilt() {
     await js("delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); void 0");
     await hover(.24, .24);
     await expect('页面恢复后响应新的封面指针事件', tilted);
+    const originalSize = await js('[innerWidth, innerHeight]');
     await click('#btnMini');
     await expect('进入迷你模式时复位封面并停止 rAF', `window.P2.state.mini && (${resting})`);
     await moveMouse(4, 70);
     await click('#miniExpand');
     await expect('退出迷你模式后封面保持静止', `!window.P2.state.mini && (${resting}) && innerHeight > 400`);
+    await expect('还原窗口后恢复前台渲染', "!isPlayerWindowBackground() && !document.body.classList.contains('flow-hidden')");
+    await expect('恢复主窗口原始尺寸后接受首次悬停', `Math.abs(innerWidth - ${originalSize[0]}) <= 1 && Math.abs(innerHeight - ${originalSize[1]}) <= 1`);
+    // 窗口还原后，先验证封面没有被隐形图层遮挡，再发送单次鼠标移动。
+    await expect('还原后封面可命中', `(() => {
+      const art = $('.cover-art'), rect = art.getBoundingClientRect();
+      return art.contains(document.elementFromPoint(rect.left + rect.width * .76, rect.top + rect.height * .76));
+    })()`);
+    await js(`(() => {
+      window.__hoverEvents = [];
+      const record = e => window.__hoverEvents.push([e.type, e.clientX, e.clientY, e.target.id, e.target.className]);
+      for (const event of ['pointermove', 'pointerout', 'blur']) window.addEventListener(event, record, {once: true});
+    })()`);
     await hover(.76, .76);
     await expect('退出迷你模式后可以重新悬停', tilted);
     await click('#swCover3d');

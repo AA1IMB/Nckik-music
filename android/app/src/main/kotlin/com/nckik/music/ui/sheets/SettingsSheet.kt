@@ -740,7 +740,7 @@ private fun UsbSettings(
     onRequestUsbPermission: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
-    GlassSection("USB 独占输出（Android 14+ / NDK）") {
+    GlassSection("USB 独占输出") {
         GlassChoiceRow("输出模式", settings.usbExclusive.id, UsbExclusiveMode.entries.map { it.id to it.label }, columns = 2) { id ->
             onUpdate { it.copy(usbExclusiveMode = id) }
         }
@@ -883,11 +883,11 @@ private fun PlaybackSettings(
                 onUpdate { it.copy(rgPreamp = preamp) }
             }
             SwitchRow("无缝播放", settings.gapless) { value -> onUpdate { it.copy(gapless = value) } }
-            SwitchRow("实验性低延迟输出（AAudio 优先）", settings.lowLatencyAudio) { value ->
+            SwitchRow("低延迟输出（实验性）", settings.lowLatencyAudio) { value ->
                 onUpdate { it.copy(lowLatencyAudio = value) }
             }
             Text(
-                "缩短音频缓冲并请求低延迟路径；受 Android 音频混音器限制，不等同于 Windows WASAPI 真位完美独占",
+                "优先使用 AAudio。若播放时出现断音，请关闭此选项。",
                 style = MaterialTheme.typography.bodySmall,
                 color = LocalNckikTheme.current.ctl,
             )

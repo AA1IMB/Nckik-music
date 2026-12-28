@@ -1386,23 +1386,14 @@ function togglePlay() {
       syncPlayIcon();
       stopFrame();
       renderFrameOnce();
+      ++exclusiveIntent;
       window.api.exclPause().catch(() => {});
       persistPos(true);
       return;
     }
     const dur = pbDuration();
     if (dur > 0 && pbTime() >= dur - 0.05) S.excl.pos = 0;
-    window.api.exclPlay().then(r => {
-      if (r && r.ok) {
-        S.excl.playing = true;
-        S.playing = true;
-        syncPlayIcon();
-        syncClock();
-        startFrame();
-      } else {
-        toast((r && r.message) || '独占播放恢复失败');
-      }
-    }).catch(() => {});
+    requestExclusivePlay();
     return;
   }
   if (!audio.src && S.i >= 0) {

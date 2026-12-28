@@ -95,6 +95,39 @@ async function verifyPlaybackClock(track) {
     pending[2]({ok:true, pos:1});
     await Promise.resolve();
     assert.equal(pbTime(), 0);
+    let finish;
+    window.api.exclPlay = () => new Promise(resolve => { finish = resolve; });
+    S.playing = false;
+    const late = requestExclusivePlay();
+    loadSeq++;
+    finish({ok:true});
+    await late;
+    assert.equal(S.playing, false);
+    const paused = requestExclusivePlay();
+    ++exclusiveIntent;
+    finish({ok:true});
+    await paused;
+    assert.equal(S.playing, false);
+    // 模拟连续 100 次换曲，所有旧独占请求按倒序完成。
+    const callbacks = [];
+    window.api.exclPlay = () => new Promise(resolve => callbacks.push(resolve));
+    const stale = Array.from({length: 100}, () => {
+      const promise = requestExclusivePlay();
+      loadSeq++;
+      return promise;
+    });
+    callbacks.reverse().forEach(resolve => resolve({ok:true}));
+    await Promise.all(stale);
+    assert.equal(S.playing, false);
+    for (let n = 0; n < 20; n++) {
+      S.excl.active = true;
+      const detached = requestExclusivePlay();
+      deactivateExclusive(false);
+      S.excl.active = true;
+      callbacks.at(-1)({ok:true});
+      await detached;
+      assert.equal(S.playing, false);
+    }
   })()`, ctx);
   assert.deepEqual(seeks, [2.25]);
 }

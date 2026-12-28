@@ -330,6 +330,8 @@ function switchLyricLine(nodes, from, to) {
   const animate = from >= 0 && to >= 0 && Math.abs(to - from) <= 3 && !audio.seeking &&
     !S.settings.lowMotion && !isPlayerWindowBackground() && !document.body.classList.contains('lyr-resize') &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // 仅在视口附近测量两次布局。提前记录中断状态，连续换句时平缓接续。
+  const continuing = lyricAnimations.size > 0;
   const visible = animate ? nodes.slice(Math.max(0, to - 10), to + 11) : [];
   const before = visible.map(node => node.getBoundingClientRect());
   stopLyricAnimations();
@@ -339,13 +341,16 @@ function switchLyricLine(nodes, from, to) {
   const after = visible.map(node => node.getBoundingClientRect());
   visible.forEach((node, index) => {
     const delta = before[index].top - after[index].top;
+    if (Math.abs(delta) > window.innerHeight * .85) return;
+    if (Math.max(before[index].bottom, after[index].bottom) < 0 ||
+        Math.min(before[index].top, after[index].top) > window.innerHeight) return;
     // 长句换行可能令行高成倍变化，限制缩放以免遮挡邻行。
     const scale = Math.max(.64, Math.min(1.55, before[index].height / after[index].height));
     if (!Number.isFinite(scale) || !scale || (Math.abs(delta) < .2 && scale === 1)) return;
     const animation = node.animate([
       { transform: `translateY(${delta}px) scale(${scale})` },
       { transform: 'none' }
-    ], { duration, easing: 'cubic-bezier(.22,.75,.2,1)' });
+    ], { duration, easing: continuing ? 'cubic-bezier(.2,.52,.27,1)' : 'cubic-bezier(.25,.68,.24,1)' });
     lyricAnimations.add(animation);
     animation.onfinish = animation.oncancel = () => lyricAnimations.delete(animation);
   });

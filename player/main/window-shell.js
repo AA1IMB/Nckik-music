@@ -110,20 +110,20 @@ function createWindowShell(ctx) {
       isMini = true;
       ctx.win.setMinimumSize(340, 102);
       ctx.win.setMaximumSize(560, 160);
-      const wa = screen.getPrimaryDisplay().workArea;
+      const wa = screen.getDisplayMatching(preMini.bounds).workArea;
       const w = 384, h = 116;
       const x = Math.round(wa.x + wa.width - w - 24);
       const y = Math.round(wa.y + wa.height - h - 24);
       ctx.win.setBounds({ x, y, width: w, height: h }, false);
       try { ctx.win.setAlwaysOnTop(true, 'floating'); } catch {}
       appTray.updateState({ mini: true });
-      send('win:state', { mini: true, maximized: false, fullscreen: false });
+      syncMainWindowVisibility({ mini: true, maximized: false, fullscreen: false });
       return true;
     }
     isMini = false;
     try { ctx.win.setAlwaysOnTop(false); } catch {}
     ctx.win.setMaximumSize(0, 0);
-    ctx.win.setMinimumSize(860, 560);
+    // 先还原实际尺寸，避免系统先把迷你窗口拉到最小尺寸，导致首次悬停命中旧布局。
     const s = preMini;
     preMini = null;
     if (s && s.bounds) {
@@ -134,8 +134,9 @@ function createWindowShell(ctx) {
     } else {
       ctx.win.setSize(1100, 700);
     }
+    ctx.win.setMinimumSize(860, 560);
     appTray.updateState({ mini: false });
-    send('win:state', { mini: false, maximized: ctx.win.isMaximized() });
+    syncMainWindowVisibility({ mini: false, maximized: ctx.win.isMaximized() });
     return false;
   }
 

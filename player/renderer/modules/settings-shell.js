@@ -1246,7 +1246,10 @@ function bind() {
   ['playing', 'pause', 'waiting', 'seeking', 'seeked', 'ratechange']
     .forEach(event => onTransport(event, scheduleSharedCueEnd));
   document.addEventListener('visibilitychange', () => {
-    if (!window.P2 || window.P2.syncWinVisibility()) syncFrameVisibility();
+    const changed = window.P2?.syncWinVisibility();
+    if (!window.P2 || changed || document.body.classList.contains('flow-hidden') !== isPlayerWindowBackground()) {
+      syncFrameVisibility();
+    }
   });
   window.addEventListener('resize', sizeRhythmCanvas);
   if (window.api && window.api.onExclEvent) {
@@ -1256,7 +1259,9 @@ function bind() {
         readRhythmPacket(ev);
       } else if (ev.ev === 'tick') {
         if (!S.excl.active) return;
-        const nextPos = Number(ev.pos) || 0;
+        // 独占定位还未确认时，旧时钟不能覆盖用户刚拖到的位置。
+        if (pendingExclusiveSeek || !Number.isFinite(Number(ev.pos))) return;
+        const nextPos = Math.max(0, Number(ev.pos));
         S.excl.pos = nextPos;
         if (Number(ev.dur) > 0) S.excl.dur = Number(ev.dur);
         // 主窗在后台时，桌面歌词定时器也依赖这个时钟的校准。
@@ -1303,15 +1308,7 @@ function bind() {
         if (window.P2 && window.P2.onTrackEnded()) return;
         if (S.settings.playMode === 'one') {
           pbSeek(0);
-          window.api.exclPlay().then(r => {
-            if (r && r.ok) {
-              S.excl.playing = true;
-              S.playing = true;
-              syncPlayIcon();
-              syncClock();
-              startFrame();
-            }
-          }).catch(() => {});
+          requestExclusivePlay();
           return;
         }
         const ni = stepIndex(1);
@@ -1819,18 +1816,18 @@ function syncToggles() {
   const usbSub = $('#usbExclSub');
   if (usbSub) {
     usbSub.textContent = S.settings.usbExclusive
-      ? '已开启：本地与在线音源均通过 WASAPI 独占直通硬件 DAC（异常自动回退系统混音）'
-      : '绕过系统混音直通 USB DAC（WASAPI 独占，支持本地无损与在线音源自适应直通）';
+      ? '优先使用 WASAPI 独占。设备不可用时可能切回系统混音。'
+      : '使用 WASAPI 独占输出，其他应用可能暂时无法发声';
   }
   const swGapless = $('#swGapless');
   if (swGapless) swGapless.classList.toggle('on', !!S.settings.gapless);
   const gapSub = $('#gaplessSub');
   if (gapSub) {
     gapSub.textContent = !S.settings.gapless
-      ? '开启后同采样率曲目在 USB 独占下零间隙衔接（适合现场与概念专辑）'
+      ? '使用 USB 独占时，连续播放同采样率的歌曲'
       : (S.settings.usbExclusive
-          ? '已开启：同采样率曲目原生双缓冲零间隙衔接（跨采样率自动无爆音切频）'
-          : '已开启（待生效）：开启「USB 独占」后即可启用原生双缓冲零间隙衔接');
+          ? '同采样率的歌曲可无缝衔接'
+          : '开启「USB 独占」后生效');
   }
 }
 

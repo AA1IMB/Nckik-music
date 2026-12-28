@@ -14,7 +14,7 @@ function applyAccentTokens(tokens) {
 }
 
 // 仅在封面变化时生成小尺寸高斯模糊图。镜像补边，避免模糊卷入透明像素。
-let flowSource = '', flowBlur = 100;
+let flowSource = '', flowBlur = 100, flowTile, flowThumb;
 function refreshFlowArtwork() {
   if (!S.settings?.flowingLight && !flowSource) return;
   const image = $('#coverImg');
@@ -24,6 +24,7 @@ function refreshFlowArtwork() {
   if (!source || !S.settings?.flowingLight || (image.complete && !image.naturalWidth)) {
     current?.classList.remove('current');
     flowSource = '';
+    flowTile = flowThumb = null;
     return;
   }
   // 遮挡期间不重复生成模糊图。回到前台或移除自定义背景时只处理最新封面。
@@ -32,13 +33,21 @@ function refreshFlowArtwork() {
   if ((source === flowSource && blur === flowBlur) || !image.complete || image.currentSrc !== image.src) return;
   const next = current && source === flowSource ? current : layer.querySelector('canvas:not(.current)');
   const n = next.width;
-  const tile = document.createElement('canvas');
-  tile.width = tile.height = 3 * n;
+  // 复用镜像画布。只缩放一次原图，其余八格从中心小图复制。
+  const tile = flowTile ??= document.createElement('canvas');
+  if (tile.width !== 3 * n) tile.width = tile.height = 3 * n;
   const ctx = tile.getContext('2d');
+  ctx.resetTransform();
+  ctx.clearRect(0, 0, tile.width, tile.height);
   const side = Math.min(image.naturalWidth, image.naturalHeight);
+  const thumb = flowThumb ??= document.createElement('canvas');
+  if (thumb.width !== n) thumb.width = thumb.height = n;
+  const small = thumb.getContext('2d');
+  small.clearRect(0, 0, n, n);
+  small.drawImage(image, (image.naturalWidth-side)/2, (image.naturalHeight-side)/2, side, side, 0, 0, n, n);
   for (let x = 0; x < 3; x++) for (let y = 0; y < 3; y++) {
     ctx.setTransform(x === 1 ? 1 : -1, 0, 0, y === 1 ? 1 : -1, x === 2 ? 3*n : n, y === 2 ? 3*n : n);
-    ctx.drawImage(image, (image.naturalWidth-side)/2, (image.naturalHeight-side)/2, side, side, 0, 0, n, n);
+    ctx.drawImage(thumb, 0, 0);
   }
   const out = next.getContext('2d');
   out.clearRect(0, 0, n, n);
@@ -852,7 +861,7 @@ const coverTilt = {
 };
 
 function coverTiltEnabled() {
-  return S.settings.customTheme.cover3d && !S.settings.lowMotion && !window.P2?.state.mini && !document.hidden;
+  return S.settings.customTheme.cover3d && !S.settings.lowMotion && !window.P2?.state.mini && !isPlayerWindowBackground();
 }
 
 function resetCoverTilt() {
@@ -904,7 +913,7 @@ function bindCoverTilt() {
     }
     const x = clamp((clientX - left) * 2 / width - 1, -1, 1);
     const y = clamp((clientY - top) * 2 / height - 1, -1, 1);
-    if (coverTilt.targetX === x && coverTilt.targetY === y && coverTilt.targetScale === 1.018) return;
+    if (coverTilt.el.classList.contains('tilting') && coverTilt.targetX === x && coverTilt.targetY === y && coverTilt.targetScale === 1.018) return;
     Object.assign(coverTilt, { targetX: x, targetY: y, targetScale: 1.018 });
     coverTilt.el.classList.add('tilting');
     if (!coverTilt.frame) coverTilt.frame = requestAnimationFrame(drawCoverTilt);

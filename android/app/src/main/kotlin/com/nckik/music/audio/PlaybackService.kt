@@ -347,7 +347,8 @@ class PlaybackService : MediaSessionService() {
     private fun refreshCard() {
         refreshButtons()
         val running = settings.notificationLyrics && player.isPlaying && cardLines.isNotEmpty()
-        val line = if (running) notificationLine(cardLines, desktopPositionSec(), cardOffset, true) else null
+        val position = if (running) desktopPositionSec() else 0.0
+        val line = if (running) notificationLine(cardLines, position, cardOffset, true) else null
         if (line != cardLine) {
             cardLine = line
             val metadata = controls.mediaMetadata
@@ -357,16 +358,14 @@ class PlaybackService : MediaSessionService() {
                 listener.onEvents(controls, events)
             }
         }
-        if (!running) {
-            cardJob?.cancel()
+        cardJob?.cancel()
+        cardJob = null
+        if (!running) return
+        val wait = nextCardDelayMs(cardLines, position, cardOffset, player.playbackParameters.speed) ?: return
+        cardJob = scope.launch {
+            delay(wait)
             cardJob = null
-        } else if (cardJob == null) {
-            cardJob = scope.launch {
-                while (isActive) {
-                    delay(180)
-                    refreshCard()
-                }
-            }
+            refreshCard()
         }
     }
 
@@ -953,6 +952,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun skipUnplayable(track: LocalTrack) {
+        // 已暂停或正在淡出时，不允许迟到的失败回调触发下一首。
+        if (!controls.playWhenReady || currentTrack()?.id != track.id) return
         val decision = skipGuard.onUnplayable(
             queueSize = player.mediaItemCount,
             currentIndex = player.currentMediaItemIndex,

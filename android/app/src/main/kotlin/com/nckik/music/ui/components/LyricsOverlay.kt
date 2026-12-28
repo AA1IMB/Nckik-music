@@ -279,7 +279,7 @@ fun LyricsStream(
                 }
             }
         }
-        val followVelocity = remember(lines) { mutableFloatStateOf(0f) }
+        val followVelocity = remember(lines, seekRevision) { mutableFloatStateOf(0f) }
         LaunchedEffect(targetItem, lines, seekRevision, lyricSpeed, practice.rate, anchorPx, maxWidth, gapHeightPx, lowMotion, browsing, showTranslation, showRoma, lyricSpacing, tokens.fontFamily) {
             if (browsing) {
                 followVelocity.floatValue = 0f
@@ -301,10 +301,12 @@ fun LyricsStream(
                 listState.scrollBy(delta)
                 return@LaunchedEffect
             }
-            val initial = lyricFollowVelocity(followVelocity.floatValue, delta)
-            val fast = abs(delta) > info.viewportSize.height * .35f || initial != 0f
+            // 低速时限制初速度，避免超过临界阻尼允许的速度后反向回弹。
+            val inherited = lyricFollowVelocity(followVelocity.floatValue, delta)
+            val fast = abs(delta) > info.viewportSize.height * .35f || inherited != 0f
             val interval = if (focusLine in 0 until lines.lastIndex) lines[focusLine + 1].t - lines[focusLine].t else 0.0
             val stiffness = followStiffness(lyricSpeed, practice.rate, interval, fast)
+            val initial = boundedFollowVelocity(inherited, delta, stiffness)
             listState.scroll {
                 var last = 0f
                 AnimationState(initialValue = 0f, initialVelocity = initial).animateTo(
@@ -627,6 +629,11 @@ private fun DrawScope.drawLyricGradient(
 }
 
 // 临界阻尼的响应时间与刚度平方根成反比，短句要在下一行前完成大部分位移。
+internal fun boundedFollowVelocity(inherited: Float, delta: Float, stiffness: Float): Float {
+    val limit = abs(delta) * kotlin.math.sqrt(stiffness)
+    return inherited.coerceIn(-limit, limit)
+}
+
 internal fun followStiffness(speed: Int, rate: Float, interval: Double, fast: Boolean): Float {
     val pace = speed.coerceIn(50, 150) / 100f
     val playback = rate.coerceIn(.5f, 2f)
