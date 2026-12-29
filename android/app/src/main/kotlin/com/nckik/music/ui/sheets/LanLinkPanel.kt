@@ -65,6 +65,7 @@ internal fun LanLinkPanel(model: MainViewModel, settings: AppSettingsState, enab
             }
             Text("扫描配对码，或使用一次性链接收发备份和主题。仅在可信局域网中连接。",
                 style = MaterialTheme.typography.bodySmall)
+            SaveStatus(model)
             OfflinePanel(model, enabled)
             if (scan) scanner()
         }
@@ -79,31 +80,44 @@ private fun OfflinePanel(model: MainViewModel, enabled: Boolean) {
     GlassTextButton(onClick = { open = true }, enabled = enabled) { Text("管理离线音乐") }
     if (!open) return
     val state by model.uiState.collectAsState()
-    val tracks = remember(state.tracks) { state.tracks.filter { it.id.startsWith("pcfile:") } }
+    val tracks = remember(state.tracks) { state.tracks.filter { it.isPcCopy } }
     val task = rememberLibraryTask()
     var usage by remember { mutableStateOf(OfflineMusic.Usage(0, 0)) }
     var confirm by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<LocalTrack?>(null) }
+    var selected by remember { mutableStateOf(emptyList<LocalTrack>()) }
+    val transfer by model.offlineTransfers.status.collectAsState()
+    val canManage = !task.busy && !transfer.busy
+    var albums by remember { mutableStateOf(false) }
+    val groups = remember(tracks, albums) {
+        if (albums) tracks.groupBy { it.albumId ?: it.id }.values.toList() else tracks.map { listOf(it) }
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     fun size(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
-    LaunchedEffect(tracks) { usage = model.offlineUsage() }
+    LaunchedEffect(tracks, transfer.busy) { usage = model.offlineUsage() }
     AlertDialog(onDismissRequest = { open = false }, title = { Text("离线音乐 · ${size(usage.bytes)}") },
         text = {
             Column {
                 Text("移除手机副本不会更改电脑上的文件。")
                 task.Status()
-                if (usage.reclaimable > 0) GlassTextButton(enabled = !task.busy, onClick = {
-                    selected = null
+                if (usage.reclaimable > 0) GlassTextButton(enabled = canManage, onClick = {
+                    selected = emptyList()
                     confirm = true
                 }) { Text("清理未引用文件 · ${size(usage.reclaimable)}") }
                 if (tracks.isEmpty()) Text("暂无离线歌曲")
+                else GlassChoiceRow("查看方式", albums, listOf(false to "歌曲", true to "专辑")) { albums = it }
                 androidx.compose.foundation.lazy.LazyColumn {
-                    items(tracks.size) { index ->
-                        val track = tracks[index]
+                    items(groups.size) { index ->
+                        val group = groups[index]
+                        val track = group.first()
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(track.title, Modifier.weight(1f), maxLines = 2)
-                            GlassTextButton(enabled = !task.busy, onClick = {
-                                selected = track
+                            Column(Modifier.weight(1f)) {
+                                Text(if (albums) track.album.ifBlank { track.title } else track.title, maxLines = 2)
+                                val bytes = group.distinctBy { it.fileName }.sumOf { it.fileSize }
+                                val detail = if (albums) "${group.size} 首" else track.artist
+                                Text("$detail · ${size(bytes)}", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                            GlassTextButton(enabled = canManage, onClick = {
+                                selected = group
                                 confirm = true
                             }) { Text("移除") }
                         }
@@ -112,13 +126,47 @@ private fun OfflinePanel(model: MainViewModel, enabled: Boolean) {
             }
         }, confirmButton = { GlassTextButton(onClick = { open = false }) { Text("完成") } })
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text(selected?.let { "移除《${it.title}》的离线副本？" } ?: "清理未引用文件？") },
-        text = { Text(if (selected == null) "未完成的下载需要重新开始。" else "仍在队列、红心或歌单中的歌曲会保留。") },
+        title = { Text(when (selected.size) {
+            0 -> "清理未引用文件？"
+            1 -> "移除《${selected.first().title}》的离线副本？"
+            else -> "移除《${selected.first().album}》的 ${selected.size} 首离线歌曲？"
+        }) },
+        text = { Text(if (selected.isEmpty()) "未完成的下载需要重新开始。" else "仍在队列、红心或歌单中的歌曲会保留。") },
+        confirmButton = { GlassTextButton(enabled = canManage, onClick = {
+            confirm = false
+            val songs = selected
+            task.run {
+                val (next, count) = model.removeOffline(songs)
+                usage = next
+                task.message = if (songs.isEmpty()) "已清理" else "已移除 $count 首，保留 ${songs.size - count} 首"
+            }
+        }) { Text(if (selected.isEmpty()) "清理" else "移除") } },
+        dismissButton = { GlassTextButton(onClick = { confirm = false }) { Text("取消") } })
+}
+
+@Composable
+private fun SaveStatus(model: MainViewModel) {
+    val controller = model.offlineTransfers
+    val status by controller.status.collectAsState()
+    var confirm by remember { mutableStateOf(false) }
+    if (status.message.isBlank()) return
+    Text(status.message, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+    status.fraction?.let { fraction ->
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    }
+    if (status.titles.isNotEmpty()) Text(status.titles, maxLines = 2, style = MaterialTheme.typography.bodySmall)
+    if (status.busy) GlassTextButton(onClick = controller::pause) { Text("暂停保存") }
+    else if (status.pending) Row {
+        GlassTextButton(onClick = { controller.start() }) { Text("继续保存") }
+        GlassTextButton(onClick = { confirm = true }) { Text("移除任务") }
+    }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+        title = { Text("移除保存任务？") },
+        text = { Text("保留已保存的歌曲。未完成的分段可在「管理离线音乐」中清理。") },
         confirmButton = { GlassTextButton(onClick = {
             confirm = false
-            val track = selected
-            task.run { usage = model.removeOffline(track) }
-        }) { Text(if (selected == null) "清理" else "移除") } },
+            controller.discard()
+        }) { Text("移除") } },
         dismissButton = { GlassTextButton(onClick = { confirm = false }) { Text("取消") } })
 }
 
@@ -131,42 +179,13 @@ private fun PcLibrary(model: MainViewModel, settings: AppSettingsState) {
     var tracks by remember { mutableStateOf(emptyList<LocalTrack>()) }
     var allowed by remember { mutableStateOf(emptySet<String>()) }
     val transfer = rememberLibraryTask()
-    var transferJob by remember { mutableStateOf<Job?>(null) }
+    val status by model.offlineTransfers.status.collectAsState()
+    val canStart = !status.busy && !status.pending && !transfer.busy
     var selected by remember { mutableStateOf<LocalTrack?>(null) }
     var album by remember { mutableStateOf(emptyList<LocalTrack>()) }
-    var failures by remember { mutableStateOf(emptyList<LocalTrack>()) }
-    // 只有用户暂停时才复制剩余条目，避免长专辑逐首复制整段列表。
-    var remaining by remember { mutableStateOf<(() -> List<LocalTrack>)?>(null) }
-    fun save(items: List<LocalTrack>) {
-        transfer.run {
-            transferJob = currentCoroutineContext()[Job]
-            val failed = mutableListOf<LocalTrack>()
-            var reason = ""
-            failures = emptyList()
-            for ((index, track) in items.withIndex()) {
-                remaining = { failed + items.drop(index) }
-                currentCoroutineContext().ensureActive()
-                val count = "${index + 1}/${items.size}"
-                transfer.message = "$count · 正在准备《${track.title}》"
-                try {
-                    model.savePcTrack(track) { percent ->
-                        transfer.message = if (percent == 100) "$count · 正在校验文件" else "$count · 正在保存 $percent%"
-                    }
-                } catch (error: LanTransferException) {
-                    failed.add(track)
-                    reason = error.message.orEmpty()
-                    if (error.stopBatch) {
-                        failed.addAll(items.drop(index + 1))
-                        break
-                    }
-                }
-            }
-            remaining = null
-            failures = failed.toList()
-            transfer.message = if (failed.isEmpty()) "已保存 ${items.size} 首到本地曲库"
-                else "已保存 ${items.size - failed.size} 首，${failed.size} 首未保存。$reason"
-        }
-    }
+    var shared by remember { mutableStateOf(false) }
+    var lists by remember { mutableStateOf(emptyList<PcPlaylist>()) }
+    var listName by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     val task = rememberLibraryTask()
     LaunchedEffect(query, offset, retry) {
@@ -179,6 +198,7 @@ private fun PcLibrary(model: MainViewModel, settings: AppSettingsState) {
                 LanLinkClient.fetchLibrary(model.privateLibrary.target(settings), search, start, 100)
             }
             allowed = (if (start == 0) emptySet() else allowed) + page.items.filter { it.canSave }.map { it.id }
+            shared = page.offlinePlaylists
             total = page.total
             tracks = tracks.take(start) + page.items.map { it.playable() }
         }
@@ -193,49 +213,64 @@ private fun PcLibrary(model: MainViewModel, settings: AppSettingsState) {
             retry++
         }) { Text("刷新曲库") }
     }
+    SaveStatus(model)
     transfer.Status()
-    if (transfer.busy) GlassTextButton(onClick = {
-        transferJob?.cancel()
-        failures = remaining?.invoke() ?: failures
-        remaining = null
-        transfer.message = if (failures.isEmpty()) "已取消" else "已暂停，剩余 ${failures.size} 首"
-    }) { Text(if (remaining == null) "取消" else "暂停保存") }
-    if (failures.isNotEmpty() && !transfer.busy) {
-        Text(failures.joinToString("、", limit = 3) { it.title }, maxLines = 2)
-        GlassTextButton(onClick = { save(failures) }) { Text("继续保存 ${failures.size} 首") }
-    }
+    if (shared) GlassTextButton(enabled = canStart, onClick = {
+        transfer.run {
+            lists = withContext(Dispatchers.IO) { LanLinkClient.playlists(model.privateLibrary.target(settings)) }
+            if (lists.isEmpty()) transfer.message = "电脑歌单中暂无可保存的本地歌曲"
+        }
+    }) { Text("查看电脑歌单") }
+    if (lists.isNotEmpty()) AlertDialog(onDismissRequest = { lists = emptyList() },
+        title = { Text("电脑歌单") },
+        text = {
+            androidx.compose.foundation.lazy.LazyColumn {
+                items(lists.size) { i ->
+                    val list = lists[i]
+                    LibraryRow(list.name, "可保存 ${list.count} 首本地歌曲") {
+                        lists = emptyList()
+                        transfer.run {
+                            album = withContext(Dispatchers.IO) {
+                                LanLinkClient.playlist(model.privateLibrary.target(settings), list)
+                            }
+                            listName = list.name
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { GlassTextButton(onClick = { lists = emptyList() }) { Text("关闭") } })
     selected?.let { seed ->
         AlertDialog(onDismissRequest = { selected = null }, title = { Text(seed.title, maxLines = 2) },
             text = { Text(seed.album, maxLines = 2) },
             confirmButton = { GlassTextButton(onClick = {
                 selected = null
-                save(listOf(seed))
+                model.offlineTransfers.start(listOf(seed))
             }) { Text("仅保存这首") } },
             dismissButton = { GlassTextButton(onClick = {
                 selected = null
                 transfer.run {
-                    transferJob = currentCoroutineContext()[Job]
+                    listName = null
                     album = model.pcAlbum(seed)
                 }
             }) { Text("查看整张专辑") } })
     }
     if (album.isNotEmpty()) {
         AlertDialog(onDismissRequest = { album = emptyList() },
-            title = { Text(album.first().album, maxLines = 2) },
+            title = { Text(listName ?: album.first().album, maxLines = 2) },
             text = {
                 androidx.compose.foundation.lazy.LazyColumn {
                     items(album.size) { i -> Text("${i + 1}  ${album[i].title}", maxLines = 2) }
                 }
             },
             confirmButton = { GlassTextButton(onClick = {
-                save(album)
+                model.offlineTransfers.start(album, listName)
                 album = emptyList()
-            }) { Text("保存 ${album.size} 首") } },
+            }) { Text(if (listName == null) "保存 ${album.size} 首" else "新建歌单并保存 ${album.size} 首") } },
             dismissButton = { GlassTextButton(onClick = { album = emptyList() }) { Text("取消") } })
     }
     TrackList(tracks, action = { track ->
-        if (track.id in allowed) GlassTextButton(enabled = !transfer.busy, onClick = {
-            if (track.albumId != null) selected = track else save(listOf(track))
+        if (track.id in allowed) GlassTextButton(enabled = canStart, onClick = {
+            if (track.albumId != null) selected = track else model.offlineTransfers.start(listOf(track))
         }) { Text("保存到手机") }
     }) { model.playTrackInQueue(tracks, it) }
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())

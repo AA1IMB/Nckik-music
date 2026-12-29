@@ -1171,6 +1171,21 @@ function bindLanStream() {
   const hosts = $('#selLanStreamHost'), state = $('#lanStreamState');
   const toggle = $('#btnLanStreamToggle'), rotate = $('#btnLanStreamRotate');
   const offline = $('#lanOfflineAllowed');
+  const rate = $('#selLanRate'), share = $('#lanSharePlaylists');
+  const transferOptions = () => ({ rateMiB: Number(rate.value), sharePlaylists: offline.checked && share.checked });
+  function renderTransfer(status) {
+    const task = status.transfer;
+    $('#lanSaveTask').hidden = !task;
+    if (!task) return;
+    const progress = $('#lanSaveProgress');
+    progress.max = task.size;
+    progress.value = task.done;
+    $('#lanSaveTitle').textContent = task.device + ' · ' + task.title;
+    const phase = task.phase === 'verify' ? '正在校验' : '正在发送';
+    const limit = task.phase === 'send' && task.rateMiB ? ' · 限速 ' + task.rateMiB + ' MiB/s' : '';
+    $('#lanSaveDetail').textContent = phase + ' · ' + (task.done / 1048576).toFixed(1)
+      + ' / ' + (task.size / 1048576).toFixed(1) + ' MiB' + limit;
+  }
   const secure = $('#lanSecure');
   const devices = $('#lanTrustedDevices');
   let deviceSnapshot = '';
@@ -1204,12 +1219,16 @@ function bindLanStream() {
   async function refresh(action) {
     if (busy) return;
     busy = true;
-    offline.disabled = toggle.disabled = rotate.disabled = true;
+    rate.disabled = share.disabled = offline.disabled = toggle.disabled = rotate.disabled = true;
     try {
       const status = await (action ? action() : api.lanStreamStatus());
       running = status.running;
       if (running || offline.dataset.running === 'true') offline.checked = running && !!status.allowOffline;
       offline.dataset.running = String(running);
+      $('#lanSaveOptions').hidden = !offline.checked;
+      if (running) rate.value = String(status.rateMiB || 0);
+      if (running || !offline.checked) share.checked = !!status.sharePlaylists;
+      renderTransfer(status);
       $('#lanCollectionAllowed').disabled = running;
       if (running) $('#lanCollectionAllowed').checked = !!status.allowCollection;
       $('#lanStatsAllowed').disabled = running;
@@ -1232,25 +1251,35 @@ function bindLanStream() {
       busy = false;
       toggle.disabled = !running && !hosts.value;
       rotate.disabled = !running;
-      offline.disabled = false;
+      rate.disabled = share.disabled = offline.disabled = false;
     }
   }
   offline.onchange = () => {
-    if (!running) return;
+    if (!running) {
+      $('#lanSaveOptions').hidden = !offline.checked;
+      if (!offline.checked) share.checked = false;
+      return;
+    }
     const wanted = offline.checked;
     refresh(async () => {
       try { return await api.lanStreamSetOffline(wanted); }
       catch (err) { offline.checked = !wanted; throw err; }
     });
   };
-  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value, secure: secure.checked, allowOffline: $('#lanOfflineAllowed').checked, allowStats: $('#lanStatsAllowed').checked, allowCollection: $('#lanCollectionAllowed').checked }));
+  rate.onchange = share.onchange = () => {
+    if (running) refresh(() => api.lanStreamSetTransfer(transferOptions()));
+  };
+  toggle.onclick = () => refresh(() => running ? api.lanStreamStop() : api.lanStreamStart({ host: hosts.value, secure: secure.checked, allowOffline: offline.checked, ...transferOptions(), allowStats: $('#lanStatsAllowed').checked, allowCollection: $('#lanCollectionAllowed').checked }));
   rotate.onclick = () => refresh(() => api.lanStreamRegenerate());
   setInterval(async () => {
-    if (!running || busy || !secure.checked || document.hidden || !devices.getClientRects().length) return;
+    if (!running || busy || document.hidden || !state.getClientRects().length) return;
     const previous = deviceSnapshot;
     const status = await api.lanStreamStatus().catch(() => null);
-    if (status?.running && !busy && previous === deviceSnapshot) renderDevices(status);
-  }, 2500);
+    if (status?.running && !busy && previous === deviceSnapshot) {
+      renderDevices(status);
+      renderTransfer(status);
+    }
+  }, 1000);
   refreshLanStream = () => refresh();
   refreshLanStream();
 }

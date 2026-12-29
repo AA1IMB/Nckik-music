@@ -129,7 +129,8 @@ object LocalLibraryScanner {
             if (lyrics.isNotEmpty()) return lyrics
         }
         val sidecar = track.sidecarLrcUri?.let { readText(context, Uri.parse(it)) }
-        val timedSidecar = Lyrics.buildLyrics(Lyrics.Source(text = originalSidecar(sidecar)))
+        val translation = track.sidecarTranslationUri?.let { readText(context, Uri.parse(it)) }
+        val timedSidecar = Lyrics.buildLyrics(Lyrics.Source(text = originalSidecar(sidecar), tr = translation))
         if (timedSidecar.isNotEmpty()) return timedSidecar
         val embedded = readTags(context, Uri.parse(track.uri))?.lyrics ?: when (track.codec) {
             "mp3", "flac" -> null

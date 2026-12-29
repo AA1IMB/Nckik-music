@@ -1003,6 +1003,19 @@
               <input type="checkbox" class="setting-checkbox" id="lanCollectionAllowed"></label>
             <label class="line"><span class="k">允许保存到手机<small>已配对设备可保存本地歌曲。关闭会中断保存，串流播放不受影响。</small></span>
               <input type="checkbox" class="setting-checkbox" id="lanOfflineAllowed"></label>
+            <div id="lanSaveOptions" hidden>
+              <label class="line"><span class="k">共享自建歌单<small>仅向有保存权限的手机显示歌单名称和可保存的本地歌曲。</small></span>
+                <input type="checkbox" class="setting-checkbox" id="lanSharePlaylists"></label>
+              <label class="line"><span class="k">保存限速<small>串流播放时，保存速度最高为 4 MiB/s。</small></span>
+                <select class="vin" id="selLanRate" aria-label="保存限速">
+                  <option value="0">不限速</option><option value="1">1 MiB/s</option><option value="2">2 MiB/s</option>
+                  <option value="4">4 MiB/s</option><option value="8">8 MiB/s</option><option value="16">16 MiB/s</option>
+                </select></label>
+              <div id="lanSaveTask" hidden>
+                <span id="lanSaveTitle"></span><progress id="lanSaveProgress" aria-label="当前文件进度"></progress>
+                <span id="lanSaveDetail"></span>
+              </div>
+            </div>
             <select class="vin" id="selLanStreamHost" aria-label="串流网卡"></select>
             <div class="authrow lan-actions">
               <button class="ghost" id="btnLanStreamToggle">开启服务</button>

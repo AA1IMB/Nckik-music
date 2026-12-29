@@ -30,10 +30,16 @@ data class LanTrackItem(
     val duration: Double = 0.0, val mimeType: String = "", val startSec: Double? = null,
     val endSec: Double? = null, val hasCover: Boolean = false, val hasLyrics: Boolean = false, val canSave: Boolean = false,
     val offlineAlbum: String? = null, val trackNumber: Int = 0,
+    val albumArtist: String = "", val year: String = "", val discNumber: Int = 0,
+    val sampleRate: Int = 0, val bitDepth: Int = 0,
 )
 
 @Serializable
-data class LanLibraryPage(val total: Int, val offset: Int, val limit: Int, val items: List<LanTrackItem>)
+data class LanLibraryPage(val total: Int, val offset: Int, val limit: Int, val items: List<LanTrackItem>,
+    val offlinePlaylists: Boolean = false, val name: String = "")
+
+@Serializable
+internal data class PcPlaylist(val id: String, val name: String, val count: Int)
 
 @Serializable
 data class LanRemoteTrack(
@@ -129,6 +135,26 @@ object LanLinkClient {
 
     fun fetchLibrary(target: LanLinkTarget, query: String = "", offset: Int = 0, limit: Int = 200): LanLibraryPage =
         decode { json.decodeFromJsonElement(request(target, "/api/library?q=${encode(query)}&offset=$offset&limit=$limit")) }
+
+    private val playlistId = Regex("[a-f0-9]{24}")
+
+    internal fun playlists(target: LanLinkTarget): List<PcPlaylist> = decode {
+        val lists = json.decodeFromJsonElement<List<PcPlaylist>>(
+            request(target, "/api/offline-playlists")["playlists"] ?: invalid())
+        if (lists.size > 100 || lists.any { !playlistId.matches(it.id) || it.name.isBlank() ||
+                it.name.length > 60 || it.count !in 1..2000 }) invalid()
+        lists
+    }
+
+    internal fun playlist(target: LanLinkTarget, list: PcPlaylist): List<LocalTrack> = decode {
+        if (!playlistId.matches(list.id)) invalid()
+        val page = json.decodeFromJsonElement<LanLibraryPage>(request(target, "/api/offline-playlists/${list.id}"))
+        if (page.name != list.name || page.total != list.count)
+            throw LanTransferException("歌单已更改，请重新打开")
+        if (page.total !in 1..2000 || page.total != page.items.size || page.items.any { !it.canSave ||
+                !Regex("lan:[a-f0-9]{24}").matches(it.id) || (it.startSec ?: 0.0) != 0.0 || it.endSec != null }) invalid()
+        page.items.map { it.playable() }
+    }
 
     internal fun album(target: LanLinkTarget, seed: LocalTrack): List<LocalTrack> = decode {
         val page = json.decodeFromJsonElement<LanLibraryPage>(request(target, "/api/album/${encode(seed.id)}"))
@@ -297,7 +323,11 @@ object LanLinkClient {
             }
             when (val status = connection.responseCode) {
                 in 200..299 -> Unit
-                401, 403 -> throw accessDenied(connection)
+                401, 403 -> {
+                    if (path.startsWith("/api/offline-playlists"))
+                        throw LanTransferException("请检查电脑上的歌单共享和保存权限")
+                    throw accessDenied(connection)
+                }
                 429 -> throw LanTransferException("电脑正忙，请稍后重试", stopBatch = true)
                 else -> throw LanTransferException("电脑端请求失败（HTTP $status）")
             }

@@ -17,6 +17,13 @@ enum class UsbExclusiveMode(val id: String, val label: String) {
     }
 }
 
+// 为系统 USB 输出预留半秒，目标容量上限为 2 MiB，并始终保留系统要求的最小值。
+internal fun usbOutputBufferBytes(standard: Int, sampleRate: Int, frameBytes: Int): Int {
+    if (sampleRate <= 0 || frameBytes <= 0) return standard
+    val frames = minOf(sampleRate / 2, 2 * 1024 * 1024 / frameBytes)
+    return maxOf(standard, frames * frameBytes)
+}
+
 @Serializable
 enum class OutputEngineKind(val label: String) {
     SystemMix("系统混音"),

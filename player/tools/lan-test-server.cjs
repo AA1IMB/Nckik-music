@@ -9,6 +9,8 @@ fs.writeFileSync(audio, Buffer.alloc(8192, 42));
 const server = createLanStreamServer({
   allowLoopback: true, appVersion: '2.9.2',
   getLibrary: async () => [{ path: audio, title: '本地', album: '测试', artist: '甲' }],
+  getPlaylists: async () => [{ id: 'a', name: '离线测试', tracks: ['ne:1', audio] }],
+  getTrackMedia: async () => ({ lrc: '[00:00]测试原文', tr: '[00:00]测试译文' }),
   openTrust: () => openTrust(dir, {
     isEncryptionAvailable: () => true, encryptString: s => Buffer.from(s), decryptString: b => b.toString()
   })
@@ -17,5 +19,5 @@ process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
 process.stdin.resume();
 process.stdin.on('end', () => server.stop());
 setTimeout(() => process.exit(1), 30000).unref();
-server.start({ host: '127.0.0.1', secure: true, allowOffline: true })
+server.start({ host: '127.0.0.1', secure: true, allowOffline: true, sharePlaylists: true })
   .then(status => process.stdout.write(status.pairUrl + '\n'));

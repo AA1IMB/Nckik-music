@@ -7,6 +7,8 @@ fun LanTrackItem.playable(): LocalTrack {
     require(id.startsWith("lan:"))
     return LocalTrack(id, "", title, artist, album, duration, mimeType,
         startSec = startSec, endSec = endSec, sourceId = "lan", albumId = offlineAlbum,
+        albumArtist = albumArtist, year = year, discNumber = discNumber.coerceAtLeast(0),
+        sampleRate = sampleRate.coerceIn(0, 1536000), bitDepth = bitDepth.coerceIn(0, 64),
         trackNumber = trackNumber.takeIf { it > 0 }?.toString().orEmpty())
 }
 
@@ -38,6 +40,8 @@ internal fun LanHandoffPayload.playableQueue(): List<LocalTrack> {
 internal fun LocalTrack.indexEntry(): com.nckik.music.core.LibraryTrack = mapOf(
     "id" to id, "track" to this, "title" to title, "artist" to artist, "album" to album,
     "sampleRate" to sampleRate, "bitDepth" to bitDepth, "codec" to codec,
+    "offlineAlbum" to albumId.takeIf { isPcCopy }, "albumArtist" to albumArtist,
+    "discNumber" to if (isPcCopy) discNumber.coerceAtLeast(1) else discNumber,
     "trackNumber" to trackNumber.substringBefore('/').toIntOrNull(), "year" to year,
     "duration" to durationSec, "folderPath" to folderPath.ifBlank { "根目录" }, "filePath" to "$folderPath/$fileName",
     "hasCover" to (albumArtUri != null || coverUrl != null),

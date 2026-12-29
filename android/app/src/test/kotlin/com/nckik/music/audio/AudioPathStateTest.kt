@@ -13,6 +13,16 @@ import java.nio.ByteOrder
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class AudioPathStateTest {
+    @Test fun officialUsbReservesHalfSecondWithoutReducingPlatformMinimum() {
+        assertEquals(88200, usbOutputBufferBytes(44100, 44100, 4))
+        assertEquals(576000, usbOutputBufferBytes(100000, 192000, 6))
+        assertEquals(3_000_000, usbOutputBufferBytes(3_000_000, 192000, 8))
+        assertEquals(8192, usbOutputBufferBytes(8192, -1, 0))
+        val large = usbOutputBufferBytes(1024, 768000, 18)
+        assertTrue(large <= 2 * 1024 * 1024)
+        assertEquals(0, large % 18)
+    }
+
     @Test fun usbHighRateCanSupplyFortyMillisecondsWithoutTruncatingFrames() {
         val frames = 384000 / 25
         val input = ByteBuffer.allocateDirect(frames * 8).order(ByteOrder.LITTLE_ENDIAN)

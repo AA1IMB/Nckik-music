@@ -42,6 +42,7 @@ internal fun TrackTagEditorSheet(edit: EditingTags, model: MainViewModel) = key(
     val tracks = edit.tracks
     val track = tracks.first()
     val cue = tracks.any { it.cueTrackIndex != null || it.cueSourceUri != null }
+    val offline = tracks.any { it.isPcCopy }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tokens = LocalNckikTheme.current
@@ -129,16 +130,17 @@ internal fun TrackTagEditorSheet(edit: EditingTags, model: MainViewModel) = key(
         require(text.isNotBlank()) { "暂无可导出的歌词，请先在线配词" }
         if (embed) {
             save(AudioTags(lyrics = text))
-        } else if (withContext(Dispatchers.IO) { TagStorage.exportBeside(context, track, text) }) {
+        } else if (!offline && withContext(Dispatchers.IO) { TagStorage.exportBeside(context, track, text) }) {
             status = "已导出到音频同目录"
         } else {
             lrc = text
-            saveDocument.launch(LocalLibraryScanner.sidecarName(track) ?: "歌词.lrc")
+            saveDocument.launch(if (offline) "${track.title}.lrc" else LocalLibraryScanner.sidecarName(track) ?: "歌词.lrc")
         }
     }
 
     UtilitySheet(if (edit.album) "批量编辑 · ${tracks.size} 首" else "标签与歌词", close) {
-        if (cue) Text("CUE 虚拟分轨不能改写整轨音频。请从单曲导出独立 .lrc。", color = tokens.ctl)
+        if (offline) Text("离线副本只读。请在电脑上编辑标签后重新保存。", color = tokens.ctl)
+        else if (cue) Text("CUE 虚拟分轨不能改写整轨音频。请从单曲导出独立 .lrc。", color = tokens.ctl)
         else GlassSection("音频标签", if (edit.album) "仅修改填写过的公共字段，逐首保存" else track.fileName) {
             listOf("标题", "歌手", "专辑", "年份", "曲目号").forEachIndexed { i, label ->
                 if (!edit.album || i in 1..3) GlassTextField(
@@ -178,8 +180,8 @@ internal fun TrackTagEditorSheet(edit: EditingTags, model: MainViewModel) = key(
                 GlassSwitch(bake, { bake = it })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(com.nckik.music.ui.theme.NckikSpacing.xs)) {
-                GlassTextButton({ lyrics(false) }, enabled = !busy) { Text("导出同目录 .lrc") }
-                if (!cue) GlassTextButton({ lyrics(true) }, enabled = !busy) { Text("写回音频内嵌歌词") }
+                GlassTextButton({ lyrics(false) }, enabled = !busy) { Text(if (offline) "导出 .lrc" else "导出同目录 .lrc") }
+                if (!cue && !offline) GlassTextButton({ lyrics(true) }, enabled = !busy) { Text("写回音频内嵌歌词") }
             }
         }
         if (busy || status.isNotEmpty()) Text(if (busy) "处理中 · $progress / ${tracks.size}" else status, color = tokens.ctl)

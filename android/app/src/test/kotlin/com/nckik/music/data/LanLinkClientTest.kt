@@ -44,7 +44,15 @@ class LanLinkClientTest {
             val pc = client.enroll(link, "测试设备")
             assertTrue(client.reachable(pc))
             assertEquals(1, client.fetchInfo(pc).trackCount)
-            val song = client.fetchLibrary(pc).items.single().playable()
+            val page = client.fetchLibrary(pc)
+            assertTrue(page.offlinePlaylists)
+            val song = page.items.single().playable()
+            val list = client.playlists(pc).single()
+            assertEquals("离线测试", list.name)
+            assertEquals(song.id, client.playlist(pc, list).single().id)
+            assertEquals("[00:00]测试译文", client.fetchLyrics(pc, song.id).second)
+            assertThrows(LanTransferException::class.java) { client.playlist(pc, list.copy(id = "../info")) }
+            assertThrows(LanTransferException::class.java) { client.playlist(pc, list.copy(count = 9)) }
             assertEquals(song.id, client.album(pc, song).single().id)
             val manifest = client.manifest(pc, song.id)
             client.download(pc, song.id, manifest, 12) { assertArrayEquals(ByteArray(8180) { 42 }, it.readBytes()) }

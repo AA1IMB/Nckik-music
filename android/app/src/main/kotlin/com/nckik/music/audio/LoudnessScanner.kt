@@ -26,7 +26,7 @@ data class LoudnessScanProgress(
     val written: Int = 0, val skipped: Int = 0, val failed: Int = 0, val error: String? = null,
 )
 
-internal fun LocalTrack.canWriteGain() = !isOnline && cueSourceUri == null && cueTrackIndex == null &&
+internal fun LocalTrack.canWriteGain() = !isOnline && !isPcCopy && cueSourceUri == null && cueTrackIndex == null &&
     startSec == null && endSec == null && uri.isNotBlank()
 
 internal fun poolAlbum(tracks: List<Loudness.Track>, target: Double) =
@@ -61,7 +61,8 @@ internal class LoudnessScanner(private val scope: CoroutineScope) {
         launchScan(local.size) {
             fun needed(t: LocalTrack) = !missingOnly || (t.replayGain?.trackGainDb ?: t.replayGain?.tg) == null
             val groups = if (oneAlbum) listOf(local) else local.groupBy {
-                it.album.ifBlank { it.id } to it.artist
+                if (it.isPcCopy && it.albumId != null) it.albumId to ""
+                else it.album.ifBlank { it.id } to it.artist
             }.values
             val denied = mutableSetOf<String>()
             if (Build.VERSION.SDK_INT >= 30) {

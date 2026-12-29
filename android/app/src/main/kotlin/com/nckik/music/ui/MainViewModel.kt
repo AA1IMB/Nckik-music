@@ -94,6 +94,8 @@ import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import com.nckik.music.data.OfflineMusic
+import com.nckik.music.data.OfflineJournal
+import com.nckik.music.data.offlineIdentity
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -241,27 +243,47 @@ class MainViewModel(
     private val offlineWriter = Mutex()
     private val offlineDir get() = java.io.File(application.filesDir, "pc-music")
 
+    internal val offlineTransfers: OfflineTransfers = OfflineTransfers(viewModelScope, OfflineJournal(application.noBackupFilesDir),
+        offlineDir, { uiState.value.tracks }, { privateLibrary.target(uiState.value.settings) }, ::savePcTrack
+    ) { name, id, items ->
+        writes.withLock {
+            val lists = io {
+                try { store.createFromTracks(name, items, id) }
+                catch (_: IllegalArgumentException) { throw LanTransferException("歌单已满，请移除一个歌单后继续") }
+            }
+            mutableState.update { it.copy(userLists = lists) }
+        }
+    }
+
     internal suspend fun offlineUsage() = io { OfflineMusic.manage(offlineDir, uiState.value.tracks) }
 
-    internal suspend fun removeOffline(track: LocalTrack?) = offlineWriter.withLock {
+    internal suspend fun removeOffline(selection: List<LocalTrack>) = offlineWriter.withLock {
         writes.withLock {
+            if (offlineTransfers.status.value.busy) throw LanTransferException("请先暂停保存")
             val state = uiState.value
-            val updated = if (track == null) state.tracks else {
-                if (!track.id.startsWith("pcfile:") || track !in state.tracks)
+            val clean = selection.isEmpty()
+            val removed = if (clean) emptyList() else {
+                val current = state.tracks.associateBy { it.id }
+                if (selection.any { !it.isPcCopy || current[it.id] != it })
                     throw LanTransferException("曲库已更新，请重新选择")
                 val lists = io { store.loadUserLists() }
                 fun JsonObject.rows(key: String) = (get(key) as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
                 val refs = lists.rows("favorites") + lists.rows("playlists").flatMap { it.rows("tracks") }
-                if (refs.any { it["id"] == JsonPrimitive(track.id) } || playback.state.value.queue.any { it.id == track.id })
-                    throw LanTransferException("请先从播放队列、红心和歌单中移除这首歌")
-                state.tracks.filterNot { it.id == track.id }
+                val protected = refs.mapNotNull { it["id"] }.toMutableSet()
+                playback.state.value.queue.mapTo(protected) { JsonPrimitive(it.id) }
+                selection.filterNot { JsonPrimitive(it.id) in protected }.ifEmpty {
+                    throw LanTransferException("请先从播放队列、红心和歌单中移除歌曲")
+                }
             }
+            val ids = removed.mapTo(hashSetOf()) { it.id }
+            val updated = state.tracks.filterNot { it.id in ids }
             withContext(NonCancellable) {
-                if (track != null) {
+                if (!clean) {
                     io { store.saveLibraryCache(updated) }
                     mutableState.update { it.copy(tracks = updated) }
                 }
-                io { OfflineMusic.manage(offlineDir, updated + playback.state.value.queue, track, track == null) }
+                io { OfflineMusic.manage(offlineDir, updated + playback.state.value.queue, clearUnused = clean,
+                    removed = removed) } to removed.size
             }
         }
     }
@@ -270,15 +292,21 @@ class MainViewModel(
         LanLinkClient.album(privateLibrary.target(uiState.value.settings), seed)
     }
 
-    internal suspend fun savePcTrack(track: LocalTrack, progress: (Int) -> Unit) = offlineWriter.withLock {
+    private suspend fun savePcTrack(owner: String, track: LocalTrack, progress: (Int) -> Unit): LocalTrack = offlineWriter.withLock {
         val settings = uiState.value.settings
         val saved = withContext(Dispatchers.IO) {
             val pc = privateLibrary.target(settings)
+            if (pc.offlineIdentity() != owner) throw LanTransferException("请重新连接原电脑", stopBatch = true)
+            fun checkPc() {
+                val current = uiState.value.settings.lanServer
+                if (pc.pin != current.pin || pc.host != current.host || pc.port != current.port)
+                    throw LanTransferException("连接已更改，请继续保存", stopBatch = true)
+            }
             val info = LanLinkClient.manifest(pc, track.id)
             val file = try {
                 OfflineMusic.save(offlineDir, info, {
                     ensureActive()
-                    if (settings.lanServer != uiState.value.settings.lanServer) throw LanTransferException("已断开连接")
+                    checkPc()
                 }, progress) { start, consume -> LanLinkClient.download(pc, track.id, info, start, consume) }
             } catch (error: LanTransferException) {
                 throw error
@@ -288,29 +316,45 @@ class MainViewModel(
             fun localUri(asset: java.io.File) = androidx.core.content.FileProvider.getUriForFile(
                 application, application.packageName + ".fileprovider", asset).toString()
             ensureActive()
-            val lyrics = OfflineMusic.attachment(offlineDir, "lrc") {
-                LanLinkClient.fetchLyrics(pc, track.id).first.takeIf { it.isNotBlank() }?.toByteArray()
+            checkPc()
+            val pair = try { LanLinkClient.fetchLyrics(pc, track.id) } catch (_: java.io.IOException) { null }
+            fun lyric(text: String?) = OfflineMusic.attachment(offlineDir, "lrc") {
+                text?.takeIf { it.isNotBlank() }?.toByteArray()
             }
+            val lyrics = lyric(pair?.first)
+            val translation = lyric(pair?.second)
             ensureActive()
+            checkPc()
             val cover = OfflineMusic.attachment(offlineDir, "cover") {
                 LanLinkClient.offlineCover(pc, track.id)
             }
             LocalTrack("pcfile:${info.sha256}:${track.id.substringAfter(':')}", localUri(file), track.title, track.artist,
                 track.album, track.durationSec, track.mimeType, file.name, "电脑离线音乐", info.size,
                 albumArtUri = cover?.let(::localUri), sidecarLrcUri = lyrics?.let(::localUri),
+                sidecarTranslationUri = translation?.let(::localUri),
+                albumArtist = track.albumArtist, year = track.year, discNumber = track.discNumber,
+                sampleRate = track.sampleRate, bitDepth = track.bitDepth,
                 albumId = track.albumId, trackNumber = track.trackNumber,
                 codec = info.ext, libraryAddedAt = System.currentTimeMillis())
         }
         writes.withLock {
             val current = uiState.value.tracks
             val existing = current.firstOrNull { it.id == saved.id }
-            val merged = existing?.copy(albumArtUri = saved.albumArtUri ?: existing.albumArtUri,
-                sidecarLrcUri = saved.sidecarLrcUri ?: existing.sidecarLrcUri, trackNumber = saved.trackNumber) ?: saved
+            val merged = existing?.copy(title = saved.title, artist = saved.artist, album = saved.album, albumId = saved.albumId,
+                albumArtist = saved.albumArtist, year = saved.year, discNumber = saved.discNumber,
+                sampleRate = saved.sampleRate, bitDepth = saved.bitDepth,
+                albumArtUri = saved.albumArtUri ?: existing.albumArtUri,
+                sidecarLrcUri = saved.sidecarLrcUri ?: existing.sidecarLrcUri,
+                sidecarTranslationUri = saved.sidecarTranslationUri ?: existing.sidecarTranslationUri,
+                trackNumber = saved.trackNumber.ifBlank { existing.trackNumber }) ?: saved
             if (merged != existing) {
                 val updated = if (existing == null) current + merged else current.map { if (it.id == saved.id) merged else it }
-                io { store.saveLibraryCache(updated) }
-                mutableState.update { it.copy(tracks = updated) }
+                withContext(NonCancellable) {
+                    io { store.saveLibraryCache(updated) }
+                    mutableState.update { it.copy(tracks = updated) }
+                }
             }
+            merged
         }
     }
 
@@ -467,6 +511,7 @@ class MainViewModel(
                     scans.trySend(false)
                 }
             }
+            offlineTransfers.restore()
             for (announce in scans) runScan(announce)
         }
         viewModelScope.launch {

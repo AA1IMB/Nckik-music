@@ -1709,10 +1709,14 @@ function lanRequest(action, payload) {
   switch (action) {
     case 'library':
       return S.tracks.filter(isLocalFile).map(({ path, title, artist, album, duration, audioFile,
-        cueFile, trackNo, trackNumber, discNumber, albumArtist, year, startSec, endSec, cover, embeddedLyrics }) => ({
+        cueFile, trackNo, trackNumber, discNumber, albumArtist, year, sampleRate, bitDepth, bitsPerSample,
+        startSec, endSec, cover, embeddedLyrics }) => ({
         path, title, artist, album, duration, audioFile, cueFile, trackNo, trackNumber, discNumber, albumArtist, year, startSec, endSec,
+        sampleRate, bitDepth, bitsPerSample,
         hasCover: !!cover || !!getCover(path), hasLyrics: !!embeddedLyrics
       }));
+    case 'offlinePlaylists':
+      return S.playlists.map(({ id, name, tracks }) => ({ id, name, tracks: tracks.map(track => track.id) }));
     case 'collection': return window.PersonalMusic.syncCollection(payload);
     case 'statsChanged': return loadListeningStats().then(() => true);
     case 'state': return lanPlayerState();

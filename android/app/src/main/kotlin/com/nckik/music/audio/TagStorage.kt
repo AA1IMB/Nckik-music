@@ -47,6 +47,7 @@ internal object TagStorage {
 
     fun write(context: Context, track: LocalTrack, patch: AudioTags): LocalTrack {
         require(!track.isOnline && track.uri.isNotBlank())
+        require(!track.isPcCopy) { "离线副本只读，请在电脑上编辑标签" }
         require(track.cueTrackIndex == null && track.cueSourceUri == null) { "CUE 虚拟分轨只允许导出 .lrc" }
         val uri = Uri.parse(track.uri)
         val file = if (uri.scheme == "file" || uri.scheme == null) File(requireNotNull(uri.path)) else null

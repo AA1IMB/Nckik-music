@@ -149,6 +149,8 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
   assert.equal(run('qTrack(0).source'), 'navidrome');
   assert.equal(run('qTrack(1).source'), 'webdav');
   assert.equal(run('lanRequest("library").length'), 2);
+  state.playlists = [{ id: 'one', name: '本地', tracks: [{ id: state.tracks[1].path }, { id: state.tracks[0].path }] }];
+  assert.deepEqual(Array.from(run('lanRequest("offlinePlaylists")[0].tracks')), ['D:/新歌.wav', 'D:/本地.wav']);
   run('lanCommand({command:"playTrackId",trackId:"D:/本地.wav"}); lanCommand({command:"insertNext",trackId:"D:/新歌.wav"})');
   assert.equal(run('qTrack(S.i+1).title'), '新歌');
   const handoff = run('lanRequest("export")');
@@ -167,6 +169,7 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   const file = path.join(dir, 'sample.wav');
   fs.writeFileSync(file, '0123456789');
   fs.writeFileSync(path.join(dir, 'sample.lrc'), '[00:01]旁挂歌词');
+  fs.writeFileSync(path.join(dir, 'sample.zh.lrc'), '[00:01]独立译文');
   const handlers = new Map();
   const listen = (name, fn) => handlers.set(name, fn);
   const sender = { isDestroyed: () => false, send: (name, arg) => handlers.get(name)({}, arg) };
@@ -194,6 +197,7 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   api.onLanStreamCommand((action, payload) => {
     if (action === 'collection') return { ...payload, secret: 'private', history: [{ id: file }] };
     if (action === 'library') return [{ path: file, title: '曲目' }, { path: 'nd:test' }];
+    if (action === 'offlinePlaylists') return [{ name: '测试', id: 'name', tracks: ['nd:test', file] }];
     if (action === 'command') playing = payload.command === 'playTrackId' && payload.trackId === file;
     if (action === 'state') return { playing, track: { id: file } };
   });
@@ -205,7 +209,19 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   const headers = { Authorization: 'Bearer ' + address.searchParams.get('token') };
   const get = (route, options) => fetch(address.origin + '/api/' + route, { headers, ...options });
   const { items } = await (await get('library')).json();
-  assert.equal((await (await get('lyrics/' + items[0].id)).json()).lrc, '[00:01]旁挂歌词');
+  const lyrics = await (await get('lyrics/' + items[0].id)).json();
+  assert.equal(lyrics.lrc, '[00:01]旁挂歌词');
+  assert.equal(lyrics.tr, '[00:01]独立译文');
+  assert.equal((await get('offline-playlists')).status, 403);
+  await api.lanStreamSetOffline(true);
+  const options = await api.lanStreamSetTransfer({ rateMiB: 4, sharePlaylists: true });
+  assert.equal(options.rateMiB, 4);
+  const { playlists } = await (await get('offline-playlists')).json();
+  assert.equal(playlists[0].count, 1);
+  const list = await (await get('offline-playlists/' + playlists[0].id)).json();
+  assert.equal(list.items[0].id, items[0].id);
+  await api.lanStreamSetOffline(false);
+  assert.equal((await get('offline-playlists/' + playlists[0].id)).status, 403);
   const command = await get('remote/command', { method: 'POST',
     body: JSON.stringify({ command: 'playTrackId', trackId: items[0].id }) });
   assert.equal((await command.json()).state.playing, true);

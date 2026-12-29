@@ -73,7 +73,13 @@ data class LocalTrack(
     val localGainOnly: Boolean = false,
     val radioItem: Boolean = false,
     val libraryAddedAt: Long = 0,
+    val sidecarTranslationUri: String? = null,
+    val albumArtist: String = "",
+    val discNumber: Int = 0,
 ) {
+    val isPcCopy: Boolean
+        get() = id.startsWith("pcfile:")
+
     val isOnline: Boolean
         get() = sourceId != "local" || id.trackSourceId() != "local"
 }

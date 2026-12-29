@@ -566,6 +566,12 @@ class PlaybackService : MediaSessionService() {
         desktopLyricOverlay.updateConfig(config)
         desktopAppearance?.let { (accent, font) -> desktopLyricOverlay.updateAppearance(accent, font) }
         player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+                bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                if (usbSink.isOfficialBitPerfect()) android.util.Log.i("NckikUAC",
+                    "系统位完美输出断供，缓冲=${bufferSizeMs}ms 距上次写入=${elapsedSinceLastFeedMs}ms")
+            }
+
             override fun onAudioInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: Format,
@@ -1797,12 +1803,13 @@ private class LowLatencyBufferSizeProvider(
         bitrate: Int,
         maxAudioTrackPlaybackSpeed: Double,
     ): Int {
-        // 系统位完美输出保留标准缓冲，不套用低延迟模式的小缓冲。
-        requestLowLatency = enabled && !officialUsb() && outputMode == DefaultAudioSink.OUTPUT_MODE_PCM
+        val usb = officialUsb() && outputMode == DefaultAudioSink.OUTPUT_MODE_PCM
+        requestLowLatency = enabled && !usb && outputMode == DefaultAudioSink.OUTPUT_MODE_PCM
         val provider = if (requestLowLatency) lowLatency else standard
-        return provider.getBufferSizeInBytes(
+        val size = provider.getBufferSizeInBytes(
             minBufferSizeInBytes, encoding, outputMode, pcmFrameSize, sampleRate, bitrate, maxAudioTrackPlaybackSpeed,
         )
+        return if (usb) usbOutputBufferBytes(size, sampleRate, pcmFrameSize) else size
     }
 
     fun createAudioTrack(config: AudioSink.AudioTrackConfig, attributes: AudioAttributes, sessionId: Int): AudioTrack {

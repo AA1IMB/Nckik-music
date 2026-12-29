@@ -32,6 +32,7 @@ async function setup(t, allowOffline = false) {
   ];
   const id = 'lan:' + createHash('sha256').update(tracks[0].path).digest('hex').slice(0, 24);
   const commands = [];
+  const playlists = [];
   const received = [];
   const state = {
     playing: false, positionSec: 1.25, durationSec: 67.25, volume: 0.8, muted: false, playMode: 'list',
@@ -40,6 +41,7 @@ async function setup(t, allowOffline = false) {
   };
   const server = createLanStreamServer({
     allowLoopback: true, appVersion: '2.2.0', getLibrary: async () => tracks,
+    getPlaylists: async () => playlists,
     getTrackMedia(track) {
       if (track === tracks[2]) throw new Error(secret);
       return track === tracks[0] ? { filePath, cover: { buffer: cover, mime: 'image/jpeg' }, lrc: '歌词', tr: '翻译' } : {};
@@ -78,8 +80,59 @@ async function setup(t, allowOffline = false) {
   const post = (path, body, status) => json(path, status, {
     method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }
   });
-  return { server, details, url, token, request, json, post, tracks, id, commands, received, dir };
+  return { server, details, url, token, request, json, post, tracks, playlists, id, commands, received, dir };
 }
+
+test('自建歌单单独授权，仅共享当前曲库中的本地整曲并保留顺序', async t => {
+  const { server, json, tracks, playlists, dir } = await setup(t, true);
+  const second = { path: join(dir, '第三首.wav'), title: '风' };
+  tracks.push(second);
+  playlists.push({ name: '自建', id: 'hidden-id', tracks: [second.path, tracks[0].path, ...online, 'wd:a', 'nd:b',
+    tracks[1].path, tracks[1].path, join(dir, '未入库.wav')] },
+    { name: '不可保存', id: 'private', tracks: online });
+  assert.equal((await json('/api/library')).offlinePlaylists, undefined);
+  await json('/api/offline-playlists', 403);
+  server.setTransfer({ rateMiB: 0, sharePlaylists: true });
+  assert.equal((await json('/api/library')).offlinePlaylists, true);
+  const { playlists: summary } = await json('/api/offline-playlists');
+  assert.equal(summary.length, 1);
+  assert.match(summary[0].id, /^[a-f0-9]{24}$/);
+  assert.deepEqual(summary[0], { id: summary[0].id, name: '自建', count: 2 });
+  const url = '/api/offline-playlists/' + summary[0].id;
+  assert.deepEqual((await json(url)).items.map(i => i.title), ['风', '雨']);
+  tracks.pop();
+  assert.deepEqual((await json(url)).items.map(i => i.title), ['雨']);
+  server.setOffline(false);
+  await json(url, 403);
+  server.setOffline(true);
+  await json(url, 403);
+  assert.equal(server.status().sharePlaylists, false);
+});
+
+test('限制保存速率时可串流、查看进度并实时调整，任务结束清空状态', async t => {
+  const { server, json, request, tracks } = await setup(t, true);
+  assert.throws(() => server.setTransfer({ rateMiB: -1 }));
+  await writeFile(tracks[1].path, Buffer.alloc(1024 * 1024, 9));
+  const id = (await json('/api/library')).items[1].id;
+  const manifest = await json('/api/manifest/' + id);
+  server.setTransfer({ rateMiB: 1 });
+  const start = performance.now();
+  const response = await request('/api/download/' + id, { headers: { Range: 'bytes=0-', 'If-Match': manifest.etag } });
+  assert.equal(response.status, 206);
+  const task = server.status().transfer;
+  assert.equal(task.title, '雨');
+  assert.equal(task.rateMiB, 1);
+  assert.ok(task.done > 0 && task.done < task.size);
+  const stream = await request('/api/stream/' + id, { headers: { Range: 'bytes=0-7' } });
+  assert.equal((await stream.arrayBuffer()).byteLength, 8);
+  await json('/api/manifest/' + id, 429);
+  server.setTransfer({ rateMiB: 2 });
+  assert.equal(server.status().transfer.rateMiB, 2);
+  assert.equal((await response.arrayBuffer()).byteLength, manifest.size);
+  assert.ok(performance.now() - start > 400);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(server.status().transfer, null);
+});
 
 test('保存默认关闭，授权后只接受本地整曲，文件替换后拒绝旧分段', async t => {
   const normal = await setup(t);
@@ -104,7 +157,7 @@ test('保存默认关闭，授权后只接受本地整曲，文件替换后拒�
 
 test('离线专辑跨搜索分页，按碟号和曲号排序，隔离同名专辑和分轨', async t => {
   const { tracks, dir, json } = await setup(t, true);
-  Object.assign(tracks[1], { albumArtist: '甲', trackNumber: 3 });
+  Object.assign(tracks[1], { albumArtist: '甲', trackNumber: 3, sampleRate: 96000, bitDepth: 24, year: 2024 });
   tracks.push({ ...tracks[1], path: join(dir, 'a.wav'), title: '开头', trackNumber: 1 },
     { ...tracks[1], path: join(dir, 'b.wav'), title: '下碟', discNumber: 2, trackNumber: 1 },
     { ...tracks[1], path: join(dir, 'c.wav'), albumArtist: '乙' });
@@ -112,6 +165,8 @@ test('离线专辑跨搜索分页，按碟号和曲号排序，隔离同名专�
   const { items } = await json('/api/album/' + seed.id);
   assert.deepEqual(items.map(row => row.title), ['开头', '雨', '下碟']);
   assert.deepEqual(items.map(row => row.trackNumber), [1, 2, 3]);
+  assert.deepEqual(items.map(row => row.discNumber), [0, 0, 2]);
+  assert.ok(items.every(row => row.albumArtist === '甲' && row.sampleRate === 96000 && row.bitDepth === 24 && row.year === '2024'));
   assert.ok(items.every(row => row.offlineAlbum === seed.offlineAlbum && row.canSave));
   const normal = await setup(t);
   await normal.json('/api/album/' + (await normal.json('/api/library')).items[1].id, 403);
@@ -139,12 +194,35 @@ test('运行中撤销保存权限会中断下载，保留原有串流和配对',
   assert.equal((await json('/api/library')).items[1].canSave, true);
 });
 
+test('播放期间自动收紧下载限速，结束串流后恢复用户选择', async t => {
+  const { server, request, json, tracks } = await setup(t, true);
+  await writeFile(tracks[1].path, Buffer.alloc(16 * 1024 * 1024));
+  const item = (await json('/api/library')).items[1];
+  const manifest = await json('/api/manifest/' + item.id);
+  server.setTransfer({ rateMiB: 8 });
+  const player = await request('/api/stream/' + item.id);
+  const download = await request('/api/download/' + item.id, {
+    headers: { Range: 'bytes=0-', 'If-Match': manifest.etag }
+  });
+  assert.equal(server.status().transfer.rateMiB, 4);
+  server.setTransfer({ rateMiB: 2 });
+  assert.equal(server.status().transfer.rateMiB, 2);
+  server.setTransfer({ rateMiB: 0 });
+  assert.equal(server.status().transfer.rateMiB, 4);
+  await player.body.cancel();
+  for (let i = 0; i < 40 && server.status().transfer?.rateMiB; i++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(server.status().transfer.rateMiB, 0);
+  await download.body.cancel();
+});
+
 test('加密配对只有一次，重启可重连，撤权只影响指定手机', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'nckik-trust-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const storage = { isEncryptionAvailable: () => true, encryptString: v => Buffer.from(v), decryptString: v => v.toString() };
   const openTrust = () => trust.openTrust(dir, storage);
-  const server = createLanStreamServer({ allowLoopback: true, openTrust, getLibrary: async () => [] });
+  const server = createLanStreamServer({ allowLoopback: true, openTrust, getLibrary: async () => [],
+    getPlaylists: async () => [] });
   t.after(() => server.stop());
   const start = () => server.start({ host, secure: true });
   const identity = await openTrust();
@@ -180,9 +258,13 @@ test('加密配对只有一次，重启可重连，撤权只影响指定手机',
   assert.equal((await call('/api/ping', first.token)).status, 204);
   server.setOffline(true);
   server.allowDevice({ id: status.trustedDevices[0].id, enabled: true });
+  server.setTransfer({ rateMiB: 1, sharePlaylists: true });
+  assert.equal((await call('/api/offline-playlists', first.token)).status, 200);
+  assert.equal((await call('/api/offline-playlists', second.token)).status, 403);
   assert.ok((await call('/api/info', first.token)).capabilities.includes('offline'));
   assert.ok(!(await call('/api/info', second.token)).capabilities.includes('offline'));
   server.allowDevice({ id: status.trustedDevices[0].id, enabled: false });
+  assert.equal((await call('/api/offline-playlists', first.token)).status, 403);
   assert.ok(!(await call('/api/info', first.token)).capabilities.includes('offline'));
   server.revoke(status.trustedDevices[0].id);
   assert.equal((await call('/api/library', first.token)).status, 403);

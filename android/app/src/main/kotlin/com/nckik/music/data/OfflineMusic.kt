@@ -3,6 +3,8 @@ package com.nckik.music.data
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 
@@ -16,19 +18,23 @@ internal object OfflineMusic {
     data class Usage(val bytes: Long, val reclaimable: Long)
 
     private fun assets(track: LocalTrack) =
-        listOfNotNull(track.fileName, track.albumArtUri?.substringAfterLast('/'), track.sidecarLrcUri?.substringAfterLast('/'))
+        listOfNotNull(track.fileName, track.albumArtUri?.substringAfterLast('/'), track.sidecarLrcUri?.substringAfterLast('/'),
+            track.sidecarTranslationUri?.substringAfterLast('/'))
 
     // 仅处理专用目录中的内容寻址文件。拒绝路径跳转、未知文件和符号链接。
-    fun manage(dir: File, keep: List<LocalTrack>, remove: LocalTrack? = null, clearUnused: Boolean = false): Usage {
+    fun manage(dir: File, keep: List<LocalTrack>, removed: List<LocalTrack> = emptyList(),
+        clearUnused: Boolean = false): Usage {
+        // 安卓私有目录可能存在不同的路径别名。只检查目录和条目自身，不比较整条路径的字符串。
+        if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return Usage(0, 0)
         val referenced = keep.flatMap(::assets).toHashSet()
-        val selected = remove?.let(::assets).orEmpty()
+        val selected = removed.flatMap(::assets).toHashSet()
         var total = 0L
         var unused = 0L
         val known = formats + setOf("part", "cover", "lrc", "cover.tmp", "lrc.tmp")
         for (file in dir.listFiles().orEmpty()) {
             val name = file.name
             if (!digest.matches(name.substringBefore('.')) || name.substringAfter('.') !in known ||
-                !file.isFile || file.canonicalFile != file.absoluteFile) continue
+                !Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) continue
             if (name !in referenced) {
                 if ((clearUnused || name in selected) && file.delete()) continue
                 unused += file.length()

@@ -18,13 +18,30 @@ class OfflineMusicTest {
             val audio = dir.resolve(first.fileName).apply { writeBytes(ByteArray(10)) }
             val partial = dir.resolve("$sha.part").apply { writeBytes(ByteArray(3)) }
             val unknown = dir.resolve("personal.flac").apply { writeBytes(ByteArray(5)) }
-            assertEquals(OfflineMusic.Usage(13, 3), OfflineMusic.manage(dir, listOf(duplicate), first))
+            assertEquals(OfflineMusic.Usage(13, 3), OfflineMusic.manage(dir.resolve("."), listOf(first)))
+            assertEquals(OfflineMusic.Usage(13, 3), OfflineMusic.manage(dir, listOf(duplicate), listOf(first)))
             assertTrue(audio.exists())
             assertEquals(OfflineMusic.Usage(10, 0), OfflineMusic.manage(dir, listOf(duplicate), clearUnused = true))
             assertFalse(partial.exists())
-            OfflineMusic.manage(dir, emptyList(), duplicate)
+            OfflineMusic.manage(dir, emptyList(), listOf(duplicate))
             assertFalse(audio.exists())
             assertTrue(unknown.exists())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun albumRemovalPreservesSharedAudioAndTranslatedLyrics() {
+        val dir = Files.createTempDirectory("pc-album").toFile()
+        try {
+            val tr = OfflineMusic.attachment(dir, "lrc") { "译文".toByteArray() }!!
+            val original = OfflineMusic.attachment(dir, "lrc") { "原文".toByteArray() }!!
+            val first = LocalTrack("pcfile:1", "", "甲", "", "", 0.0, fileName = "$sha.flac",
+                sidecarLrcUri = original.toURI().toString(), sidecarTranslationUri = tr.toURI().toString())
+            val file = dir.resolve(first.fileName).apply { writeBytes(audio) }
+            val other = first.copy(id = "pcfile:2", sidecarLrcUri = null)
+            OfflineMusic.manage(dir, listOf(other), listOf(first, first.copy(id = "pcfile:3")))
+            assertTrue(tr.isFile && file.isFile)
+            assertFalse(original.exists())
+            assertEquals(0L, OfflineMusic.manage(dir, emptyList(), listOf(other)).bytes)
         } finally { dir.deleteRecursively() }
     }
 

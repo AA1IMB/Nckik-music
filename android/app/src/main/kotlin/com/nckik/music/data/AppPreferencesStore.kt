@@ -110,11 +110,17 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     fun createCustomPlaylist(name: String, firstTrack: LocalTrack? = null): UserLists =
         createFromTracks(name, listOfNotNull(firstTrack))
 
-    fun createFromTracks(name: String, items: List<LocalTrack>): UserLists = updateUserLists("playlists") { playlists, now ->
+    fun createFromTracks(
+        name: String,
+        items: List<LocalTrack>,
+        listId: String = UUID.randomUUID().toString(),
+    ): UserLists = updateUserLists("playlists") { playlists, now ->
+        // 写入歌单后若进程退出，恢复同一任务不能再建一份，也不能覆盖用户修改。
+        if (playlists.any { it["id"] == JsonPrimitive(listId) }) return@updateUserLists playlists
         val title = name.trim().take(60)
         require(title.isNotEmpty() && playlists.size < 100)
         val playlist = buildJsonObject {
-            put("id", UUID.randomUUID().toString())
+            put("id", listId)
             put("name", title)
             put("createdAt", now)
             put("updatedAt", now)

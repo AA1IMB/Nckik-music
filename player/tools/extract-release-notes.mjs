@@ -42,7 +42,7 @@ export function buildReleaseNotes({ markdown, tag = '', version = '', windows = 
   const installLines = [];
   if (windows) {
     installLines.push(
-      `- **Windows 安装版（推荐）**：下载 \`NckiksMusic-Setup-${version}.exe\` 双击安装（普通权限运行即可）；如出现 SmartScreen 提示，点击「更多信息 → 仍要运行」。`,
+      `- **Windows 安装版（推荐）**：下载 \`NckiksMusic-Setup-${version}.exe\`。Windows 包未签名，请先核对下载来源和 SHA-256 校验值。`,
       `- **Windows 免安装版**：下载 \`NckiksMusic-Portable-${version}.exe\` 放到独立目录后直接运行。`
     );
   }

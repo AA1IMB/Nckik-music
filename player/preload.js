@@ -130,6 +130,7 @@ contextBridge.exposeInMainWorld('api', {
   lanStreamInterfaces: () => ipcRenderer.invoke('lanStream:interfaces'),
   lanStreamStart: (arg) => ipcRenderer.invoke('lanStream:start', arg),
   lanStreamSetOffline: allowed => ipcRenderer.invoke('lanStream:setOffline', allowed),
+  lanStreamSetTransfer: arg => ipcRenderer.invoke('lanStream:setTransfer', arg),
   lanStreamAllowDevice: arg => ipcRenderer.invoke('lanStream:allowDevice', arg),
   lanStreamRevoke: id => ipcRenderer.invoke('lanStream:revoke', id),
   lanStreamStop: () => ipcRenderer.invoke('lanStream:stop'),

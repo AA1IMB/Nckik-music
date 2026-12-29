@@ -23,14 +23,15 @@ internal fun albumSongs(seed: LocalTrack, candidates: List<LocalTrack>): List<Lo
     val source = seed.toOnlineTrack().sourceId
     return (sequenceOf(seed) + candidates.asSequence()).filter { t ->
         t.playable && !t.isTrial && t.toOnlineTrack().sourceId == source &&
-            if (!seed.albumId.isNullOrBlank() && !t.albumId.isNullOrBlank()) t.albumId == seed.albumId
+            if (seed.isPcCopy != t.isPcCopy) false
+            else if (!seed.albumId.isNullOrBlank() && !t.albumId.isNullOrBlank()) t.albumId == seed.albumId
             else t.album.trim().equals(seed.album.trim(), true) &&
                 t.artist.trim().equals(seed.artist.trim(), true) &&
                 (seed.year.isBlank() || t.year.isBlank() || t.year == seed.year)
-    }.distinctBy { it.id }.sortedBy {
+    }.distinctBy { it.id }.sortedWith(compareBy<LocalTrack> { it.discNumber.coerceAtLeast(1) }.thenBy {
         it.trackNumber.substringBefore('/').trim().toIntOrNull()?.takeIf { n -> n > 0 }
             ?: it.cueTrackIndex ?: Int.MAX_VALUE
-    }.toList()
+    }).toList()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

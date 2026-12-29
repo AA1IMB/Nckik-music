@@ -6,6 +6,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
+const { setTimeout: delay } = require('node:timers/promises');
 const qrcode = require('qrcode-generator');
 const { isLanAddress, listLanInterfaces } = require('./lan-transfer');
 
@@ -80,6 +81,10 @@ function albumKey(track) {
 
 function offlineItem(id, track) {
   return { ...libraryItem(id, track), canSave: true, offlineAlbum: albumKey(track),
+    albumArtist: text(track.albumArtist), year: /^\d{4}$/.test(track.year) ? String(track.year) : '',
+    discNumber: index(track.discNumber) ? track.discNumber : 0,
+    sampleRate: index(track.sampleRate) ? track.sampleRate : 0,
+    bitDepth: index(track.bitDepth || track.bitsPerSample) ? track.bitDepth || track.bitsPerSample : 0,
     trackNumber: index(track.trackNumber) ? track.trackNumber : 0 };
 }
 
@@ -90,6 +95,47 @@ function albumPage(tracks, key) {
       || a.path.localeCompare(b.path, 'zh-CN', { numeric: true }))
     .map(([id, track], i) => ({ ...offlineItem(id, track), trackNumber: i + 1 }));
   return { ok: true, items, total: items.length, offset: 0, limit: items.length };
+}
+
+// 歌单只接受已共享曲库中的本地整曲。路径、内部歌单标识和其他来源的曲目不出电脑。
+function sharedPlaylists(lists, tracks, selected) {
+  const ids = new Map();
+  for (const [id, track] of tracks) if (canSave(track)) ids.set(track.path, id);
+  const playlists = [];
+  for (const list of lists.slice(0, 100)) {
+    const name = text(list?.name).trim().slice(0, 60);
+    if (!name || !list.id || !Array.isArray(list.tracks)) continue;
+    const id = trackId('playlist:' + list.id).slice(4);
+    if (selected && id !== selected) continue;
+    const keys = [...new Set(list.tracks.map(key => ids.get(key)).filter(Boolean))].slice(0, 2000);
+    if (!keys.length) continue;
+    if (selected) {
+      const items = keys.map(key => offlineItem(key, tracks.get(key)));
+      return { ok: true, name, items, total: items.length, offset: 0, limit: items.length };
+    }
+    playlists.push({ id, name, count: keys.length });
+  }
+  return selected ? null : { ok: true, playlists };
+}
+
+const limits = [0, 1, 2, 4, 8, 16];
+function transferLimit(session) {
+  const limit = session.details.rateMiB;
+  return session.streams ? Math.min(limit || 4, 4) : limit;
+}
+
+// 只对保存请求节流。按实际发出的块计算等待时间，背压恢复后不补发突发流量。
+async function* paced(source, session, signal) {
+  let next = 0;
+  for await (const chunk of source) {
+    const limit = transferLimit(session);
+    const wait = next - performance.now();
+    if (limit && wait > 0) await delay(wait, undefined, { signal });
+    signal.throwIfAborted();
+    next = limit ? Math.max(next, performance.now()) + chunk.length * 1000 / (limit * 1048576) : 0;
+    session.transfer.done += chunk.length;
+    yield chunk;
+  }
 }
 
 async function offlineFile(session, req, res, track, valid, manifest) {
@@ -104,11 +150,16 @@ async function offlineFile(session, req, res, track, valid, manifest) {
     const version = s => crypto.createHash('sha256').update([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':')).digest('hex');
     const tag = '"' + version(stat) + '"';
     if (!valid()) return;
+    session.transfer = {
+      device: session.authorized.get(req.socket)?.name || '临时连接', title: text(track.title) || '未命名歌曲',
+      phase: manifest ? 'verify' : 'send', size: stat.size, done: 0
+    };
     if (manifest) {
       const hash = crypto.createHash('sha256');
       for await (const chunk of file.createReadStream({ autoClose: false })) {
         if (!valid()) return;
         hash.update(chunk);
+        session.transfer.done += chunk.length;
       }
       if (version(await file.stat()) !== version(stat)) return reject(res, 409, '文件已更改，请重试');
       if (valid()) respond(res, 200, { ok: true, size: stat.size, etag: tag, sha256: hash.digest('hex'), ext: extension(track) });
@@ -118,10 +169,13 @@ async function offlineFile(session, req, res, track, valid, manifest) {
     const ranges = parseRanges(req.headers.range, stat.size);
     if (ranges.length !== 1) return reject(res, 416, '无效的下载范围');
     const [{ start, end }] = ranges;
+    session.transfer.done = start;
     res.writeHead(206, { ETag: tag, 'Content-Range': `bytes ${start}-${end}/${stat.size}`,
       'Content-Length': end - start + 1, 'Content-Type': MIME.get(extension(track)) });
-    await pipeline(file.createReadStream({ start, end }), res);
+    await pipeline(file.createReadStream({ start, end, highWaterMark: 65536 }),
+      (source, { signal }) => paced(source, session, signal), res);
   } finally {
+    session.transfer = null;
     session.saving = null;
     await file?.close();
   }
@@ -303,7 +357,7 @@ async function streamFile(req, res, track, media) {
 }
 
 function createLanStreamServer({
-  getLibrary, getPlayerState, runRemoteCommand, exportHandoff, applyHandoff, getTrackMedia,
+  getLibrary, getPlaylists, getPlayerState, runRemoteCommand, exportHandoff, applyHandoff, getTrackMedia,
   appVersion, syncStats, syncCollection, openTrust, allowLoopback = false
 }) {
   const deviceName = text(os.hostname());
@@ -314,6 +368,7 @@ function createLanStreamServer({
       running: !!active?.details, host: '', port: 0, pairUrl: '', qrSvg: '', tokenPreview: '', deviceName,
       startedAt: null, trackCount: active?.trackCount ?? 0, activeClients: active?.sockets.size ?? 0,
       ...active?.details,
+      transfer: active?.transfer ? { ...active.transfer, rateMiB: transferLimit(active) } : null,
       ...(active?.trust && active.secret && Date.now() >= active.expires
         ? { pairUrl: '', qrSvg: '', expired: true } : {}),
       trustedDevices: active?.trust?.list() || []
@@ -323,7 +378,18 @@ function createLanStreamServer({
   function setOffline(allowed) {
     if (!active?.details) throw new Error('局域网串流未启动');
     active.details.allowOffline = allowed === true;
-    if (!active.details.allowOffline) active.saving?.destroy();
+    if (!active.details.allowOffline) {
+      active.details.sharePlaylists = false;
+      active.saving?.destroy();
+    }
+    return status();
+  }
+
+  function setTransfer({ rateMiB, sharePlaylists }) {
+    if (!active?.details) throw new Error('局域网串流未启动');
+    if (!limits.includes(rateMiB)) throw new Error('请选择有效的传输限速');
+    active.details.rateMiB = rateMiB;
+    active.details.sharePlaylists = active.details.allowOffline && sharePlaylists === true && !!getPlaylists;
     return status();
   }
 
@@ -443,7 +509,8 @@ function createLanStreamServer({
     const collection = pathname === '/api/collection/sync' && session.details.allowCollection;
     const post = req.method === 'POST' && (command || receive || stats || collection);
     const mediaRoute = /^\/api\/(stream|cover|lyrics|manifest|download|album)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
-    const read = get && ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname);
+    const playlist = /^\/api\/offline-playlists(?:\/([a-f0-9]{24}))?$/.exec(pathname);
+    const read = get && (playlist || ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname));
     if (!read && !post && !(mediaRoute && (get || (req.method === 'HEAD' && mediaRoute[1] === 'stream')))) {
       return reject(res, 404, '端点不存在');
     }
@@ -466,7 +533,17 @@ function createLanStreamServer({
     }
     const tracks = await library(session);
     if (!valid()) return;
-    const offline = session.details.allowOffline && (!device || session.trust.identify(bearer[1])?.offline === true);
+    const canDownload = () => session.details.allowOffline && (!device || session.trust.identify(bearer[1])?.offline === true);
+    const offline = canDownload();
+    const canList = () => session.details.sharePlaylists && canDownload();
+    if (playlist) {
+      if (!canList()) return reject(res, 403, '电脑未共享本地歌单');
+      const lists = await getPlaylists();
+      if (!valid()) return;
+      if (!canList()) return reject(res, 403, '电脑已停止共享歌单');
+      const page = sharedPlaylists(lists, tracks, playlist[1]);
+      return page ? respond(res, 200, page) : reject(res, 404, '歌单已更改，请刷新');
+    }
     if (pathname === '/pair' || pathname === '/api/info') {
       const info = {
         ok: true, schema: 'nckik-lan-link', version: 1, appVersion: text(appVersion), deviceName,
@@ -482,7 +559,11 @@ function createLanStreamServer({
         'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
       });
     }
-    if (pathname === '/api/library') return respond(res, 200, libraryPage(tracks, searchParams, offline));
+    if (pathname === '/api/library') {
+      const page = libraryPage(tracks, searchParams, offline);
+      if (canList()) page.offlinePlaylists = true;
+      return respond(res, 200, page);
+    }
     if (mediaRoute) {
       const track = tracks.get('lan:' + mediaRoute[2]);
       if (!track) return reject(res, 404, '曲目不存在');
@@ -499,7 +580,11 @@ function createLanStreamServer({
       }
       const media = await getTrackMedia(track, mediaRoute[1]) || {};
       if (!valid()) return;
-      if (mediaRoute[1] === 'stream') return streamFile(req, res, track, media);
+      if (mediaRoute[1] === 'stream') {
+        session.streams++;
+        try { return await streamFile(req, res, track, media); }
+        finally { session.streams--; }
+      }
       if (mediaRoute[1] === 'lyrics') {
         const { lrc, tr } = media.lyrics || media;
         return respond(res, 200, { ok: true, lrc: text(lrc), tr: text(tr) });
@@ -530,7 +615,8 @@ function createLanStreamServer({
     respond(res, 200, { ok: true, appliedCount });
   }
 
-  async function start({ host, secure = false, allowOffline = false, allowStats = false, allowCollection = false } = {}) {
+  async function start({ host, secure = false, allowOffline = false, allowStats = false, allowCollection = false,
+    rateMiB = 0, sharePlaylists = false } = {}) {
     const available = listLanInterfaces();
     host ??= available[0]?.address;
     if (!host) throw new Error('未检测到私有 IPv4 网卡，请连接局域网后重试');
@@ -538,7 +624,7 @@ function createLanStreamServer({
       throw new Error('请选择本机私有 IPv4 网卡');
     }
     stop();
-    const session = active = { sockets: new Set(), authorized: new Map(), errors: 0 };
+    const session = active = { sockets: new Set(), authorized: new Map(), errors: 0, streams: 0 };
     const checkActive = () => { if (session !== active) throw new Error('会话已取消'); };
     try {
       await library(session);
@@ -575,6 +661,7 @@ function createLanStreamServer({
       checkActive();
       if (session.trust && host !== LOOPBACK) session.unpublish = require('./lan-trust').advertise(host, server.address().port, session.trust.pin);
       session.details = { host, secure: !!session.trust, port: server.address().port, startedAt: Date.now(), allowOffline: allowOffline === true, allowStats: allowStats === true && !!syncStats, allowCollection: allowCollection === true && !!syncCollection };
+      setTransfer({ rateMiB, sharePlaylists });
       return regenerateToken();
     } catch (error) {
       closeSession(session);
@@ -582,7 +669,7 @@ function createLanStreamServer({
     }
   }
 
-  return { start, stop, status, regenerateToken, setOffline, revoke, allowDevice };
+  return { start, stop, status, regenerateToken, setOffline, setTransfer, revoke, allowDevice };
 }
 
 module.exports = { createLanStreamServer };

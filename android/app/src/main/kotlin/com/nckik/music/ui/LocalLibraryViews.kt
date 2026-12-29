@@ -215,7 +215,7 @@ internal fun LocalLibraryViews(
         UtilitySheet(title, { detail = null }) {
             PlayAllButton(tracks.size, enabled = true) { model.playAll(tracks); detail = null }
             if (mode == 1) GlassTextButton({ model.scanLoudness(tracks) }) { Text("扫描专辑响度") }
-            if (mode == 1) GlassTextButton({ detail = null; model.editTags(tracks, true) }) { Text("批量编辑专辑标签") }
+            if (mode == 1 && tracks.none { it.isPcCopy }) GlassTextButton({ detail = null; model.editTags(tracks, true) }) { Text("批量编辑专辑标签") }
             LazyColumn(Modifier.heightIn(max = 380.dp)) {
                 itemsIndexed(tracks) { index, track ->
                     LibraryTrackRow(track, true, onScanGain = { model.scanLoudness(listOf(track)) }, onEdit = { detail = null; model.editTags(listOf(track)) },

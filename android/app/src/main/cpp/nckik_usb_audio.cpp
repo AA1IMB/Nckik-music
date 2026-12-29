@@ -24,6 +24,39 @@ constexpr unsigned bufferLimit(unsigned rate, unsigned frame) {
 static_assert(bufferLimit(48000, 4) == 256 * 1024);
 static_assert(bufferLimit(192000, 8) == 768000);
 static_assert(bufferLimit(384000, 8) == kCapacity);
+
+// 断供后零星到达的 PCM 先积累一小段，避免每个短包都在声音和静音之间反复切换。
+// 正常启动不等待，短尾音也有明确的等待上限。只看帧数，不改变采样值或播放时钟。
+struct Recovery {
+    unsigned threshold = 0, waited = 0;
+    bool pending = false;
+
+    constexpr void reset(bool starved = false) {
+        pending = starved;
+        waited = 0;
+    }
+
+    constexpr bool hold(unsigned available, unsigned frames) {
+        if (!pending) return false;
+        if (!available) return true;
+        if (available >= threshold || waited >= threshold) {
+            reset();
+            return false;
+        }
+        waited += frames;
+        return true;
+    }
+};
+constexpr bool recoveryCheck() {
+    Recovery r{3840};
+    if (r.hold(1, 48)) return false;
+    r.reset(true);
+    if (!r.hold(0, 48) || !r.hold(48, 48) || r.hold(3840, 48)) return false;
+    r.reset(true);
+    for (int i = 0; i < 80; ++i) if (!r.hold(1, 48)) return false;
+    return !r.hold(1, 48) && !r.pending;
+}
+static_assert(recoveryCheck());
 // 高速短间隔端点合并微帧，减少线程唤醒。单次提交限制在 48 KiB 内。
 constexpr unsigned kPackets = 32;
 constexpr unsigned kPool = 24;
@@ -97,6 +130,7 @@ struct Engine {
     unsigned endpoint, maxPacket, frameSize, ticks, increment;
     unsigned phase = 0;
     Ring ring;
+    Recovery recovery;
     Slot pool[kPool];
     unsigned poolSize = 4, packetCount = 8;
     // 仅工作线程写入，退出后汇总。只统计恢复过的缺帧，排除启动前及尾音后的静音。
@@ -136,10 +170,11 @@ struct Engine {
         }
         lastCompletion = maxGapUs = underruns = 0;
         started = starved = false;
+        recovery.reset();
         running = false;
     }
 
-    bool submit(Slot& slot) {
+    void prepare(Slot& slot) {
         auto* urb = slot.urb;
         memset(urb, 0, kUrbSize);
         urb->type = USBDEVFS_URB_TYPE_ISO;
@@ -156,13 +191,17 @@ struct Engine {
             const unsigned bytes = frames * frameSize;
             auto* dst = slot.payload + urb->buffer_length;
             const bool idle = paused.load(std::memory_order_relaxed);
-            const unsigned media = idle ? 0 : ring.read(dst, bytes);
+            const bool waiting = !idle && recovery.pending && recovery.hold(
+                (ring.head.load(std::memory_order_acquire) - ring.tail.load(std::memory_order_relaxed)) / frameSize, frames);
+            const unsigned media = idle || waiting ? 0 : ring.read(dst, bytes);
             if (idle) {
                 started = starved = false;
-            } else if (bytes) {
+                recovery.reset();
+            } else if (bytes && !waiting) {
                 if (media && starved) ++underruns;
                 started = started || media;
                 starved = started && media < bytes;
+                if (starved) recovery.reset(true);
             }
             if (media > 0 && muted.load(std::memory_order_relaxed)) {
                 memset(dst, 0, media);
@@ -172,6 +211,11 @@ struct Engine {
             urb->iso_frame_desc[i].length = bytes;
             urb->buffer_length += bytes;
         }
+    }
+
+    bool submit(Slot& slot) {
+        prepare(slot);
+        auto* urb = slot.urb;
         int result;
         do {
             result = ioctl(fd, USBDEVFS_SUBMITURB, urb);
@@ -315,6 +359,9 @@ Java_com_nckik_music_audio_UsbUacNative_nativeOpen(
     e->maxPacket = maxPacketSize;
     e->frameSize = channels * subframeBytes;
     e->ring.limit = bufferLimit(sampleRate, e->frameSize);
+    const unsigned reserve = static_cast<unsigned>(sampleRate) * 80 / 1000;
+    const unsigned maxReserve = e->ring.limit / e->frameSize / 3;
+    e->recovery.threshold = reserve < maxReserve ? reserve : maxReserve;
     e->ticks = ticks;
     e->increment = static_cast<unsigned>(increment);
     const auto plan = schedule(ticks, intervalFrames, maxPacketSize);

@@ -54,6 +54,7 @@ function registerLanStreamIpc(ctx) {
       && (!parseCueTrackPath(t.path) || isLocalAudioPath(t.audioFile))
       && (!t.audioFile || isLocalAudioPath(t.audioFile))),
     getTrackMedia,
+    getPlaylists: () => request('offlinePlaylists'),
     async syncCollection(incoming) {
       const { syncCollection } = require('../core/playlist-codec');
       return syncCollection(await request('collection', syncCollection(incoming)));
@@ -74,7 +75,9 @@ function registerLanStreamIpc(ctx) {
     return server.status();
   }
   const actions = {
-    interfaces: () => listLanInterfaces(), start: ({ host, secure, allowOffline, allowStats, allowCollection }) => server.start({ host, secure, allowOffline, allowStats, allowCollection }),
+    interfaces: () => listLanInterfaces(), start: ({ host, secure, allowOffline, allowStats, allowCollection, rateMiB, sharePlaylists }) =>
+      server.start({ host, secure, allowOffline, allowStats, allowCollection, rateMiB, sharePlaylists }),
+    setTransfer: server.setTransfer,
     stop, status: server.status, regenerate: server.regenerateToken, setOffline: server.setOffline, revoke: server.revoke, allowDevice: server.allowDevice
   };
   for (const [name, fn] of Object.entries(actions)) {
