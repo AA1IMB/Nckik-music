@@ -8,6 +8,7 @@
   - Android · [正式签名 APK（arm64-v8a）](https://github.com/AA1IMB/Nckik-music/releases/download/v2.9.3/NckiksMusic-Android-2.9.3-arm64-v8a.apk)
   - [SHA-256 校验值](https://github.com/AA1IMB/Nckik-music/releases/download/v2.9.3/SHA256SUMS.txt) · [历史版本](https://github.com/AA1IMB/Nckik-music/releases)
 - **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明windows-v200)。
+- **[Code signing policy](docs/code-signing.md)** · [隐私政策](SECURITY.md#隐私政策) · v2.9.3 Windows 包未签名，请从本仓库下载并核对 SHA-256。
 
 ---
 
@@ -395,12 +396,12 @@ Nckik′s music 是一款极简单界面的 Windows 桌面音乐播放器（同�
 ### 2. 安装与卸载
 
 #### 安装版（推荐）
-1. 前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases) 下载 `NckiksMusic-Setup-2.0.0.exe`。
-2. 双击安装（**无需管理员权限**，建议普通权限运行以正常使用任务栏缩略图控制按钮）；若系统提示「SmartScreen 已保护你的电脑」，点击「更多信息 → 仍要运行」即可（安装包未做商业代码签名）。
+1. 前往 [GitHub Releases](https://github.com/AA1IMB/Nckik-music/releases) 下载对应版本的 `NckiksMusic-Setup-<版本号>.exe`。
+2. 查看对应版本的 [Code signing policy](docs/code-signing.md) 和发布说明，核对文件来源及 SHA-256。已签名的版本还可在文件「属性 → 数字签名」检查签名。来源不明或校验不符时请停止安装。确认后以普通权限安装即可。
 3. 可通过 Windows「设置 → 应用 → 已安装的应用」卸载，卸载不删除 `%APPDATA%\NckiksMusic` 中的歌单与曲库数据。
 
 #### 免安装版
-1. 下载 `NckiksMusic-Portable-2.0.0.exe`，放到任意独立目录后双击运行。删除文件即可卸载。
+1. 下载 `NckiksMusic-Portable-<版本号>.exe`，按上方说明校验后放到独立目录运行。退出后删除程序文件即可卸载。
 
 ![图 2 安装向导与桌面快捷方式](docs/manual/fig2.jpg)
 

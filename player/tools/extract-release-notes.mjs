@@ -35,15 +35,18 @@ export function extractChangelogSection(markdown, { tag = '', version = '' } = {
   return '';
 }
 
-export function buildReleaseNotes({ markdown, tag = '', version = '', windows = false, android = false } = {}) {
+export function buildReleaseNotes({ markdown, tag = '', version = '', windows = false, windowsSigned = false, android = false } = {}) {
   const section = extractChangelogSection(markdown, { tag, version });
-  if (!section) return '';
+  if (!section && !windows) return '';
 
   const installLines = [];
   if (windows) {
     installLines.push(
-      `- **Windows 安装版（推荐）**：下载 \`NckiksMusic-Setup-${version}.exe\`。Windows 包未签名，请先核对下载来源和 SHA-256 校验值。`,
-      `- **Windows 免安装版**：下载 \`NckiksMusic-Portable-${version}.exe\` 放到独立目录后直接运行。`
+      `- **Windows 安装版（推荐）** 下载 \`NckiksMusic-Setup-${version}.exe\`。`,
+      `- **Windows 免安装版** 下载 \`NckiksMusic-Portable-${version}.exe\`，放到独立目录后直接运行。`,
+      `- ${windowsSigned === true
+        ? 'Windows 安装版、便携版和内置音频引擎已通过数字签名校验。'
+        : 'Windows 包未签名，请先核对下载来源和 SHA-256 校验值。'} [Code signing policy](https://github.com/AA1IMB/Nckik-music/blob/main/docs/code-signing.md)`
     );
   }
   if (android) {
@@ -56,7 +59,7 @@ export function buildReleaseNotes({ markdown, tag = '', version = '', windows = 
   }
 
   return installLines.length
-    ? `${section}\n\n### 安装与校验\n\n${installLines.join('\n')}\n`
+    ? `${section}\n\n### 安装与校验\n\n${installLines.join('\n')}\n`.trimStart()
     : `${section}\n`;
 }
 
@@ -67,11 +70,11 @@ function parseArgs(argv) {
     if (!arg.startsWith('--')) continue;
     const key = arg.slice(2);
     const next = argv[i + 1];
-    if (next && !next.startsWith('--')) {
+    if (next !== undefined && !next.startsWith('--')) {
       out[key] = next;
       i++;
     } else {
-      out[key] = 'true';
+      out[key] = key === 'windows-signed' ? 'false' : 'true';
     }
   }
   return out;
@@ -86,6 +89,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     tag: args.tag || '',
     version: args.version || '',
     windows: args.windows === 'true',
+    windowsSigned: args['windows-signed'] === 'true',
     android: args.android === 'true'
   });
   if (args.out) {
