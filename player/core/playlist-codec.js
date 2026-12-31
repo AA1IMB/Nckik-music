@@ -287,12 +287,12 @@
 
   const USER_LISTS_VERSION = 2;
 
-  function cleanList(list, timestamp, limit) {
+  function cleanList(list, timestamp, limit, allowRepeats = false) {
     if (!Array.isArray(list)) return [];
     const seen = new Set();
     const items = [];
     for (const row of list) {
-      if (!isRecord(row) || !validListId(row.id) || seen.has(row.id)) continue;
+      if (!isRecord(row) || !validListId(row.id) || (!allowRepeats && seen.has(row.id))) continue;
       seen.add(row.id);
       const item = cleanTrackRef(row, row.id);
       if (Number.isFinite(row[timestamp]) && row[timestamp] >= 0) item[timestamp] = row[timestamp];
@@ -314,7 +314,8 @@
       seen.add(id);
       playlists.push({
         id, name, createdAt: cleanNumber(row.createdAt), updatedAt: cleanNumber(row.updatedAt),
-        tracks: cleanList(row.tracks, 'addedAt', 2000)
+        ...(row.allowRepeats === true ? { allowRepeats: true } : {}),
+        tracks: cleanList(row.tracks, 'addedAt', 2000, row.allowRepeats === true)
       });
       if (playlists.length >= 100) break;
     }

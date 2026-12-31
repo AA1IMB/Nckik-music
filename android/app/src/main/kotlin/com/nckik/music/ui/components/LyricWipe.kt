@@ -8,7 +8,8 @@ import kotlin.math.abs
 import kotlin.math.round
 
 // 只由绘制阶段更新，不写入快照状态。退场读取最后画过的位置，不能用下一行的时间补满本句。
-internal class LyricWipe(private val line: LyricLine) {
+internal class LyricWipe(private val line: LyricLine, wholeLineLrc: Boolean = true) {
+    val wholeLine = wholeLineLrc && (line.estimatedTiming || line.chars.isNullOrEmpty())
     private val offsets by lazy(LazyThreadSafetyMode.NONE) {
         val chars = line.chars.orEmpty()
         if (chars.joinToString("") { it.c } == line.text) {
@@ -19,6 +20,7 @@ internal class LyricWipe(private val line: LyricLine) {
     private var rendered = 0f
 
     fun drawProgress(positionSec: Double?, nextTime: Double): Float {
+        if (wholeLine) return line.text.length.toFloat()
         if (positionSec == null || !positionSec.isFinite()) return rendered
         val progress = progressAt(positionSec, nextTime).coerceIn(0f, line.text.length.toFloat())
         // 时长信息迟到时也不倒退。时钟已过滤抖动，时间变小表示真实回跳。

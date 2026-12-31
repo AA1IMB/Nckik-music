@@ -245,6 +245,7 @@
           spreadChars(chars, seg.text, seg.t, Math.max(0.12, end - seg.t));
         }
       } else {
+        l.estimatedTiming = true;
         spreadChars(chars, l.text, l.t, next ? Math.max(0.3, next.t - l.t) : 4);
       }
       l.chars = chars;

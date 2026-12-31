@@ -37,6 +37,7 @@ object PlaylistCodec {
     private val playlistOnlineId = Regex("""(?:ne:\d+|${bilTrackId.pattern}|qq:[0-9A-Za-z]{8,24}|kg:[0-9A-Fa-f]{32})""")
     private val onlineTrackId = Regex("""(?:ne|bil|qq|kg):[a-z0-9_-]+(?::[a-z0-9_-]+)*""", RegexOption.IGNORE_CASE)
     private val portableLocalId = Regex("local:[a-f0-9]{64}")
+    private val pcCopyId = Regex("pcfile:[a-f0-9]{64}:[a-f0-9]{24}")
     private val pathLikeId = Regex("""[\\/]|^(?:[a-z]:|file:)""", RegexOption.IGNORE_CASE)
     private val driveOrUnc = Regex("""^(?:[a-zA-Z]:|\\\\)""")
     private val absoluteWindowsPath = Regex("""^(?:[a-zA-Z]:[\\/]|\\\\)""")
@@ -416,12 +417,12 @@ object PlaylistCodec {
         cleanCoverUrl(row.text("coverUrl"))?.let { put("coverUrl", it) }
     }
 
-    private fun cleanList(list: JsonElement?, timestamp: String, limit: Int = Int.MAX_VALUE): JsonArray {
+    private fun cleanList(list: JsonElement?, timestamp: String, limit: Int = Int.MAX_VALUE, allowRepeats: Boolean = false): JsonArray {
         val seen = mutableSetOf<String>()
         return objects(list.array().asSequence().mapNotNull { value ->
             val row = value.record()
             val id = row.text("id")
-            if (!validListId(id) || !seen.add(id)) return@mapNotNull null
+            if (!validListId(id) || (!allowRepeats && !seen.add(id))) return@mapNotNull null
             val track = cleanTrackRef(row, id)
             val time = row[timestamp]?.takeIf { (it.wireNumber() ?: -1.0) >= 0.0 }
             if (time == null) track else JsonObject(track + (timestamp to time))
@@ -440,7 +441,9 @@ object PlaylistCodec {
                 put("name", name)
                 put("createdAt", row.number("createdAt"))
                 put("updatedAt", row.number("updatedAt"))
-                put("tracks", cleanList(row["tracks"], "addedAt", 2000))
+                val repeats = row["allowRepeats"] == JsonPrimitive(true)
+                if (repeats) put("allowRepeats", true)
+                put("tracks", cleanList(row["tracks"], "addedAt", 2000, repeats))
             }
         }.take(100).asIterable())
     }
@@ -511,7 +514,7 @@ object PlaylistCodec {
     fun normalizeLyricBindings(raw: JsonElement?, allowLocalPath: Boolean = false): JsonObject = JsonObject(
         raw.record().entries.mapNotNull { (key, value) ->
             val validKey = onlineTrackId.matches(key) || portableLocalId.matches(key) ||
-                (allowLocalPath && validListId(key) && pathLikeId.containsMatchIn(key))
+                (allowLocalPath && validListId(key) && (pcCopyId.matches(key) || pathLikeId.containsMatchIn(key)))
             if (!validKey) null else normalizeLyricBinding(value)?.let { key to it }
         }.sortedByDescending { it.second.number("updatedAt") }.take(500).toMap(),
     )

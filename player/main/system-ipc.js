@@ -36,6 +36,7 @@ const DEFAULT_SETTINGS = {
   lat: 31.2304, lon: 121.4737, city: '上海', globalKeys: true,
   quality: 'exhigh',           // 网易云音质档位：standard / higher / exhigh / lossless / hires
   lyricTrans: true,            // 歌词翻译默认显示；没有译文的歌不受影响
+  wholeLineLrc: true,
   lyricOffsets: {},            // 每首歌独立歌词时间偏移（秒），按 track.path 键存
   bilAutoLyric: true, bilLyricBindings: {}, lyricBindings: {},
   closeAction: 'exit',         // 点击关闭按钮行为：exit 直接退出 / tray 最小化到系统托盘
@@ -597,7 +598,7 @@ function createSystemIpc(ctx) {
     });
 
     ipcMain.handle('settings:get', () => {
-      const st = normalizeSettings(readJSON(settingsPath, {}));
+      const st = normalizeSettings(readJSON(settingsPath, {}, require('./collection-delta').settingsIntact));
       const sep = readPlayPosFile();
       if (sep) {
         const curAt = (st.playPos && Number(st.playPos.at)) || 0;
@@ -615,7 +616,7 @@ function createSystemIpc(ctx) {
 
     ipcMain.on('playpos:set', (_e, pos) => {
       const clean = (pos && typeof pos === 'object' && typeof pos.id === 'string' && pos.id)
-        ? { id: pos.id, t: Number(pos.t) || 0, at: Number(pos.at) || Date.now() }
+        ? { id: pos.id, index: Number.isInteger(pos.index) ? pos.index : undefined, t: Number(pos.t) || 0, at: Number(pos.at) || Date.now() }
         : null;
       writeJSONAsync(playPosPath, clean, false);
     });
@@ -701,7 +702,7 @@ function createSystemIpc(ctx) {
       if (s && typeof s === 'object') {
         writeJSON(settingsPath, normalizeSettings(s), true);
         if (s.playPos && typeof s.playPos === 'object' && s.playPos.id) {
-          writeJSON(playPosPath, { id: s.playPos.id, t: Number(s.playPos.t) || 0, at: Number(s.playPos.at) || Date.now() }, false);
+          writeJSON(playPosPath, { id: s.playPos.id, index: Number.isInteger(s.playPos.index) ? s.playPos.index : undefined, t: Number(s.playPos.t) || 0, at: Number(s.playPos.at) || Date.now() }, false);
         } else if (s.playPos === null) {
           writeJSON(playPosPath, null, false);
         }
@@ -715,9 +716,17 @@ function createSystemIpc(ctx) {
     });
   }
 
+  // 两份文件必须同时成功。与关窗快照共用写入版本，避免旧的防抖任务覆盖新结果。
+  function commitCollection({ lists, settings }) {
+    require('../storage').writeJSONBatch([
+      { path: userListsPath, value: normalizeUserLists(lists) },
+      { path: settingsPath, value: normalizeSettings(settings), pretty: true }
+    ]);
+  }
+
   function registerListsIpc() {
     ipcMain.handle('lists:get', () => {
-      const raw = readJSON(userListsPath, null);
+      const raw = readJSON(userListsPath, null, require('./collection-delta').listsIntact);
       const lists = normalizeUserLists(raw);
       if (raw?.version === 1) writeJSON(userListsPath, lists, false);
       return lists;
@@ -902,6 +911,7 @@ function createSystemIpc(ctx) {
     registerLibraryIpc,
     registerSettingsIpc,
     registerListsIpc,
+    commitCollection,
     registerAppVersionIpc,
     registerWindowAndSystemIpc
   };

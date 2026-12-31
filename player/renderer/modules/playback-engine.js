@@ -7,18 +7,20 @@
  * 被当成"无法播放"弹出来（连点下一首时必现）。
  */
 let loadSeq = 0;
-let pendingQueueIndex = -1;
+let pendingQueueIndex = -1, pendingQueueItem = null;
 let pendingQueueId = '';
 let switchingStream = false;  // 提交游标后，旧音频仍可能在新地址返回前发出结束或错误事件
 
 function clearPendingQueue() {
   pendingQueueIndex = -1;
+  pendingQueueItem = null;
   pendingQueueId = '';
 }
 
 function relocatePendingQueue() {
-  if (pendingQueueIndex < 0 || S.q[pendingQueueIndex]?.id === pendingQueueId) return;
-  pendingQueueIndex = queueIndexOf(pendingQueueId);
+  if (pendingQueueIndex < 0) return;
+  if (pendingQueueItem) pendingQueueIndex = S.q.findIndex(entry => entry.item === pendingQueueItem);
+  else pendingQueueIndex = queueIndexOf(pendingQueueId);
   if (pendingQueueIndex < 0) {
     ++loadSeq;
     clearPendingQueue();
@@ -470,7 +472,7 @@ async function tryCrossfade() {
     maxCrossfadeSec: Math.min(left, (track.duration || 24) / 2) });
   if (!plan.crossfadeMs || left * 1000 > plan.crossfadeMs + 1) return;
   const media = new Audio();
-  const x = overlap = { media, track, shuffle, mode: s.playMode };
+  const x = overlap = { media, track, entry: S.q[qi].item, shuffle, mode: s.playMode };
   media.crossOrigin = 'anonymous';
   media.volume = 0;
   media.muted = !!s.muted;
@@ -512,7 +514,7 @@ async function tryCrossfade() {
 function finishCrossfade() {
   const x = overlap;
   if (!x) return false;
-  const qi = queueIndexOf(x.track.path);
+  const qi = x.entry ? S.q.findIndex(row => row.item === x.entry) : queueIndexOf(x.track.path);
   if (!x.ready || qi < 0 || x.media.ended || S.settings.usbExclusive) { cancelCrossfade(); return false; }
   clearInterval(x.timer);
   overlap = null;
@@ -523,13 +525,93 @@ function finishCrossfade() {
   return true;
 }
 
+// 暂时释放 WASAPI。只保存队列条目引用和实际端点，不在设备丢失时自动切到扬声器。
+function holdExclusiveOutput(auto, position) {
+  if (!S.excl.active) return;
+  const id = S.excl.info?.deviceId || S.settings.exclusiveDeviceId || '';
+  const at = Math.max(0, Number.isFinite(position) ? position : pbTime());
+  const selected = S.settings.exclusiveDeviceId || '';
+  const entry = S.q[S.i];
+  const duration = pbDuration();
+  const playing = !!(S.playing && S.excl.playing);
+  sampleCurrentPlaybackHistory();
+  deactivateExclusive(true);
+  heldOutput = entry ? { entry, id, selected, at, duration, auto: auto && playing && !!id } : null;
+  S.playing = false;
+  syncPlayIcon();
+  stopFrame();
+  syncClock(at);
+  renderFrameOnce();
+  persistPos(true);
+}
+
+// 从枚举端点到静默加载完成都可以取消。二次休眠仅保留下一次唤醒的意图。
+function cancelOutputRecovery(suspend = false) {
+  const saved = heldPosition();
+  if (!saved) return;
+  const loading = saved.loading === loadSeq;
+  saved.auto = suspend && (saved.auto || loading);
+  saved.checking = null;
+  saved.loading = null;
+  if (loading) {
+    ++loadSeq;
+    clearPendingQueue();
+    switchingStream = false;
+    deactivateExclusive(true);
+  }
+}
+
+async function handleExclusivePower(event) {
+  if (event === 'suspend') {
+    cancelOutputRecovery(true);
+    if (switchingStream && (S.excl.active || exclusiveLoads)) {
+      ++loadSeq;
+      clearPendingQueue();
+      switchingStream = false;
+      if (!S.excl.active) deactivateExclusive(true);
+    }
+    holdExclusiveOutput(true);
+    return;
+  }
+  const saved = heldPosition();
+  if (event !== 'resume' || !saved?.auto || saved.checking) return;
+  const seq = loadSeq, check = {};
+  const current = () => heldPosition() === saved && saved.auto && saved.checking === check && seq === loadSeq &&
+    S.settings.usbExclusive && (S.settings.exclusiveDeviceId || '') === saved.selected;
+  saved.checking = check;
+  try {
+    // 唤醒后 USB 枚举可能延迟。仅在原端点重新出现时重开，期间任何播放操作都优先。
+    for (const wait of [0, 400, 900, 1700]) {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      if (!current()) return;
+      const result = await window.api.exclDevices().catch(() => null);
+      if (!current()) return;
+      if (result?.ok && result.devices?.some(d => d.id === saved.id)) {
+        saved.auto = false;
+        saved.checking = null;
+        await playAt(S.i, { seekTo: saved.at, autoplay: true, resumeOutput: saved });
+        return;
+      }
+    }
+    toast('原输出设备尚未连接，已保留播放位置。连接后可继续播放', 4500);
+  } finally {
+    if (saved.checking === check) {
+      saved.auto = false;
+      saved.checking = null;
+    }
+  }
+}
+
 async function playAt(qi, opts = {}) {
   window.PersonalMusic?.cancelStart();
   if (window.PersonalMusic?.active) opts = { ...opts, ignoreFallback: true };
   if (!Number.isInteger(qi) || qi < 0 || qi >= S.q.length) return;
   cancelCrossfade();
+  cancelOutputRecovery();
   const seq = ++loadSeq;
+  if (opts.resumeOutput) opts.resumeOutput.loading = seq;
   pendingQueueIndex = qi;
+  pendingQueueItem = S.q[qi].item;
   pendingQueueId = S.q[qi].id;
   switchingStream = true;
   try {
@@ -538,6 +620,7 @@ async function playAt(qi, opts = {}) {
   } catch (error) {
     if (seq === loadSeq) toast('无法播放：' + (error?.message || '加载失败，请稍后重试'));
   } finally {
+    if (opts.resumeOutput?.loading === seq) opts.resumeOutput.loading = null;
     if (seq === loadSeq) {
       clearPendingQueue();
       switchingStream = false;
@@ -548,7 +631,7 @@ async function playAt(qi, opts = {}) {
 
 async function loadQueueTrack(qi, opts, seq) {
   const k = qTrack(qi);
-  if (!k) return skipDead(qi, opts);
+  if (!k) return opts.resumeOutput ? undefined : skipDead(qi, opts);
   const autoplay = opts.autoplay !== false;
   const originalPath = k.path;
   const origId = favoriteId(originalPath);
@@ -587,16 +670,17 @@ async function loadQueueTrack(qi, opts, seq) {
     qi = pendingQueueIndex;
     if (isCue && !mergeCueDetail(k, localDetail)) {
       toast(`无法播放：${k.title}（CUE 分轨或关联音频不可用）`);
-      skipFailedPreflight(qi, opts);
+      if (!opts.resumeOutput) skipFailedPreflight(qi, opts);
       return;
     }
     mergeTrackRg(k, localDetail);
   }
 
+  if (pendingQueueIndex >= 0) qi = pendingQueueIndex;
   if (S.q[qi]?.id !== originalPath) qi = queueIndexOf(originalPath);
   if (qi < 0) return;
   // 电台自动选中的受限曲目从队列移除，同一下标已是下一首，保留手动插入和回退行为。
-  if (!fallback && preflight && opts.manualDir !== -1 && window.PersonalMusic?.skipRestricted?.(qi, k, info)) {
+  if (!opts.resumeOutput && !fallback && preflight && opts.manualDir !== -1 && window.PersonalMusic?.skipRestricted?.(qi, k, info)) {
     return playAt(qi, { manualDir: opts.manualDir });
   }
   if (!fallback && radioPick && k.trial) {
@@ -614,7 +698,7 @@ async function loadQueueTrack(qi, opts, seq) {
     if (S.settings.playMode === 'shuffle') markShufFail(k.path);
     toast(`无法播放：${k.title}（${opts._fbMemoryFailed ? '已记住的换源失效，原源' : ''}${reason}）`, 3600);
     if (S.i === qi) paintMeta();
-    if (code !== 'E_AUTH_REQUIRED') skipFailedPreflight(qi, opts);
+    if (!opts.resumeOutput && code !== 'E_AUTH_REQUIRED') skipFailedPreflight(qi, opts);
     return;
   }
 
@@ -635,13 +719,16 @@ async function loadQueueTrack(qi, opts, seq) {
   }
   const cue = isCueTrackPath(playbackPath) ? cueBoundsOf(playbackTrack) : null;
 
+  const resume = opts.resumeOutput;
+  if (resume && (heldPosition() !== resume || S.q[qi] !== resume.entry ||
+      (S.settings.exclusiveDeviceId || '') !== resume.selected || !shouldUseExclusive(playbackTrack))) return;
   const micro = !opts.handoff && !S.excl.active && !audio.paused && autoplay &&
     window.NckikCore.playbackFade.resolveTransitionPlan({ settings: S.settings, isManualSkip: true, isBitPerfect: false });
   if (micro?.fadeOutMs && !audio.muted && !isPlayerWindowBackground()) {
     fadeAudioTo(0, micro.fadeOutMs);
     await new Promise(resolve => setTimeout(resolve, micro.fadeOutMs));
     if (seq !== loadSeq) return;
-    qi = queueIndexOf(originalPath);
+    qi = pendingQueueIndex >= 0 ? pendingQueueIndex : queueIndexOf(originalPath);
     if (qi < 0) { cancelAudioFade(); audio.volume = sharedPlaybackVolume(); return; }
   }
   sampleCurrentPlaybackHistory();
@@ -655,6 +742,7 @@ async function loadQueueTrack(qi, opts, seq) {
   finishLyricMatch(false);
   if (curTrack()?.path !== k.path || S.i !== qi) window.Practice?.reset();
   S.i = qi;
+  if (!resume) heldOutput = null;
   clearPendingQueue();
   S.activeFallback = fallback ? { origId, targetId: playbackPath, track: playbackTrack, auto, seq, autoplay } : null;
   if (info?.ok) {
@@ -710,11 +798,11 @@ async function loadQueueTrack(qi, opts, seq) {
         };
         er = await window.api.exclLoad({
           path: exclPath,
-          deviceId: S.settings.exclusiveDeviceId || '',
+          deviceId: resume?.id || S.settings.exclusiveDeviceId || '',
           ...loadGain,
           peq: nativePeqConfig(effectivePeq(true, null, k)),
           ...(cue ? { startSec: cue.start, endSec: cue.end } : {}),
-          autoplay,
+          autoplay: resume ? false : autoplay,
           seekTo: seekToVal
         });
       } catch (e) {
@@ -724,12 +812,18 @@ async function loadQueueTrack(qi, opts, seq) {
       }
     }
     if (seq !== loadSeq) return;
+    if (resume && (!er?.ok || (resume.id && er.deviceId !== resume.id) || heldPosition() !== resume ||
+        !S.settings.usbExclusive || (S.settings.exclusiveDeviceId || '') !== resume.selected)) {
+      if (er?.ok) void window.api.exclStop().catch(() => {});
+      toast('无法恢复原输出，请检查设备或重新选择输出', 4000);
+      return;
+    }
     if (er && er.ok) {
+      heldOutput = null;
       switchingStream = false;
       usedExcl = true;
       S.excl.active = true;
-      S.excl.playing = !!autoplay;
-      S.excl.resumeAt = 0;
+      S.excl.playing = !resume && !!autoplay;
       S.excl.queuedKey = '';
       S.excl.queuedIndex = -1;
       S.excl.queuedCompatible = false;
@@ -745,11 +839,14 @@ async function loadQueueTrack(qi, opts, seq) {
       prevPct = -1;
       prevSec = -1;
       prevDurSec = -1;
-      S.playing = !!autoplay;
+      S.playing = !resume && !!autoplay;
       syncPlayIcon();
       syncClock();
       renderFrameOnce();
-      if (autoplay) {
+      if (resume && autoplay) {
+        await requestExclusivePlay();
+        if (seq !== loadSeq) return;
+      } else if (autoplay) {
         startFrame();
         maybeQueueGaplessNext(false);
       } else {
@@ -841,6 +938,9 @@ async function loadQueueTrack(qi, opts, seq) {
       }
     }
   }
+
+  // 收到起播结果即可通知发起端，不必等封面或歌词下载完成。
+  if (seq === loadSeq && opts.onHandoffReady) opts.onHandoffReady(autoplay && !pbPaused());
 
   if (auto) toast(`原源受限，已自动换源至 ${USER_LIST_SOURCES[sourceOf(playbackPath)]}（${playbackTrack.title}）`);
   else if (!fallback && k.trial && !opts.ignoreFallback && (opts._fbTried || opts._fbMemoryFailed)) {
@@ -1373,21 +1473,26 @@ function syncPlayIcon() {
   syncRhythm();
 }
 
+// 暂停是明确指令，即使正在等待设备、尚未收到播放回执也要生效。
+function pausePlayback() {
+  if (heldPosition()) cancelOutputRecovery();
+  else if (S.playing || exclusivePlayPending()) togglePlay();
+}
+
 function togglePlay() {
   window.PersonalMusic?.cancelStart();
   cancelCrossfade();
   if (!S.q.length) { toast(S.settings.playlist.length ? '曲库中找不到这些歌曲，请重新导入' : '播放列表为空，请先添加歌曲'); return; }
   if (S.i < 0) { playAt(0); return; }
   if (S.excl && S.excl.active) {
-    if (S.playing) {
-      S.excl.pos = clockNow(performance.now());
+    if (S.playing || exclusivePlayPending()) {
+      if (S.playing) S.excl.pos = clockNow(performance.now());
       S.excl.playing = false;
       S.playing = false;
       syncPlayIcon();
       stopFrame();
       renderFrameOnce();
-      ++exclusiveIntent;
-      window.api.exclPause().catch(() => {});
+      requestExclusivePause();
       persistPos(true);
       return;
     }
@@ -1396,9 +1501,12 @@ function togglePlay() {
     requestExclusivePlay();
     return;
   }
-  if (!audio.src && S.i >= 0) {
-    const resumeAt = S.excl && Number(S.excl.resumeAt) > 0 ? Number(S.excl.resumeAt) : 0;
-    playAt(S.i, { autoplay: true, seekTo: resumeAt });
+  if (heldPosition() || (!audio.src && S.i >= 0)) {
+    const saved = heldPosition();
+    const resumeOutput = saved && S.settings.usbExclusive &&
+      saved.selected === (S.settings.exclusiveDeviceId || '') ? saved : null;
+    if (saved) saved.auto = false;
+    playAt(S.i, { autoplay: true, seekTo: saved?.at ?? 0, resumeOutput });
     return;
   }
   const targetVol = sharedPlaybackVolume();
@@ -1577,7 +1685,7 @@ function syncModeBtn() {
 
 /* 播放位置：只记「哪首 + 到哪秒」，5 秒节流，暂停和关窗时补一次。 */
 let posClock = 0;
-function persistPos(force) {
+function persistPos(force, writeSettings = true) {
   if (window.PersonalMusic?.active) return;
   const k = curTrack();
   if (!k) {
@@ -1588,12 +1696,12 @@ function persistPos(force) {
   const now = performance.now();
   if (!force && now - posClock < 5000) return;
   posClock = now;
-  const pos = { id: k.path, t: pbTime(), at: Date.now() };
+  const pos = { id: k.path, index: S.i, t: pbTime(), at: Date.now() };
   S.settings.playPos = pos;
   // 播放中每 5 秒只异步落盘极小的 playpos.json，不再重写整份 settings.json；
   // 暂停 / 播完 / 显式 force 时同步落进 settings.json，兼顾性能与既有契约。
   if (window.api && window.api.setPlayPos) window.api.setPlayPos(pos);
-  if (force) saveSettings();
+  if (force && writeSettings) saveSettings();
 }
 
 /* 启动时把播放头摆到上次的位置，但不出声：自动播放会跟用户的预期打架，
@@ -1601,7 +1709,7 @@ function persistPos(force) {
 function restorePos() {
   if (!S.q.length) { S.i = -1; return; }
   const pos = S.settings.playPos;
-  let qi = pos && pos.id ? queueIndexOf(pos.id) : -1;
+  let qi = pos?.id && Number.isInteger(pos.index) && S.q[pos.index]?.id === pos.id ? pos.index : pos?.id ? queueIndexOf(pos.id) : -1;
   const seekTo = qi >= 0 ? (Number(pos.t) || 0) : 0;
   if (qi < 0) qi = 0;
   return playAt(qi, { autoplay: false, seekTo });
@@ -1628,6 +1736,7 @@ function stopPlayback() {
   finishLyricMatch(false);
   sampleCurrentPlaybackHistory();
   prepareHistoryPlayback(null);
+  heldOutput = null;
   deactivateExclusive(true);
   audio.pause();
   sharedCue = null;
@@ -1668,6 +1777,17 @@ function lanQueueItem({ id, item }) {
   return { id, title: item.title, artist: item.artist, album: item.album, duration: item.duration };
 }
 
+// 编号只在当前窗口内有效。换歌、拖动进度或更改队列后，旧的接力请求不能再暂停新曲。
+let lanStamp = null;
+function lanRevision() {
+  if (!lanStamp || lanStamp.queue !== S.q || lanStamp.index !== S.i || lanStamp.load !== loadSeq ||
+      lanStamp.seek !== seekRevision || lanStamp.playing !== S.playing) {
+    lanStamp = { queue: S.q, index: S.i, load: loadSeq, seek: seekRevision, playing: S.playing,
+      token: crypto.randomUUID() };
+  }
+  return lanStamp.token;
+}
+
 function lanPlayerState() {
   return {
     playing: S.playing, positionSec: pbTime(), durationSec: pbDuration(),
@@ -1675,15 +1795,19 @@ function lanPlayerState() {
     exclusive: S.excl.active, bitPerfect: S.excl.active && S.excl.info?.bitPerfect,
     audioPath: S.excl.active ? 'WASAPI 独占' : '系统混音',
     track: S.q[S.i] ? lanQueueItem(S.q[S.i]) : null, queueIndex: S.i,
-    queueLength: S.q.length, queuePreview: S.q.slice(0, 500).map(lanQueueItem)
+    queueLength: S.q.length, revision: lanRevision()
   };
 }
 
-function lanCommand({ command, value, positionSec, index, trackId }) {
+function lanCommand({ command, value, positionSec, index, trackId, revision }) {
   switch (command) {
     case 'toggle': return togglePlay();
-    case 'play': if (!S.playing) togglePlay(); break;
-    case 'pause': if (S.playing) togglePlay(); break;
+    case 'play': if (!S.playing && !exclusivePlayPending()) togglePlay(); break;
+    case 'pause': pausePlayback(); break;
+    case 'pauseHandoff':
+      if (revision !== lanRevision() || !S.playing || pbPaused() || pendingQueueIndex >= 0) return false;
+      togglePlay();
+      return true;
     case 'next': return next();
     case 'prev': return prev();
     case 'seek': return pbSeek(positionSec);
@@ -1718,16 +1842,26 @@ function lanRequest(action, payload) {
     case 'offlinePlaylists':
       return S.playlists.map(({ id, name, tracks }) => ({ id, name, tracks: tracks.map(track => track.id) }));
     case 'collection': return window.PersonalMusic.syncCollection(payload);
+    case 'collectionRead': return window.PersonalMusic.collectionRead();
+    case 'collectionWrite': return window.PersonalMusic.collectionWrite(payload);
     case 'statsChanged': return loadListeningStats().then(() => true);
     case 'state': return lanPlayerState();
     case 'command': return lanCommand(payload);
     case 'export': {
       const start = Math.max(0, Math.min(S.i, S.q.length - 500));
-      const rows = S.q.slice(start, start + 500).filter(row => !/^(nd|wd):/.test(row.id));
+      const windowed = S.q.slice(start, start + 500);
+      const hidden = row => /^(nd|wd):/.test(row.id);
+      if (payload?.preview) {
+        return { revision: lanRevision(), offset: start, total: S.q.length,
+          items: windowed.map(row => hidden(row) ? { private: true } : lanQueueItem(row)),
+          currentIndex: S.i - start, positionSec: pbTime(), playing: S.playing };
+      }
+      const rows = windowed.filter(row => !hidden(row));
       return { items: rows.map(lanQueueItem), currentIndex: rows.indexOf(S.q[S.i]),
         positionSec: pbTime(), playing: S.playing };
     }
     case 'apply': {
+      if (payload.revision && (payload.revision !== lanRevision() || pendingQueueIndex >= 0)) return { applied: false };
       const items = payload.items.map(entry => {
         const id = typeof entry === 'string' ? entry : entry.id || entry.path || entry.trackId;
         const local = resolveTrack(id);
@@ -1740,7 +1874,17 @@ function lanRequest(action, payload) {
       plSave();
       rebuildQueue();
       renderPl();
-      return playAt(payload.currentIndex, { autoplay: payload.playing, seekTo: payload.positionSec });
+      const opts = { autoplay: payload.playing, seekTo: payload.positionSec };
+      if (!payload.revision) return playAt(payload.currentIndex, opts);
+      const expected = S.q[payload.currentIndex];
+      return new Promise(resolve => {
+        const finish = playing => {
+          clearTimeout(timer);
+          resolve({ applied: true, started: !!playing && expected === S.q[S.i] && !pbPaused() });
+        };
+        const timer = setTimeout(() => finish(false), 12000);
+        playAt(payload.currentIndex, { ...opts, onHandoffReady: finish }).finally(() => finish(false));
+      });
     }
   }
 }

@@ -175,6 +175,8 @@ internal class JvmHttpServer {
                 .invoke(headers, name, value)
         }
 
+        fun close() { type.getMethod("close").invoke(exchange) }
+
         fun sendResponseHeaders(status: Int, size: Long) {
             type.getMethod("sendResponseHeaders", Integer.TYPE, java.lang.Long.TYPE).invoke(exchange, status, size)
         }

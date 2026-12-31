@@ -20,8 +20,14 @@ internal class LibraryTask(private val scope: CoroutineScope) {
         private set
     var message by mutableStateOf("")
 
-    fun run(action: suspend () -> Unit) {
+    private var location by mutableStateOf<String?>(null)
+
+    fun run(action: suspend () -> Unit) = runAt(null, action)
+
+    // 同一张设置卡共用忙碌状态，但结果只显示在发起操作的控件旁。
+    fun runAt(section: String?, action: suspend () -> Unit) {
         if (busy) return
+        location = section
         busy = true
         scope.launch {
             try {
@@ -48,7 +54,8 @@ internal class LibraryTask(private val scope: CoroutineScope) {
     }
 
     @Composable
-    fun Status() {
+    fun Status(section: String? = null) {
+        if (section != location) return
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
     }

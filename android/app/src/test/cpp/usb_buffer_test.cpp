@@ -1,4 +1,4 @@
-// 使用 NDK 编译后在模拟器运行。只调用生产代码的装包部分，不访问 USB 设备。
+// 使用 NDK 编译后在模拟器验证装包和驱动交还逻辑，不访问 USB 设备。
 #include "../../main/cpp/nckik_usb_audio.cpp"
 #include <cassert>
 #include <cstdio>
@@ -43,6 +43,11 @@ static void exercise(unsigned rate, unsigned frame, unsigned ticks) {
         assert(total == static_cast<unsigned>(slot.urb->buffer_length));
         return used / frame;
     };
+    // 后台解码线程延迟一秒，最高 384 kHz 立体声仍能按原采样率供数。
+    fill(rate);
+    unsigned buffered = 0;
+    for (int i = 0; i < 1000; ++i) buffered += submit();
+    assert(buffered == rate && !e.recovery.pending && !e.underruns);
     // 十秒连续流，44.1 kHz 的余数不得丢失。
     for (int window = 0; window < 100; ++window) {
         fill(rate / 10);
@@ -61,6 +66,12 @@ static void exercise(unsigned rate, unsigned frame, unsigned ticks) {
     fill(1);
     for (int i = 0; i < 80; ++i) assert(!submit());
     assert(submit() == 1);
+    // 解码器已发出结束信号，不让短尾音额外等待恢复阈值。
+    assert(!submit());
+    fill(1);
+    e.draining.store(true);
+    assert(submit() == 1);
+    e.draining.store(false);
     e.paused.store(true);
     fill(rate / 100);
     assert(!submit() && !e.recovery.pending);
@@ -73,6 +84,34 @@ static void exercise(unsigned rate, unsigned frame, unsigned ticks) {
 }
 
 int main() {
+    for (int error : {0, ENODATA, ENODEV, EACCES, EBUSY}) {
+        int calls = 0;
+        auto request = [&](int fd, unsigned long op, void* data) {
+            assert(fd == 10);
+            if (++calls == 1) {
+                assert(op == USBDEVFS_GETDRIVER);
+                assert(static_cast<usbdevfs_getdriver*>(data)->interface == 3);
+                errno = error;
+                return error ? -1 : 0;
+            }
+            assert(op == USBDEVFS_IOCTL && error == ENODATA);
+            auto* reconnect = static_cast<usbdevfs_ioctl*>(data);
+            assert(reconnect->ifno == 3 && reconnect->ioctl_code == USBDEVFS_CONNECT);
+            return 0;
+        };
+        restoreAudioDriver(-1, 3, request);
+        restoreAudioDriver(10, -1, request);
+        assert(calls == 0);
+        restoreAudioDriver(10, 3, request);
+        assert(calls == (error == ENODATA ? 2 : 1));
+    }
+    for (unsigned packet : {192u, 1024u, 3072u}) {
+        for (unsigned interval : {1u, 2u, 4u, 8u}) {
+            auto plan = schedule(8000, interval, packet);
+            assert(plan.slots <= kPool && plan.packets <= kPackets);
+            assert(plan.slots * plan.packets * interval >= 80 * 8);
+        }
+    }
     exercise(44100, 4, 1000);
     exercise(48000, 6, 1000);
     exercise(96000, 6, 8000);

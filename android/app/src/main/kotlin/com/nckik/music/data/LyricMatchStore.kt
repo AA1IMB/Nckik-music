@@ -102,15 +102,20 @@ class LyricMatchStore(filesDir: File, private val capacity: Int = 500) {
     fun saveCleared(trackId: String) = write(trackId, LyricMatch(trackId = trackId, cleared = true))
 
     @Synchronized
-    fun exportBindings(knownTrackIds: Collection<String> = emptyList()): JsonObject {
+    fun exportBindings(knownTrackIds: Collection<String> = emptyList(), strict: Boolean = false): JsonObject {
         val digestToId = if (knownTrackIds.isEmpty()) emptyMap() else knownTrackIds.associateBy(::lyricDigest)
         return PlaylistCodec.normalizeLyricBindings(buildJsonObject {
-            for (target in entries()) {
+            fun unreadable(): Nothing = throw LanTransferException("无法读取手机配词，已暂停同步。请检查存储或恢复备份。")
+            val files = directory.listFiles { file -> file.extension == "json" }
+            if (strict && files == null && !Files.notExists(directory.toPath())) unreadable()
+            for (target in files.orEmpty()) {
                 val entry = try {
                     json.decodeFromString(LyricMatch.serializer(), target.readText())
                 } catch (_: IOException) {
+                    if (strict) unreadable()
                     continue
                 } catch (_: SerializationException) {
+                    if (strict) unreadable()
                     continue
                 }
                 // 兼容早期未落盘 trackId 的配词记录：按文件名摘要反查已知曲目 ID 并回填迁移。
@@ -143,6 +148,36 @@ class LyricMatchStore(filesDir: File, private val capacity: Int = 500) {
     @Synchronized
     fun importBindings(bindings: JsonObject, updatedOut: MutableSet<String>? = null): Set<String> =
         importBindingsInternal(bindings, evict = true, updatedOut = updatedOut)
+
+    // 已确认的同步按用户选择覆盖，不依赖两台设备的时钟；本地手动导入且无法移植的歌词不被替换。
+    @Synchronized
+    internal fun syncBindings(before: JsonObject, after: JsonObject, save: () -> Unit) {
+        val ids = (before.keys + after.keys).filter { before[it] != after[it] }
+        if (ids.isEmpty()) { save(); return }
+        if (exportBindings(strict = true) != before) throw LanTransferException("配词已变更，请重新预览")
+        val originals = ids.associateWith { id ->
+            val item = loadWithoutTouch(id)
+            if (id !in before && file(id).exists()) throw LanTransferException("本机有独立歌词，请暂时跳过这首歌的配词")
+            item
+        }
+        val size = entries().size + ids.count { it !in before } - ids.count { it !in after }
+        if (size > capacity) throw LanTransferException("配词已达上限，请减少同步范围后重试")
+        try {
+            for (id in ids) {
+                if (id !in after) remove(id)
+                else {
+                    val row = after.getValue(id).let { it as JsonObject }
+                    val time = maxOf(System.currentTimeMillis(), originals[id]?.updatedAtMs ?: 0L)
+                    val incoming = JsonObject(row + ("updatedAt" to JsonPrimitive(time)))
+                    check(id in importBindingsInternal(JsonObject(mapOf(id to incoming)), false, null))
+                }
+            }
+            save()
+        } catch (e: Exception) {
+            originals.forEach { (id, old) -> if (old == null) remove(id) else write(id, old, evict = false) }
+            throw e
+        }
+    }
 
     private fun importBindingsInternal(
         bindings: JsonObject,

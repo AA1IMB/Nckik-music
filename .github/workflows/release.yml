@@ -159,6 +159,7 @@ jobs:
           node tools/test-picker-ui.mjs
           node tools/test-peq-renderer.mjs
           node tools/test-lan-stream.mjs
+          node tools/test-collection-delta.mjs
           node tools/test-private-sources.mjs
           node tools/test-desktop-integration.mjs
           node tools/test-tag-writer.mjs
@@ -204,6 +205,13 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.ref }}
           persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: 准备双端加密互操作测试
+        working-directory: player
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
       - uses: actions/setup-java@v4
         with:

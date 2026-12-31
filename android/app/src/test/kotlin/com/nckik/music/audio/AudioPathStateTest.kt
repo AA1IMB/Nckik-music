@@ -13,9 +13,25 @@ import java.nio.ByteOrder
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class AudioPathStateTest {
-    @Test fun officialUsbReservesHalfSecondWithoutReducingPlatformMinimum() {
-        assertEquals(88200, usbOutputBufferBytes(44100, 44100, 4))
-        assertEquals(576000, usbOutputBufferBytes(100000, 192000, 6))
+    @Test fun onlyAskOnceForTheConnectedDacWhenUserSpaceIsNeeded() {
+        val prompt = UsbPermissionPrompt()
+        val dac = UsbDacInfo("测试设备", usbDeviceName = "a", supportsUserSpaceUac = true)
+        val official = dac.copy(supportsOfficialBitPerfect = true)
+        assertNull(prompt.take(null, true))
+        assertNull(prompt.take(dac.copy(hasUsbPermission = true), true))
+        assertNull(prompt.take(dac.copy(supportsUserSpaceUac = false), true))
+        assertNull(prompt.take(official, false))
+        assertEquals("a", prompt.take(official, true))
+        assertNull(prompt.take(official, true))
+        assertNull(prompt.take(dac, false))
+        prompt.reset()
+        assertEquals("a", prompt.take(dac, false))
+        assertEquals("b", prompt.take(dac.copy(usbDeviceName = "b"), false))
+    }
+
+    @Test fun officialUsbReservesOneSecondWithoutReducingPlatformMinimum() {
+        assertEquals(176400, usbOutputBufferBytes(44100, 44100, 4))
+        assertEquals(1152000, usbOutputBufferBytes(100000, 192000, 6))
         assertEquals(3_000_000, usbOutputBufferBytes(3_000_000, 192000, 8))
         assertEquals(8192, usbOutputBufferBytes(8192, -1, 0))
         val large = usbOutputBufferBytes(1024, 768000, 18)
@@ -32,6 +48,20 @@ class AudioPathStateTest {
         assertEquals(frames * 8, converter.prepare(input).remaining())
         assertEquals(5 * 8, converter.prepare(input, 5).remaining())
         assertEquals(0, input.position())
+    }
+
+    @Test fun usbDirectWriteRespectsBackpressureAndDecoderBufferBoundaries() {
+        val input = ByteBuffer.allocateDirect(48).order(ByteOrder.LITTLE_ENDIAN)
+        input.position(6)
+        val converter = UsbPcmConverter(C.ENCODING_PCM_24BIT, 2, 3, 24)
+        assertEquals(0, converter.prepare(input, 0).remaining())
+        val limited = converter.prepare(input, 2)
+        assertTrue(limited.isDirect)
+        assertEquals(12, limited.remaining())
+        assertEquals(6, limited.position())
+        assertEquals(48, input.limit())
+        assertEquals(6, input.position())
+        assertTrue(converter.prepare(input, 7) === input)
     }
 
     @Test fun usbBackpressureAdvancesGainOnlyForWritableFrames() {

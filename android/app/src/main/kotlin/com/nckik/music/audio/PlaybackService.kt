@@ -86,7 +86,6 @@ import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.LocalTrack
 import com.nckik.music.data.LyricLine
 import com.nckik.music.sources.SourceRegistry
-import com.nckik.music.sources.coverUrl
 import com.nckik.music.storage.RemoteArtworkLoader
 import com.nckik.music.storage.SecureCredentialStore
 import java.io.ByteArrayOutputStream
@@ -285,6 +284,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var islandPresenter: IslandPresenter
     private lateinit var artworkLoader: TrackArtworkLoader
     private var currentArtworkUri: Uri? = null
+    private var coverRetry: Job? = null
+    private var sessionCover: ByteArray? = null
     private var session: MediaSession? = null
     private var rhythmJob: Job? = null
     private var gapJob: Job? = null
@@ -357,12 +358,7 @@ class PlaybackService : MediaSessionService() {
             cardLine = line
             cardOwner = owner
             islandPresenter.refresh()
-            val metadata = controls.mediaMetadata
-            val events = Player.Events(androidx.media3.common.FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
-            for (listener in controlListeners) {
-                listener.onMediaMetadataChanged(metadata)
-                listener.onEvents(controls, events)
-            }
+            publishCardMetadata()
         }
         cardJob?.cancel()
         cardJob = null
@@ -396,6 +392,7 @@ class PlaybackService : MediaSessionService() {
     private var queuedStreamUris = emptySet<Uri>()
     private var activeStreamUri: Uri? = null
     private var nextStreamId = 0L
+    private var nextQueueEntryId = 0L
 
     // 加载线程可能早于主线程的队列变更回调打开媒体项。
     @Volatile private var queuedArtworkTracks: Map<Uri, LocalTrack> = emptyMap()
@@ -477,7 +474,9 @@ class PlaybackService : MediaSessionService() {
                                 ?: DeviceScene(DeviceProfiles.normalizeDeviceKey(name), "usb")
                             val target = if (media.effectivelyMuted) 0.0 else dac.restore(settings, baseVol).second
                             val targetPercent = (target * 100 + 1e-6).toInt().coerceIn(0, 100)
-                            scope.launch { setSystemVolumeSilently(targetPercent) }
+                            scope.launch {
+                                if (usbSink.mode != UsbExclusiveMode.Off) setSystemVolumeSilently(targetPercent)
+                            }
                             targetPercent
                         },
                         onExclusiveDetached = {
@@ -509,7 +508,9 @@ class PlaybackService : MediaSessionService() {
                                     exclusiveMutedState = muted
                                     fade.exclusiveGain = usbExclusivePercentToLinearGain(pct, muted)
                                     if (enteringOfficial && !muted && pct < media.percent) {
-                                        scope.launch { setSystemVolumeSilently(pct) }
+                                        scope.launch {
+                                            if (usbSink.mode != UsbExclusiveMode.Off) setSystemVolumeSilently(pct)
+                                        }
                                     }
                                 } else {
                                     fade.exclusiveGain = 1.0
@@ -849,9 +850,13 @@ class PlaybackService : MediaSessionService() {
             override fun getMediaMetadata(): MediaMetadata {
                 val original = super.getMediaMetadata()
                 val caption = cardCaption(cardLine, cardOwner, currentTrack()?.id, original.title, original.artist)
-                    ?: return original
-                return original.buildUpon().setTitle(caption.title).setDisplayTitle(caption.title)
-                    .setArtist(caption.subtitle).setSubtitle(caption.subtitle).build()
+                val cover = sessionCover?.takeIf { currentArtworkUri == player.currentMediaItem?.mediaMetadata?.artworkUri }
+                if (caption == null && cover == null) return original
+                return original.buildUpon().apply {
+                    if (caption != null) setTitle(caption.title).setDisplayTitle(caption.title)
+                        .setArtist(caption.subtitle).setSubtitle(caption.subtitle)
+                    if (cover != null) setArtworkData(cover, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }.build()
             }
             override fun addListener(listener: Player.Listener) {
                 controlListeners.add(listener)
@@ -1187,20 +1192,46 @@ class PlaybackService : MediaSessionService() {
         if (clear) statsSession = null
     }
 
+    private fun publishCardMetadata() {
+        val metadata = controls.mediaMetadata
+        val events = Player.Events(androidx.media3.common.FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
+        for (listener in controlListeners) {
+            listener.onMediaMetadataChanged(metadata)
+            listener.onEvents(controls, events)
+        }
+    }
+
     private fun updateArtwork() {
         val uri = player.currentMediaItem?.mediaMetadata?.artworkUri
         if (uri == currentArtworkUri) return
+        coverRetry?.cancel()
         currentArtworkUri = uri
+        sessionCover = artworkLoader.publishCover(null)
         widgetCover = null
         islandPresenter.updateArtwork(uri, null)
-        if (uri == null) return
+        if (uri != null) loadCurrentCover(uri, 0)
+    }
+
+    private fun loadCurrentCover(uri: Uri, attempt: Int) {
         val future = artworkLoader.loadBitmap(uri)
         future.addListener({
-            if (scope.isActive && currentArtworkUri == uri) {
-                widgetCover = runCatching { future.get() }.getOrNull()
-                islandPresenter.updateArtwork(uri, widgetCover)
-                updateWidget()
+            if (!scope.isActive || currentArtworkUri != uri ||
+                player.currentMediaItem?.mediaMetadata?.artworkUri != uri) return@addListener
+            val bitmap = runCatching { future.get() }.getOrNull()
+            if (bitmap == null) {
+                if (attempt < 2 && currentTrack()?.let { notificationCoverUrls(it).isNotEmpty() } == true) {
+                    coverRetry = scope.launch {
+                        delay(if (attempt == 0) 1_500L else 5_000L)
+                        if (currentArtworkUri == uri) loadCurrentCover(uri, attempt + 1)
+                    }
+                }
+                return@addListener
             }
+            widgetCover = bitmap
+            sessionCover = artworkLoader.publishCover(uri)
+            islandPresenter.updateArtwork(uri, bitmap)
+            updateWidget()
+            publishCardMetadata()
         }, mainExecutorCompat)
     }
 
@@ -1223,11 +1254,12 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun renegotiateOutput() {
-        if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) {
-            player.stop()
-            player.prepare()
-        }
+    private fun renegotiateOutput(releaseUsb: Boolean = false) {
+        val prepared = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING
+        // 与渲染器共用播放线程。停止、交还设备、重新准备按顺序执行，不依赖下一帧触发 configure。
+        switchUsbOutput(prepared, releaseUsb, player::stop, {
+            android.os.Handler(player.playbackLooper).post { usbSink.releaseExclusive() }
+        }, player::prepare)
         applyReplayGain()
     }
 
@@ -1272,8 +1304,9 @@ class PlaybackService : MediaSessionService() {
         val track = currentTrack()
         val format = inputFormat.takeIf { track != null }
         val path = if (track == null) AudioPathSnapshot() else usbSink.currentAudioPath()
-        // 仅在 USB 独占串流时请求网络保活，暂停、结束和释放由播放器统一管理。
-        val needsNetwork = path.exclusiveActive && track?.isOnline == true
+        // 解析音源、切歌和重新协商 DAC 时输出路径可能暂时为空，不能在这段时间反复释放网络锁。
+        // Media3 根据播放意图和缓冲状态持有锁，暂停、停止和释放时自动归还。
+        val needsNetwork = track?.isOnline == true && (path.exclusiveActive || usbSink.mode != UsbExclusiveMode.Off)
         if (networkWake != needsNetwork) {
             player.setWakeMode(if (needsNetwork) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
             networkWake = needsNetwork
@@ -1419,7 +1452,7 @@ class PlaybackService : MediaSessionService() {
             return try {
                 val items = mediaItems.map { item ->
                     val raw = requireNotNull(item.requestMetadata.extras?.getString(TRACK_EXTRA))
-                    val track = Json.decodeFromString(LocalTrack.serializer(), raw)
+                    val track = Json.decodeFromString(LocalTrack.serializer(), raw).copy(queueEntryId = ++nextQueueEntryId)
                     val uri = if (track.isOnline) {
                         Uri.parse("$ONLINE_SCHEME://${Uri.encode(track.id)}").buildUpon()
                             .appendQueryParameter("item", (++nextStreamId).toString()).build()
@@ -1517,9 +1550,11 @@ class PlaybackService : MediaSessionService() {
                 val metadata = item.mediaMetadata.buildUpon().setTitle(track.title)
                     .setArtist(track.artist).setAlbumTitle(track.album).setArtworkUri(artwork).build()
                 service.queuedArtworkTracks = service.queuedArtworkTracks + (artwork to track)
-                player.replaceMediaItem(i, item.buildUpon().setTag(track).setMediaMetadata(metadata).build())
+                val entry = item.localConfiguration?.tag as? LocalTrack ?: continue
+                player.replaceMediaItem(i, item.buildUpon().setTag(track.copy(queueEntryId = entry.queueEntryId,
+                    radioItem = entry.radioItem)).setMediaMetadata(metadata).build())
             }
-            queueState.value = queueState.value.map { if (it.id == track.id) track else it }
+            queueState.value = queueState.value.map { if (it.id == track.id) track.copy(queueEntryId = it.queueEntryId, radioItem = it.radioItem) else it }
             if (player.currentMediaItem?.mediaId == track.id) service.applyReplayGain()
         }
         private val streamQualityLabelState = MutableStateFlow("")
@@ -1625,7 +1660,7 @@ class PlaybackService : MediaSessionService() {
             val target = practiceOutput(practice.value.rate, preferred)
             if (service.usbSink.mode == target) return
             service.usbSink.mode = target
-            service.renegotiateOutput()
+            service.renegotiateOutput(releaseUsb = target == UsbExclusiveMode.Off)
         }
 
         fun setDacHardwareVolume(percent: Int): Boolean {
@@ -1635,7 +1670,9 @@ class PlaybackService : MediaSessionService() {
             if (ok) {
                 // USB 硬件控制传输在后台 IO 线程执行，ExoPlayer 与音频路径状态更新必须切回主线程。
                 service.scope.launch {
-                    if (activeService !== service || !service.scope.isActive) return@launch
+                    if (activeService !== service || !service.scope.isActive ||
+                        service.usbSink.mode == UsbExclusiveMode.Off || !service.usbSink.isExclusiveActive()
+                    ) return@launch
                     service.exclusiveMutedState = clamped <= 0
                     service.lastVolume = clamped / 100.0
                     service.setSystemVolumeSilently(clamped)
@@ -1657,9 +1694,10 @@ class PlaybackService : MediaSessionService() {
             )
         }
 
-        fun requestUsbDacPermission(context: Context): Boolean {
+        fun requestUsbDacPermission(context: Context, deviceName: String): Boolean {
             val engine = UsbUacEngine(context)
-            return engine.requestPermission(context, engine.connectedDevices().firstOrNull() ?: return false)
+            val device = engine.connectedDevices().firstOrNull { it.deviceName == deviceName } ?: return false
+            return engine.requestPermission(context, device)
         }
 
         private var gainSettings = ReplayGain.Settings()
@@ -1847,10 +1885,21 @@ private class TrackArtworkLoader(
     private val cache = LruCache<Uri, Artwork>(16)
     private val pending = mutableMapOf<Uri, ListenableFuture<Bitmap>>()
 
+    @Volatile private var publishedCover: Artwork? = null
+
+    fun publishCover(uri: Uri?): ByteArray? {
+        val art = uri?.let { cache.get(it) }
+        publishedCover = art
+        return art?.jpeg
+    }
+
     override fun supportsMimeType(mimeType: String): Boolean = mimeType.startsWith("image/")
 
-    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> = submit {
-        decode(data)?.let(::squareCover) ?: throw IOException("无法解码媒体封面")
+    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
+        // 系统歌词每换一句都会发布元数据，复用已解码的同一张封面。
+        val current = publishedCover
+        if (current != null && current.jpeg.contentEquals(data)) return Futures.immediateFuture(current.bitmap)
+        return submit { decode(data)?.let(::squareCover) ?: throw IOException("无法解码媒体封面") }
     }
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> = synchronized(pending) {
@@ -1862,7 +1911,7 @@ private class TrackArtworkLoader(
                 ART_SCHEME -> track?.let {
                     if (it.id.isPrivateTrack) return@let null
                     val local = if (it.isOnline) null else LocalLibraryScanner.loadCoverBitmap(context, it, DECODE_SIZE)
-                    local ?: it.coverUrl?.let { url -> RemoteArtworkLoader.load(url, COVER_SIZE) }
+                    local ?: notificationCoverUrls(it).firstNotNullOfOrNull { url -> RemoteArtworkLoader.load(url, COVER_SIZE) }
                 }
                 "https" -> RemoteArtworkLoader.load(uri.toString(), COVER_SIZE)
                 "content" -> LocalLibraryScanner.decodeCover(DECODE_SIZE) { options ->
@@ -1924,9 +1973,7 @@ private class TrackArtworkLoader(
         private const val DECODE_SIZE = COVER_SIZE * 2
 
         fun artworkUri(track: LocalTrack): Uri {
-            if (track.isOnline && !track.id.isPrivateTrack) (track.coverUrl ?: track.albumArtUri)?.coverUrl()?.let { return Uri.parse(it) }
-            return Uri.Builder().scheme(ART_SCHEME).authority(track.id)
-                .apply { if (track.tagRevision != 0L) appendQueryParameter("rev", track.tagRevision.toString()) }.build()
+            return Uri.Builder().scheme(ART_SCHEME).authority("cover").appendPath(notificationCoverKey(track)).build()
         }
     }
 }

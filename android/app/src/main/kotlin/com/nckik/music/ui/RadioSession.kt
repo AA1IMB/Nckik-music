@@ -5,6 +5,9 @@ import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.core.Radio
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.PhoneCollection
+import com.nckik.music.data.RadioRecords
+import com.nckik.music.data.trackSourceId
 import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.toOnlinePlayableTrack
 import com.nckik.music.sources.RecommendationCard
@@ -15,6 +18,15 @@ import com.nckik.music.storage.MusicSourceId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+// 手机操作和同步写入保持先后顺序。磁盘忙时只挂起待写入的协程，不阻塞主线程。
+internal class RadioWrites(private val scope: CoroutineScope) {
+    private val lock = Mutex()
+    fun edit(block: () -> Unit) = scope.launch { lock.withLock { block() } }
+    suspend fun <T> transaction(block: () -> T): T = lock.withLock { block() }
+}
 
 /** 主线程管理会话，网络请求和打分完成后重新核对音源、账号和播放意图。 */
 internal class RadioSession(
@@ -38,13 +50,22 @@ internal class RadioSession(
     @Volatile private var boosted = emptySet<String>()
     @Volatile private var skipArtists = emptyList<String>()
     val undo = MutableStateFlow<(() -> Unit)?>(null)
+    private val feedback = RadioWrites(scope)
+    private val pendingPlayed = mutableSetOf<String>()
+
     fun dislike() {
         val track = playback.state.value.currentTrack ?: return
         if (!active.value) return
         val id = track.radioIdentity()
-        dislikes.edit().putBoolean(id, true).apply()
-        undo.value = { dislikes.edit().remove(id).apply() }
-        vm.notify("已排除这首歌")
+        val original = saved
+        feedback.edit {
+            val added = RadioRecords.keys(track.id, id).filterNot(dislikes::contains)
+            dislikes.edit().apply { added.forEach { putBoolean(it, true) } }.apply()
+            if (active.value && original === saved) undo.value = {
+                feedback.edit { dislikes.edit().apply { added.forEach { remove(it) } }.apply() }
+            }
+        }
+        vm.notify("已设为不感兴趣")
         playback.next()
     }
     fun similar(artist: String) {
@@ -69,18 +90,62 @@ internal class RadioSession(
 
     fun playedIds(): Set<String> = played.all.keys
 
-    fun mergePlayed(ids: Set<String>) {
+    fun dislikedIds(): Set<String> = dislikes.all.keys
+
+    suspend fun <T> saveWithFeedback(before: PhoneCollection, after: PhoneCollection, save: (() -> Unit) -> T): T {
+        if (before.played == after.played && before.disliked == after.disliked) return save {}
+        return feedback.transaction { save { syncFeedback(before, after) } }
+    }
+
+    private fun syncFeedback(before: PhoneCollection, after: PhoneCollection) {
+        fun update(prefs: android.content.SharedPreferences, a: Set<String>, b: Set<String>) {
+            if (a == b) return
+            val editor = prefs.edit()
+            for (id in a - b) editor.remove(id)
+            for (id in b - a) editor.putBoolean(id, true)
+            if (!editor.commit()) throw java.io.IOException("无法保存电台记录")
+        }
+        if (before.played != playedIds() || before.disliked != dislikedIds())
+            throw com.nckik.music.data.LanTransferException("电台记录已变更，请重新预览")
+        try {
+            update(played, before.played, after.played)
+            update(dislikes, before.disliked, after.disliked)
+            if (before.disliked != after.disliked) undo.value = null
+        } catch (error: java.io.IOException) {
+            update(played, after.played, before.played)
+            update(dislikes, after.disliked, before.disliked)
+            throw error
+        }
+    }
+
+    fun reconcileQueue() {
+        if (!active.value) return
+        playback.removePendingRadio(manual) { track ->
+            val key = track.radioIdentity()
+            played.contains(track.id) || played.contains(key) || dislikes.contains(track.id) || dislikes.contains(key)
+        }
+    }
+
+    fun mergePlayed(ids: Set<String>) = feedback.edit {
         val editor = played.edit()
         ids.forEach { if (!played.contains(it)) editor.putBoolean(it, true) }
         editor.apply()
+        reconcileQueue()
     }
 
-    fun resetHistory() {
-        played.edit().clear().apply()
-        unavailable.clear()
+    fun resetHistory(source: MusicSourceId) {
+        feedback.edit { resetSource(source) }
+    }
+
+    private fun resetSource(source: MusicSourceId) {
+        val before = playedIds()
+        val next = RadioRecords.reset(before, source.id)
+        val remove = before - next
+        played.edit().apply { remove.forEach { remove(it) } }.apply()
+        unavailable.removeAll { it.trackSourceId() == source.id }
         lastAttempt = null
         onPlayback(playback.state.value)
-        vm.notify("已重置电台已播记录")
+        vm.notify("已重置${source.label}的电台已播记录")
     }
 
     private val manual = mutableSetOf<String>()
@@ -181,8 +246,15 @@ internal class RadioSession(
         if (!state.isPlaying) return
         val current = state.currentTrack ?: return
         val identity = current.radioIdentity()
-        if (!played.contains(current.id) || !played.contains(identity)) {
-            played.edit().putBoolean(current.id, true).putBoolean(identity, true).apply()
+        if ((!played.contains(current.id) || !played.contains(identity)) && pendingPlayed.add(current.id)) {
+            feedback.edit {
+                try {
+                    val keys = RadioRecords.keys(current.id, identity)
+                    played.edit().apply { keys.forEach { putBoolean(it, true) } }.apply()
+                } finally {
+                    pendingPlayed.remove(current.id)
+                }
+            }
         }
         val threshold = if (startupRefill) RADIO_BATCH_SIZE - 1 else 9
         if (state.queue.size - state.currentIndex > threshold || request?.isActive == true) return
@@ -211,17 +283,19 @@ internal class RadioSession(
                         }
                     } else online(source, state, before, skipIds, initial)
                 }
-                val picked = result.orEmpty()
                 ensureActive()
                 if (identity(vm.uiState.value) != sourceKey || !vm.uiState.value.settings.radioEnabled) return@launch
                 val now = playback.state.value
                 if (initial && (now.queue != before.queue || now.currentIndex != before.currentIndex ||
                         now.playWhenReady != before.playWhenReady)) return@launch
+                // 首次选曲和补队都要避开请求期间同步来的已播及屏蔽记录。
+                val picked = freshRadioTracks(result.orEmpty(), if (initial) emptyList() else now.queue,
+                    played::contains, dislikes::contains)
                 if (picked.isEmpty()) {
                     if (!initial && now.currentIndex < now.queue.lastIndex) return@launch
                     vm.notify(when {
                         result == null -> "电台选曲超时，请检查网络后重试"
-                        source != MusicSourceId.LOCAL -> "当前音源暂时没有新的可播歌曲，请稍后再试或切换音源"
+                        source != MusicSourceId.LOCAL -> "暂时没有新歌。可切换音源，或在播放设置中重置该音源的已播记录。"
                         state.tracks.isEmpty() -> "请先扫描本地音乐"
                         else -> "电台歌曲已听完。可切换音源，或在播放设置中重置已播记录。"
                     })
@@ -235,9 +309,7 @@ internal class RadioSession(
                     playback.setPlayMode("seq")
                     playback.setQueue(picked)
                 } else if (active.value) {
-                    // 请求期间用户可能插歌、切歌或提交反馈，以提交时的队列和记录为准。
-                    val fresh = freshRadioTracks(picked, now.queue, played::contains, dislikes::contains)
-                    if (playback.insertTracks(fresh)) playback.trimRadioHistory()
+                    if (playback.insertTracks(picked)) playback.trimRadioHistory()
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -323,7 +395,7 @@ internal class RadioSession(
         val favorites = state.userLists.rows("favorites").map { it.text("id") }.toSet()
         val pending = if (initial) emptySet() else before.queue.map { it.id }.toSet()
         val seen = if (initial) mutableSetOf() else before.queue.mapTo(mutableSetOf()) { it.radioIdentity() }
-        val tracks = candidates.filter { it.playable && !it.isTrial && it.id !in pending && !played.contains(it.id) &&
+        val tracks = candidates.filter { it.playable && !it.isTrial && it.id !in pending && !played.contains(it.id) && !dislikes.contains(it.id) &&
             (it.isOnline || it.uri.isNotBlank()) && it.radioIdentity().let { id ->
                 !played.contains(id) && !dislikes.contains(id) && seen.add(id)
             } }.associateBy { it.id }
@@ -358,7 +430,7 @@ internal fun freshRadioTracks(
     return buildList {
         for (track in picked) {
             val key = track.radioIdentity()
-            if (track.id in ids || key in identities || played(track.id) || played(key) || disliked(key)) continue
+            if (track.id in ids || key in identities || played(track.id) || played(key) || disliked(track.id) || disliked(key)) continue
             ids.add(track.id)
             identities.add(key)
             add(track)

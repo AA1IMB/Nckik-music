@@ -1,0 +1,151 @@
+[
+  {
+    "key": "f|ne:18",
+    "pc": {
+      "id": "ne:18",
+      "title": "甲"
+    },
+    "kind": "add",
+    "pick": "pc"
+  },
+  {
+    "key": "f|ne:18",
+    "base": {
+      "id": "ne:18"
+    },
+    "phone": {
+      "id": "ne:18",
+      "title": "甲"
+    },
+    "kind": "remove",
+    "pick": "skip"
+  },
+  {
+    "key": "p|a",
+    "base": {
+      "name": "通勤",
+      "tracks": [
+        {
+          "id": "ne:1"
+        },
+        {
+          "id": "ne:2"
+        }
+      ]
+    },
+    "phone": {
+      "name": "通勤",
+      "tracks": [
+        {
+          "id": "ne:1"
+        },
+        {
+          "id": "ne:2"
+        }
+      ]
+    },
+    "pc": {
+      "name": "通勤",
+      "tracks": [
+        {
+          "id": "ne:2"
+        },
+        {
+          "id": "ne:1"
+        }
+      ]
+    },
+    "kind": "edit",
+    "pick": "pc"
+  },
+  {
+    "key": "p|a",
+    "base": {
+      "name": "夜晚",
+      "tracks": [
+        {
+          "id": "ne:1"
+        },
+        {
+          "id": "ne:1"
+        }
+      ]
+    },
+    "pc": {
+      "name": "夜晚",
+      "tracks": [
+        {
+          "id": "ne:1"
+        },
+        {
+          "id": "ne:1"
+        }
+      ]
+    },
+    "phone": {
+      "name": "夜晚",
+      "tracks": [
+        {
+          "id": "ne:1"
+        }
+      ]
+    },
+    "kind": "remove",
+    "pick": "skip"
+  },
+  {
+    "key": "p|b",
+    "base": {
+      "name": "原名",
+      "tracks": []
+    },
+    "phone": {
+      "name": "我的歌单",
+      "tracks": []
+    },
+    "kind": "conflict",
+    "pick": "skip"
+  },
+  {
+    "key": "b|qq:abcdef01",
+    "base": {
+      "key": "ne:1"
+    },
+    "pc": {
+      "key": "ne:2"
+    },
+    "phone": {
+      "key": "ne:3"
+    },
+    "kind": "conflict",
+    "pick": "skip"
+  },
+  {
+    "key": "o|bil:BV0123456789",
+    "base": -0.5,
+    "pc": -0.5,
+    "phone": 1.2,
+    "kind": "edit",
+    "pick": "phone"
+  },
+  {
+    "key": "d|ne:8",
+    "phone": true,
+    "kind": "add",
+    "pick": "phone"
+  },
+  {
+    "key": "r|ne:9",
+    "base": true,
+    "pc": true,
+    "kind": "remove",
+    "pick": "skip"
+  },
+  {
+    "key": "o|ne:7",
+    "pc": -0.2,
+    "deleted": true,
+    "kind": "conflict",
+    "pick": "skip"
+  }
+]

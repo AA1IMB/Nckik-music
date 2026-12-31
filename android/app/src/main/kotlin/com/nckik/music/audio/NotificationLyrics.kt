@@ -2,6 +2,19 @@ package com.nckik.music.audio
 
 import com.nckik.music.core.Lyrics
 import com.nckik.music.data.LyricLine
+import com.nckik.music.data.LocalTrack
+import com.nckik.music.data.isPrivateTrack
+import com.nckik.music.sources.coverUrl
+
+// 只在会话中传递不透明的封面标识，避免曲目 ID、文件路径和带签名的地址出现在系统卡片中。
+internal fun notificationCoverKey(track: LocalTrack): String {
+    val fields = listOf(track.id, track.tagRevision.toString(), track.albumArtUri, track.coverUrl)
+    return java.util.UUID.nameUUIDFromBytes(fields.joinToString("\u0000").toByteArray()).toString()
+}
+
+internal fun notificationCoverUrls(track: LocalTrack): List<String> =
+    if (track.id.isPrivateTrack) emptyList()
+    else listOfNotNull(track.coverUrl?.coverUrl(), track.albumArtUri?.coverUrl()).distinct()
 
 internal data class CardCaption(val title: String, val subtitle: String)
 

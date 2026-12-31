@@ -37,6 +37,7 @@ async function loadDevices() {
         el.onclick = async () => {
           const id = el.dataset.id || '';
           const name = el.dataset.name || '系统默认';
+          cancelOutputRecovery();
           S.settings.exclusiveDeviceId = id;
           S.excl.deviceName = name;
           saveSettings();
@@ -108,6 +109,7 @@ async function loadDevices() {
 }
 
 async function toggleUsbExclusive(want) {
+  cancelOutputRecovery();
   const on = !!want;
   if (on && window.api && window.api.exclStatus) {
     const st = await window.api.exclStatus().catch(() => null);
@@ -1288,7 +1290,7 @@ function bind() {
       } else if (ev.ev === 'gapless_advanced') {
         handleGaplessAdvanced(ev);
       } else if (ev.ev === 'state') {
-        if (!S.excl.active) return;
+        if (!S.excl.active || ignoreExclusiveState(ev.playing)) return;
         S.excl.playing = !!ev.playing;
         S.playing = !!ev.playing;
         syncPlayIcon();
@@ -1318,44 +1320,18 @@ function bind() {
         stopFrame();
         renderFrameOnce();
         persistPos(true);
-      } else if (ev.ev === 'device_lost') {
-        if (!S.excl.active) return;
-        const at = clockNow(performance.now());
-        deactivateExclusive(false);
-        S.excl.resumeAt = at;
-        S.excl.pos = at;
-        S.playing = false;
-        syncPlayIcon();
-        stopFrame();
-        renderFrameOnce();
-        persistPos(true);
-        toast(ev.message || 'USB 音频设备已断开，已暂停播放', 4000);
-      } else if (ev.ev === 'error') {
+      } else if (ev.ev === 'device_lost' || ev.ev === 'error') {
         if (!S.excl.active || switchingStream) return;
-        const at = Number.isFinite(Number(ev.pos)) ? Number(ev.pos) : clockNow(performance.now());
-        const wasPlaying = S.playing;
-        deactivateExclusive(false);
-        S.excl.resumeAt = at;
-        S.playing = false;
-        syncPlayIcon();
-        stopFrame();
-        renderFrameOnce();
-        toast((ev.message || '独占音频流中断') + '，已自动回退系统混音', 3500);
-        if (wasPlaying && S.i >= 0) {
-          playAt(S.i, { autoplay: true, seekTo: at, forceShared: true });
-        }
+        holdExclusiveOutput(false, ev.pos);
+        toast('独占输出已中断，播放已暂停。请重新连接设备或选择其他输出', 4500);
       } else if (ev.ev === 'devices_changed') {
         if (S.settings?.usbExclusive) {
           loadDevices();
         }
       } else if (ev.ev === 'crashed') {
         if (S.excl.active) {
-          deactivateExclusive(false);
-          S.playing = false;
-          syncPlayIcon();
-          stopFrame();
-          renderFrameOnce();
-          toast('独占音频引擎已异常退出，已切换回待机状态', 3500);
+          holdExclusiveOutput(false);
+          toast('独占音频引擎已退出。请检查设备，再点播放重试', 3500);
         }
       }
     });
@@ -1494,6 +1470,12 @@ function bind() {
   $('#swFlowingLight').onclick = () => {
     S.settings.flowingLight = !S.settings.flowingLight;
     syncFlowingLight();
+    saveSettings();
+  };
+  $('#swWholeLineLrc').onclick = () => {
+    S.settings.wholeLineLrc = S.settings.wholeLineLrc === false;
+    $('#swWholeLineLrc').classList.toggle('on', S.settings.wholeLineLrc);
+    updateLyric();
     saveSettings();
   };
   $('#swRoma').onclick = () => {
@@ -1715,6 +1697,7 @@ function bind() {
     });
   }
   window.api.onWinState(s => {
+    if (s.power) void handleExclusivePower(s.power);
     if (typeof s.fullscreen === 'boolean') applyFs(s.fullscreen);
     if (typeof s.maximized === 'boolean') $('#wMax').title = s.maximized ? '还原' : '最大化';
     if (window.P2?.onWinState(s)) syncFrameVisibility();
@@ -1722,8 +1705,8 @@ function bind() {
 
   if ('mediaSession' in navigator) {
     const ms = navigator.mediaSession;
-    ms.setActionHandler('play', () => { if (!S.playing) togglePlay(); });
-    ms.setActionHandler('pause', () => { if (S.playing) togglePlay(); });
+    ms.setActionHandler('play', () => { if (!S.playing && !exclusivePlayPending()) togglePlay(); });
+    ms.setActionHandler('pause', pausePlayback);
     ms.setActionHandler('nexttrack', next);
     ms.setActionHandler('previoustrack', prev);
     ms.setActionHandler('seekto', d => {
@@ -1774,6 +1757,7 @@ function applyLyricLayout() {
     $('#valLyric' + key).textContent = slider.value + '%';
     document.body.style.setProperty('--lyric-' + key.toLowerCase(), Number(slider.value) / 100);
   }
+  $('#swWholeLineLrc').classList.toggle('on', S.settings.wholeLineLrc !== false);
   $('#swRoma').classList.toggle('on', !!S.settings.lyricRoma);
   applyTransVisibility();
 }

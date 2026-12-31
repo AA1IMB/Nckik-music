@@ -17,10 +17,10 @@ enum class UsbExclusiveMode(val id: String, val label: String) {
     }
 }
 
-// 为系统 USB 输出预留半秒，目标容量上限为 2 MiB，并始终保留系统要求的最小值。
+// 系统 USB 输出预留一秒，目标容量上限为 2 MiB，并始终保留系统要求的最小值。
 internal fun usbOutputBufferBytes(standard: Int, sampleRate: Int, frameBytes: Int): Int {
     if (sampleRate <= 0 || frameBytes <= 0) return standard
-    val frames = minOf(sampleRate / 2, 2 * 1024 * 1024 / frameBytes)
+    val frames = minOf(sampleRate, 2 * 1024 * 1024 / frameBytes)
     return maxOf(standard, frames * frameBytes)
 }
 
@@ -47,6 +47,21 @@ data class UsbDacInfo(
     val hardwareVolumePercent: Int? = null,
 )
 
+// 同一次连接只询问一次。用户拒绝后，重新插入设备或重新打开开关才再次询问。
+internal class UsbPermissionPrompt {
+    private var requested: String? = null
+
+    fun reset() { requested = null }
+
+    fun take(dac: UsbDacInfo?, needsFallback: Boolean): String? {
+        val name = dac?.usbDeviceName ?: return null
+        if (name == requested || dac.hasUsbPermission || !dac.supportsUserSpaceUac) return null
+        if (dac.supportsOfficialBitPerfect && !needsFallback) return null
+        requested = name
+        return name
+    }
+}
+
 @Serializable
 data class AudioPathSnapshot(
     val sourceCodec: String = "",
@@ -69,6 +84,7 @@ data class AudioPathSnapshot(
     val outputDeviceLabel: String = "",
     val dacHardwareVolumePercent: Int? = null,
     val statusNote: String = "",
+    val needsUsbFallback: Boolean = false,
 ) {
     fun sourceSummary(): String = summary(
         sourceCodec, sourceSampleRateHz, sourceBitDepth, sourceChannels, sourceQualityLabel,

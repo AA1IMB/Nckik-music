@@ -94,6 +94,8 @@ open class QrLoginSession internal constructor(
     val qrPng: ByteArray? = null,
 ) {
     internal open fun close() = Unit
+    internal open fun onForeground() = Unit
+    internal open suspend fun awaitUpdate() = kotlinx.coroutines.delay(1_800)
 }
 
 sealed interface QrPollResult {

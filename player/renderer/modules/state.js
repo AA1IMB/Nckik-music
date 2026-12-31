@@ -47,15 +47,21 @@ function cueBoundsOf(track) {
   return Number.isFinite(start) && Number.isFinite(end) && end > start ? { start, end, dur: end - start } : null;
 }
 let sharedCue = null, cueEndedSeq = -1;
+// 独占端点暂时不可用时，仍然展示原播放头，避免写回一个假的零秒进度。
+let heldOutput = null;
+function heldPosition() {
+  return heldOutput && heldOutput.entry === S.q[S.i] ? heldOutput : null;
+}
 function pbTime() {
   if (S.excl?.active) return Number(S.excl.pos) || 0;
+  if (heldPosition()) return heldOutput.at;
   const time = audio.currentTime || 0;
   if (!sharedCue) return time;
   return cueEndedSeq === sharedCue.seq ? sharedCue.dur : clamp(time - sharedCue.start, 0, sharedCue.dur);
 }
 const pbDuration = () => (S.excl && S.excl.active
   ? (Number(S.excl.dur) || 0)
-  : (sharedCue?.dur ?? (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0)));
+  : (heldPosition()?.duration ?? sharedCue?.dur ?? (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0)));
 const pbPaused = () => (S.excl && S.excl.active ? !S.excl.playing : audio.paused || audio.ended);
 let exclusiveLoads = 0;
 
@@ -127,18 +133,42 @@ function applyPlaybackGain() {
 }
 
 let seekRevision = 0, pendingExclusiveSeek = 0, exclusiveIntent = 0;
-function requestExclusivePlay() {
-  const request = ++exclusiveIntent, sequence = loadSeq;
-  const current = () => request === exclusiveIntent && sequence === loadSeq && S.excl.active;
-  return window.api.exclPlay().then(r => {
-    if (!current()) return;
-    if (!r?.ok) { toast(r?.message || '无法恢复独占播放，请检查输出设备'); return; }
+let exclusiveCommand = null;
+function currentExclusiveCommand() {
+  const cmd = exclusiveCommand;
+  return cmd && cmd.request === exclusiveIntent && cmd.sequence === loadSeq && S.excl.active ? cmd : null;
+}
+function exclusivePlayPending() {
+  return !!currentExclusiveCommand()?.playing;
+}
+function ignoreExclusiveState(playing) {
+  const cmd = currentExclusiveCommand();
+  return !!cmd && cmd.playing !== !!playing;
+}
+async function requestExclusiveState(playing) {
+  const cmd = { request: ++exclusiveIntent, sequence: loadSeq, playing };
+  exclusiveCommand = cmd;
+  let result;
+  try {
+    result = await (playing ? window.api.exclPlay() : window.api.exclPause());
+  } catch { /* 失败时主动释放设备，防止界面显示暂停但仍在播放。 */ }
+  if (currentExclusiveCommand() !== cmd) return false;
+  exclusiveCommand = null;
+  if (!result?.ok) {
+    holdExclusiveOutput(false);
+    toast(result?.message || '独占输出未响应，请检查设备后重试');
+    return false;
+  }
+  if (playing) {
     S.excl.playing = S.playing = true;
     syncPlayIcon();
     syncClock();
     startFrame();
-  }).catch(() => { if (current()) toast('无法恢复独占播放，请检查输出设备'); });
+  }
+  return true;
 }
+function requestExclusivePlay() { return requestExclusiveState(true); }
+function requestExclusivePause() { return requestExclusiveState(false); }
 function pbSeek(sec) {
   const revision = ++seekRevision;
   cancelCrossfade();
@@ -173,6 +203,14 @@ function pbSeek(sec) {
     }
     return;
   }
+  if (heldPosition()) {
+    cancelOutputRecovery();
+    heldOutput.at = target;
+    syncClock(target);
+    renderFrameOnce();
+    persistPos(true);
+    return;
+  }
   setHistoryPosition(false, null);
   if (sharedCue && target < sharedCue.dur) cueEndedSeq = -1;
   if (sharedCue && audio.readyState < 1) sharedCue.seekTo = target;
@@ -182,6 +220,7 @@ function pbSeek(sec) {
 function deactivateExclusive(stopNative = true) {
   if (!S.excl) return;
   ++exclusiveIntent;
+  exclusiveCommand = null;
   ++seekRevision;
   pendingExclusiveSeek = 0;
   const was = S.excl.active;
@@ -381,11 +420,17 @@ const queueIndexOf = id => S.qIndex.get(id) ?? -1;
  * 返回当前曲是否还在新队列里：调用方（尤其是「覆盖导入」）要据此决定播放头怎么摆。 */
 function rebuildQueue(keep) {
   const cur = keep === 'id' ? curTrack() : null;
+  const prior = S.q[S.i];
   const lookup = batchTrackLookup();
   S.q = plItems().map(item => ({ id: item.id, item, t: lookup(item.id) }));
   indexQueue();
   relocatePendingQueue();
-  const at = cur ? queueIndexOf(cur.path) : -1;
+  const exact = cur && prior?.item ? S.q.findIndex(entry => entry.item === prior.item) : -1;
+  const at = exact >= 0 ? exact : cur ? queueIndexOf(cur.path) : -1;
+  if (heldOutput && heldOutput.entry === prior) {
+    if (exact >= 0) heldOutput.entry = S.q[exact];
+    else heldOutput = null;
+  }
   if (at >= 0) {
     S.i = at;
     S.q[at].t ||= cur;

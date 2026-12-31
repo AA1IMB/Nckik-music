@@ -34,7 +34,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -110,6 +111,7 @@ private data class TrackRow(
     val track: LocalTrack?,
     val reference: JsonObject? = null,
     val queueIndex: Int? = null,
+    val listIndex: Int? = null,
 ) {
     val id get() = track?.id ?: reference?.text("id").orEmpty()
     val title get() = track?.title ?: reference?.text("title").orEmpty()
@@ -141,13 +143,13 @@ private data class TrackActions(
     val add: (LocalTrack) -> Unit,
     val fallback: (LocalTrack) -> Unit,
     val removeFavorite: ((JsonObject) -> Unit)? = null,
-    val removeFromPlaylist: ((String) -> Unit)? = null,
+    val removeFromPlaylist: ((Int) -> Unit)? = null,
     val moveQueueItem: ((Int, Int, String) -> Unit)? = null,
     val removeFromQueue: ((Int, String) -> Unit)? = null,
 )
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 fun LibraryQueueSheet(
     queue: List<LocalTrack>,
     library: List<LocalTrack>,
@@ -171,8 +173,9 @@ fun LibraryQueueSheet(
         val loginRevision = accounts.profiles[source.id]?.takeIf { it.loggedIn }?.updatedAtMs
         var editing by remember(tab) { mutableStateOf(false) }
         var selected by remember(tab, queue) { mutableStateOf(emptySet<Int>()) }
-        var undo by remember(tab) { mutableStateOf<Pair<List<LocalTrack>, Set<Int>>?>(null) }
+        var undo by remember(tab) { mutableStateOf<(() -> Boolean)?>(null) }
         var saveSelection by remember { mutableStateOf<List<LocalTrack>?>(null) }
+        var confirmClear by remember(tab, queue, currentIndex) { mutableStateOf(false) }
         var query by rememberSaveable { mutableStateOf("") }
         var playlistId by rememberSaveable { mutableStateOf<String?>(null) }
         var onlinePlaylist by remember(source, loginRevision) { mutableStateOf<OnlinePlaylist?>(null) }
@@ -196,7 +199,7 @@ fun LibraryQueueSheet(
             when (tab) {
                 0 -> queue.mapIndexed { idx, it -> TrackRow(it, queueIndex = idx) }
                 1 -> library.map { TrackRow(it) }
-                else -> references.map { it.toTrackRow(tracksById) }
+                else -> references.mapIndexed { index, row -> row.toTrackRow(tracksById).copy(listIndex = index) }
             }
         }
         val discovery = tab == 1 && source != MusicSourceId.LOCAL
@@ -215,11 +218,17 @@ fun LibraryQueueSheet(
             add = { addingTrack = it },
             fallback = { fallbackTrack = it },
             removeFavorite = viewModel::removeUnavailableFavorite,
-            removeFromPlaylist = playlistId?.takeIf { tab == 3 && playlist != null }?.let { id ->
-                { trackId -> viewModel.removeTrackFromCustomPlaylist(id, trackId) }
+            removeFromPlaylist = playlist?.takeIf { tab == 3 }?.let { list ->
+                { position -> viewModel.removeTrackFromCustomPlaylist(list, position) }
             },
-            moveQueueItem = if (tab == 0 && search.isEmpty()) viewModel::moveQueueItem else null,
-            removeFromQueue = if (tab == 0) viewModel::removeQueueItem else null,
+            moveQueueItem = if (tab == 0 && search.isEmpty()) { from, to, id ->
+                undo = null
+                viewModel.moveQueueItem(from, to, id, queue)
+            } else null,
+            removeFromQueue = if (tab == 0) { index, id ->
+                undo = null
+                viewModel.removeQueueItem(index, id, queue)
+            } else null,
         )
 
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -375,7 +384,7 @@ fun LibraryQueueSheet(
                                 androidx.compose.foundation.layout.Box {
                                     GlassTextButton({ feedback = true }) { Text("调整推荐") }
                                     GlassDropdownMenu(expanded = feedback, onDismissRequest = { feedback = false }) {
-                                        GlassDropdownMenuItem("不喜欢这首歌") { feedback = false; radio.dislike() }
+                                        GlassDropdownMenuItem("不感兴趣") { feedback = false; radio.dislike() }
                                         if (artist.isNotBlank()) {
                                             GlassDropdownMenuItem(if (artist.lowercase() in reduced) "恢复推荐" else "少推荐这位歌手") { feedback = false; radio.toggleArtist(artist) }
                                             GlassDropdownMenuItem("多推荐类似歌曲") { feedback = false; radio.similar(artist) }
@@ -389,7 +398,7 @@ fun LibraryQueueSheet(
                                 }
                             }
                         }
-                    } else if (tab == 0 || tab == 1) {
+                    } else if (tab == 1 || (tab == 0 && queue.isEmpty())) {
                         Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                             GlassTextButton(onClick = onScan, enabled = !scanning) {
                                 Icon(NckikIcons.Refresh, null)
@@ -411,48 +420,105 @@ fun LibraryQueueSheet(
                                 if (remove.isEmpty()) {
                                     viewModel.notify(if (indices.isEmpty()) "没有重复歌曲" else "已保留正在播放的歌曲")
                                 } else if (viewModel.editQueue(queue, remove, false)) {
-                                    undo = queue to remove
+                                    undo = { viewModel.editQueue(queue, remove, true) }
                                     editing = false
                                     selected = emptySet()
                                     viewModel.notify("已移除 ${remove.size} 首")
                                 } else viewModel.notify("队列已变化，请重新选择")
                             }
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                                GlassTextButton(onClick = { editing = !editing; selected = emptySet() }) {
-                                    Text(if (editing) "完成" else "多选")
-                                }
-                                if (editing) {
+                            val mode = radioState.playback.playMode
+                            var more by remember(queue, editing) { mutableStateOf(false) }
+                            var confirmNext by remember(queue, currentIndex, selected, mode) { mutableStateOf(false) }
+                            val movable = selected - currentIndex
+                            fun moveNext() {
+                                if (viewModel.playSelectedNext(queue, movable, currentIndex, mode)) {
+                                    undo = { viewModel.playSelectedNext(queue, movable, currentIndex, mode, undo = true) }
+                                    editing = false
+                                    selected = emptySet()
+                                    viewModel.notify("已将 ${movable.size} 首移到当前歌曲之后")
+                                } else viewModel.notify("队列已变化，请重新选择")
+                            }
+                            fun saveAsPlaylist() {
+                                saveSelection = if (editing) queue.filterIndexed { i, _ -> i in selected } else queue
+                            }
+                            // 多选时让选择范围和操作分行，给长数字、大字号和撤销留出空间。
+                            if (editing) {
+                                val allSelected = results.isNotEmpty() && results.all { it.queueIndex in selected }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween) {
+                                    GlassTextButton(onClick = { editing = false; selected = emptySet() }) { Text("完成") }
+                                    Text("已选 ${selected.size} 首", style = MaterialTheme.typography.bodyMedium)
                                     GlassTextButton(onClick = {
                                         val visible = results.mapNotNull { it.queueIndex }.toSet()
-                                        selected = if (selected.containsAll(visible)) selected - visible else selected + visible
-                                    }) { Text("全选/取消") }
-                                    GlassTextButton(onClick = { remove(selected) }, enabled = selected.isNotEmpty()) {
-                                        Text("移除 (${selected.size})")
+                                        selected = if (allSelected) selected - visible else selected + visible
+                                    }, enabled = results.isNotEmpty()) {
+                                        Text(if (allSelected) "取消全选" else "全选")
                                     }
-                                } else {
-                                    GlassTextButton(onClick = {
-                                        query = ""
-                                        sheetScope.launch {
-                                            androidx.compose.runtime.withFrameNanos { }
-                                            listState.scrollToItem(currentIndex.coerceIn(queue.indices))
-                                        }
-                                    }) { Text("定位当前") }
-                                    GlassTextButton(onClick = {
-                                        val seen = hashSetOf<String>()
-                                        queue.getOrNull(currentIndex)?.let { seen.add(it.id) }
-                                        remove(queue.indices.filter { it != currentIndex && !seen.add(queue[it].id) }.toSet())
-                                    }) { Text("去重") }
                                 }
-                                GlassTextButton(onClick = {
-                                    saveSelection = if (editing) queue.filterIndexed { i, _ -> i in selected } else queue
-                                }, enabled = !editing || selected.isNotEmpty()) { Text("存为歌单") }
-                                undo?.let { (before, removed) ->
+                                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     GlassTextButton(onClick = {
-                                        if (!viewModel.editQueue(before, removed, true)) viewModel.notify("队列已变化，无法撤销")
-                                        undo = null
-                                    }) { Text("撤销") }
+                                        if (mode == "shuffle" || mode == "one") confirmNext = true else moveNext()
+                                    }, enabled = movable.isNotEmpty() && currentIndex in queue.indices) { Text("下一首播放") }
+                                    GlassTextButton(onClick = ::saveAsPlaylist, enabled = selected.isNotEmpty()) { Text("存为歌单") }
+                                    GlassTextButton(onClick = { remove(movable) }, enabled = movable.isNotEmpty()) {
+                                        Text(if (movable.isEmpty()) "移除" else "移除 ${movable.size} 首")
+                                    }
+                                }
+                            } else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                GlassTextButton(onClick = { editing = true; selected = emptySet() }) { Text("多选") }
+                                GlassTextButton(onClick = {
+                                    query = ""
+                                    sheetScope.launch {
+                                        androidx.compose.runtime.withFrameNanos { }
+                                        listState.scrollToItem(currentIndex.coerceIn(queue.indices))
+                                    }
+                                }, enabled = currentIndex in queue.indices) { Text("定位当前") }
+                                val action = undo
+                                if (action != null) GlassTextButton(onClick = {
+                                    if (!action()) viewModel.notify("队列已变化，无法撤销")
+                                    undo = null
+                                }) { Text("撤销") }
+                                else GlassTextButton(onClick = ::saveAsPlaylist) { Text("存为歌单") }
+                                Box {
+                                    IconButton(onClick = { more = true }) { Icon(NckikIcons.More, "更多队列操作", tint = tokens.ctl) }
+                                    GlassDropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                        if (action != null) GlassDropdownMenuItem("存为歌单") {
+                                            more = false
+                                            saveAsPlaylist()
+                                        }
+                                        GlassDropdownMenuItem("移除重复歌曲") {
+                                            more = false
+                                            val seen = hashSetOf<String>()
+                                            queue.getOrNull(currentIndex)?.let { seen.add(it.id) }
+                                            remove(queue.indices.filter { it != currentIndex && !seen.add(queue[it].id) }.toSet())
+                                        }
+                                        if (queue.size > 1 && currentIndex in queue.indices) GlassDropdownMenuItem("清空其余歌曲") {
+                                            more = false
+                                            confirmClear = true
+                                        }
+                                    }
                                 }
                             }
+                            if (confirmNext) GlassDialog(
+                                onDismissRequest = { confirmNext = false },
+                                title = { Text("切换到顺序播放？") },
+                                text = { Text("当前歌曲结束后，按队列顺序播放选中的 ${movable.size} 首。") },
+                                confirmButton = { GlassTextButton(onClick = {
+                                    confirmNext = false
+                                    moveNext()
+                                }) { Text("切换并排序") } },
+                                dismissButton = { GlassTextButton(onClick = { confirmNext = false }) { Text("取消") } },
+                            )
+                            if (confirmClear) GlassDialog(
+                                onDismissRequest = { confirmClear = false },
+                                title = { Text("清空其余 ${queue.size - 1} 首？") },
+                                text = { Text("当前歌曲会继续播放，原歌单不变。") },
+                                confirmButton = { GlassTextButton(onClick = {
+                                    confirmClear = false
+                                    remove(queue.indices.toSet())
+                                }) { Text("清空") } },
+                                dismissButton = { GlassTextButton(onClick = { confirmClear = false }) { Text("取消") } },
+                            )
                         }
                         val reorder = if (!editing && actions.moveQueueItem != null && rows.size > 1) {
                             queueDragModifier(listState, rows, drag, actions.moveQueueItem)
@@ -961,11 +1027,15 @@ private fun LazyListScope.trackRows(
     selection: Set<Int>? = null,
     toggle: (Int) -> Unit = {},
 ) {
-    val queue = allRows.mapNotNull { it.track }
-    val indices = queue.mapIndexed { index, track -> track.id to index }.toMap()
+    val queue = ArrayList<LocalTrack>(allRows.size)
+    // 过滤结果保留原行对象。播放下标只计入可用歌曲，移除时仍用原歌单行号。
+    val indices = java.util.IdentityHashMap<TrackRow, Int>()
+    for (row in allRows) row.track?.let { track ->
+        indices[row] = queue.size
+        queue.add(track)
+    }
     itemsIndexed(displayRows) { _, row ->
-        // 当前队列在过滤前已记录原始下标，避免重复曲目在搜索后误删或误播末尾项。
-        val index = row.queueIndex ?: indices[row.id]
+        val index = row.queueIndex ?: indices[row]
         TrackListRow(
             row = row,
             current = if (row.queueIndex != null) row.queueIndex == currentIndex else row.id == currentId,
@@ -1078,8 +1148,8 @@ private fun TrackListRow(
                             actions.removeFromQueue?.invoke(removeQueueIndex, row.id)
                         }
                     }
-                    actions.removeFromPlaylist?.let { remove ->
-                        GlassDropdownMenuItem("从歌单移除") { menu = false; remove(row.id) }
+                    if (row.listIndex != null) actions.removeFromPlaylist?.let { remove ->
+                        GlassDropdownMenuItem("从歌单移除") { menu = false; remove(row.listIndex) }
                     }
                 }
             }

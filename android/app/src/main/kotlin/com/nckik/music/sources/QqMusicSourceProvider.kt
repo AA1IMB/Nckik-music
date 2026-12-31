@@ -56,10 +56,19 @@ class QqMusicSourceProvider(
         val push = appSession.push
         val confirmation = push.confirmation
         if (confirmation == null) {
-            if (push.disconnected) return QrPollResult.Failed("QQ 音乐扫码通道已断开，请刷新二维码")
-            return if (push.scanned != null) QrPollResult.Scanned else QrPollResult.Waiting
+            if (push.disconnected) return appSession.reconnect()
+            return when {
+                push.scanned != null -> QrPollResult.Scanned
+                appSession.reconnected -> QrPollResult.Failed("连接已恢复。若已确认但未登录，请刷新二维码重新扫码。", true)
+                else -> QrPollResult.Waiting
+            }
         }
         val result = sourceCall {
+            // 已换取登录凭据后只重试账号核验，不重复使用一次性扫码授权。
+            appSession.exchanged?.let { auth ->
+                val profile = verifyAppSession(auth, push.scanned?.text("userNick").orEmpty(), push.scanned?.text("userLogo").orEmpty())
+                return@sourceCall QrPollResult.Authorized(profile, auth.header + "; tmeLoginType=" + auth.loginType)
+            }
             fun field(vararg names: String) = names.firstNotNullOfOrNull { name ->
                 when (val value = confirmation[name]) {
                     is JsonObject -> value.text("value")
@@ -82,10 +91,14 @@ class QqMusicSourceProvider(
             val loginType = exchanged.text("loginType").toIntOrNull()?.takeIf { it in setOf(2, 6) } ?: 2
             val credential = "uin=$uid; qqmusic_uin=$uid; qm_keyst=$key; qqmusic_key=$key; tmeLoginType=$loginType"
             val auth = this.session(credential) ?: sourceFailure(SourceErrorCode.UNAUTHENTICATED, "QQ 音乐登录凭据无效")
+            appSession.exchanged = auth
             val scanned = push.scanned
             val nick = exchanged.text("nick").ifBlank { scanned?.text("userNick").orEmpty() }
             val profile = verifyAppSession(auth, nick, scanned?.text("userLogo").orEmpty())
             QrPollResult.Authorized(profile, credential)
+        }
+        if (result.code == SourceErrorCode.NETWORK && appSession.networkRetries++ < 2) {
+            return QrPollResult.Failed("已收到确认，正在重试登录…", true)
         }
         return result.data ?: QrPollResult.Failed(result.message)
     }
@@ -106,9 +119,30 @@ class QqMusicSourceProvider(
             icon.coverUrl().orEmpty())
     }
 
-    private class AppQrSession(id: String, expiresAt: Long, png: ByteArray, val push: QqMusicQrPush) :
+    private class AppQrSession(id: String, expiresAt: Long, png: ByteArray, var push: QqMusicQrPush) :
         QrLoginSession(MusicSourceId.QQ, id, expiresAt, qrPng = png) {
-        override fun close() = push.close()
+        private var attempts = 0
+        var networkRetries = 0
+        var exchanged: Session? = null
+        var reconnected = false
+        override fun onForeground() = push.checkConnection()
+        override suspend fun awaitUpdate() = push.awaitUpdate()
+        suspend fun reconnect(): QrPollResult {
+            if (++attempts > 2) return QrPollResult.Failed("连接中断，请刷新二维码重新扫码。")
+            push.close()
+            push = QqMusicQrPush(key)
+            val connected = withTimeoutOrNull(10_000) { push.awaitReady() } == true
+            if (!connected) {
+                push.close()
+                return QrPollResult.Failed("连接中断，正在重试…", true)
+            }
+            reconnected = true
+            return QrPollResult.Failed("连接已恢复。若已确认但未登录，请刷新二维码重新扫码。", true)
+        }
+        override fun close() {
+            exchanged = null
+            push.close()
+        }
     }
 
     override suspend fun search(query: String, limit: Int, purpose: String) = sourceCall {

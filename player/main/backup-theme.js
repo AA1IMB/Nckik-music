@@ -122,6 +122,7 @@ function registerBackupThemeIpc(ctx) {
       { path: settingsPath, value: nextSettings, pretty: true },
       { path: userListsPath, value: nextLists }
     ]);
+    require('../storage').markRestored([settingsPath, userListsPath]);
     let nextStats = null;
     if (ctx.stats && payload.listeningStats) {
       nextStats = await ctx.stats.mergeIncomingStats(payload.listeningStats, mode);

@@ -480,6 +480,10 @@ function updateLyric(t) {
   // 空行（只有 [mm:ss] 没有字）不参与填充：「…」只服务真正的空档
   if (!chars || !chars.length) return;
 
+  if (line.estimatedTiming && S.settings.wholeLineLrc !== false) {
+    if (i >= 0) paintChars(at, chars.length, 0);
+    return;
+  }
   const { chIdx, frac } = findActiveLyricChar(chars, lt);
   paintChars(at, chIdx, frac);
 }

@@ -169,7 +169,14 @@ class UsbBitPerfectController {
         }
 
         fun clear(manager: AudioManager, previous: Active) {
-            manager.clearPreferredMixerAttributes(previous.attributes, previous.device)
+            val attributes = previous.attributes
+            val device = previous.device
+            if (runCatching { manager.clearPreferredMixerAttributes(attributes, device) }.getOrDefault(false)) return
+            // 路由切换时首次清除可能被拒绝。仅在原位完美配置仍生效时重试。
+            val current = manager.getPreferredMixerAttributes(attributes, device) ?: return
+            if (current.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                current.format == previous.matchedFormat
+            ) manager.clearPreferredMixerAttributes(attributes, device)
         }
     }
 }

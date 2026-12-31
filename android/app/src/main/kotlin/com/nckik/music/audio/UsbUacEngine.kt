@@ -26,12 +26,14 @@ class UsbUacNative private constructor() {
         val isLoaded = runCatching { System.loadLibrary("nckik_usb_audio") }.isSuccess
 
         @JvmStatic external fun nativeGetSpeed(fd: Int): Int
+        @JvmStatic external fun nativeRestoreAudioDriver(fd: Int, controlId: Int)
         @JvmStatic external fun nativeOpen(
             fd: Int, endpointAddress: Int, maxPacketSize: Int, sampleRate: Int,
             channels: Int, subframeBytes: Int, intervalFrames: Int, isHighSpeed: Boolean,
         ): Long
         @JvmStatic external fun nativeWritableFrames(handle: Long): Int
         @JvmStatic external fun nativeWrite(handle: Long, data: ByteBuffer, offset: Int, length: Int): Int
+        @JvmStatic external fun nativeDrain(handle: Long)
         @JvmStatic external fun nativeGetPlayedFrames(handle: Long): Long
         @JvmStatic external fun nativeSetPaused(handle: Long, paused: Boolean)
         @JvmStatic external fun nativeSetMuted(handle: Long, muted: Boolean)
@@ -53,6 +55,7 @@ class UsbUacEngine(context: Context) : AutoCloseable {
     private var handle = 0L
     private var volume: Volume? = null
     private var muteControl: MuteControl? = null
+    private val savedControls = UsbControlSnapshot()
     private var inputFrameBytes = 0
     private var outputFrameBytes = 0
     private var writtenFrames = 0L
@@ -157,7 +160,11 @@ class UsbUacEngine(context: Context) : AutoCloseable {
                 it.interfaceClass == 1 && it.interfaceSubclass == 2
         } ?: return false
         idle = interfaces.firstOrNull { it.id == stream.id && it.alternateSetting == 0 }
-        if (!usb.claimInterface(ac, true)) return false
+        if (!usb.claimInterface(ac, true)) {
+            // 强制申请可能已解绑系统驱动，但第二次申请仍失败。
+            UsbUacNative.nativeRestoreAudioDriver(usb.fileDescriptor, ac.id)
+            return false
+        }
         control = ac
         if (!usb.claimInterface(stream, true)) return false
         streaming = stream
@@ -167,7 +174,7 @@ class UsbUacEngine(context: Context) : AutoCloseable {
 
         val unit = findPlaybackFeatureUnit(parsed, alt)
         volume = unit?.let { runCatching { readVolume(usb, alt, it) }.getOrNull() }
-        muteControl = unit?.let { buildMuteControl(alt, it) }
+        muteControl = unit?.takeIf { volume != null }?.let { buildMuteControl(usb, alt, it) }
         dacInfo = UsbDacInfo(
             displayName = device.productName?.takeIf { it.isNotBlank() } ?: "USB DAC",
             vendorId = device.vendorId, productId = device.productId, usbDeviceName = device.deviceName,
@@ -238,7 +245,7 @@ class UsbUacEngine(context: Context) : AutoCloseable {
 
     private data class MuteControl(val index: Int, val selectors: List<Int>)
 
-    private fun buildMuteControl(alt: UacStreamingAltSetting, unit: UacFeatureUnit): MuteControl? {
+    private fun buildMuteControl(usb: UsbDeviceConnection, alt: UacStreamingAltSetting, unit: UacFeatureUnit): MuteControl? {
         val channels = unit.writableMuteChannels
         val selectors = when {
             0 in channels -> listOf(0x0100)
@@ -246,7 +253,15 @@ class UsbUacEngine(context: Context) : AutoCloseable {
             else -> emptyList()
         }
         if (selectors.isEmpty()) return null
-        return MuteControl((unit.unitId shl 8) or alt.controlInterfaceNumber, selectors)
+        val index = (unit.unitId shl 8) or alt.controlInterfaceNumber
+        val readable = selectors.filter { selector ->
+            val data = ByteArray(1)
+            val request = if (alt.version == UacVersion.UAC2) 1 else 0x81
+            val ok = runCatching { usb.transfer(0xa1, request, selector, index, data) }.getOrDefault(false)
+            if (ok) savedControls.remember(index, selector, data)
+            ok
+        }
+        return MuteControl(index, readable)
     }
 
     private fun applyHardwareMute(usb: UsbDeviceConnection, mute: Boolean) {
@@ -288,7 +303,13 @@ class UsbUacEngine(context: Context) : AutoCloseable {
             res = get(0x84) ?: 1
         }
         if (max <= min) return null
-        val raw = get(if (v2) 1 else 0x81) ?: return null
+        val values = selectors.map { selector ->
+            val data = ByteArray(2)
+            if (!usb.transfer(0xa1, if (v2) 1 else 0x81, selector, index, data)) return null
+            data
+        }
+        selectors.forEachIndexed { i, selector -> savedControls.remember(index, selector, values[i]) }
+        val raw = ByteBuffer.wrap(values.first()).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
         return Volume(index, selectors, min, max, res, uacVolumeRawToPercent(raw, min, max))
     }
 
@@ -367,6 +388,10 @@ class UsbUacEngine(context: Context) : AutoCloseable {
         if (handle != 0L) UsbUacNative.nativeSetPaused(handle, true)
     }
 
+    @Synchronized fun drain() {
+        if (handle != 0L) UsbUacNative.nativeDrain(handle)
+    }
+
     @Synchronized fun flush() {
         if (handle != 0L) UsbUacNative.nativeFlush(handle)
         writtenFrames = 0
@@ -385,17 +410,25 @@ class UsbUacEngine(context: Context) : AutoCloseable {
     @Synchronized override fun close() {
         receiver?.let { runCatching { app.unregisterReceiver(it) } }
         receiver = null
-        if (handle != 0L) UsbUacNative.nativeClose(handle)
-        handle = 0L
-        connection?.let { usb ->
-            streaming?.let { stream ->
-                idle?.let { runCatching { usb.setInterface(it) } }
-                runCatching { usb.releaseInterface(stream) }
-            }
-            control?.let { runCatching { usb.releaseInterface(it) } }
-            runCatching { usb.close() }
-        }
+        val nativeHandle = handle
+        val usb = connection
         connection = null
+        handle = 0L
+        returnUsbToSystem(
+            stopTransfers = { if (nativeHandle != 0L) UsbUacNative.nativeClose(nativeHandle) },
+            idle = { if (streaming != null) idle?.let { usb?.setInterface(it) } },
+            restoreControls = {
+                savedControls.restore { index, selector, data ->
+                    usb?.transfer(0x21, 1, selector, index, data)
+                }
+            },
+            releaseStream = { streaming?.let { usb?.releaseInterface(it) } ?: true },
+            releaseControl = { control?.let { usb?.releaseInterface(it) } ?: true },
+            checkDriver = {
+                if (usb != null) control?.let { UsbUacNative.nativeRestoreAudioDriver(usb.fileDescriptor, it.id) }
+            },
+            closeConnection = { usb?.close() },
+        )
         control = null
         streaming = null
         idle = null
@@ -441,7 +474,12 @@ internal class UsbPcmConverter(
         val goal = targetGain
         if (goal >= 0.999999 && input.isDirect && encoding != C.ENCODING_PCM_FLOAT && inputBytes == bytes && bits == bytes * 8) {
             currentGain = 1.0
-            return input
+            // 直通同样遵守背压。仅在尾部需要截断时创建视图，不修改解码器给出的边界。
+            val frame = inputBytes * channels
+            if (maxFrames >= input.remaining() / frame) return input
+            return input.duplicate().order(input.order()).apply {
+                limit(position() + maxFrames.coerceAtLeast(0) * frame)
+            }
         }
         val out = scratch
         out.clear()

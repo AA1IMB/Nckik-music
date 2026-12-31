@@ -40,11 +40,11 @@ class UsbUserSpaceAudioSink(
     private var channelMap: IntArray? = null
     private var playing = false
     private var configuredMode = UsbExclusiveMode.Off
-    private var usingUac = false
+    @Volatile private var usingUac = false
     private var needsDelegateConfig = false
     private var endRequested = false
     private var firstTimestampUs = C.TIME_UNSET
-    private var official: BitPerfectNegotiationResult.Activated? = null
+    @Volatile private var official: BitPerfectNegotiationResult.Activated? = null
     private var callback: AutoCloseable? = null
     @Volatile private var exclusiveMuted = false
     @Volatile private var exclusivePercent = 100
@@ -69,8 +69,13 @@ class UsbUserSpaceAudioSink(
 
     @Synchronized
     fun setExclusiveOutputVolume(percent: Int, muted: Boolean = percent <= 0): Boolean {
+        if (mode == UsbExclusiveMode.Off) return false
         val clamped = percent.coerceIn(0, 100)
         val isMuted = muted || clamped <= 0
+        // 音频路由刷新和系统音量广播可能报告同一个值。硬件控制传输持有供数锁，
+        // 已经对本次连接生效的值不重复下发。重新打开设备时仍强制设置首帧音量。
+        if (usingUac && exclusivePercent == clamped && exclusiveMuted == isMuted &&
+            uacEngine.activeSetting != null) return true
         exclusivePercent = clamped
         exclusiveMuted = isMuted
         if (usingUac) {
@@ -228,13 +233,13 @@ class UsbUserSpaceAudioSink(
                 }
             }
         }
-        if (direct && official == null &&
+        if (direct && official == null && mode == requested &&
             (requested == UsbExclusiveMode.Auto || requested == UsbExclusiveMode.UserSpace)
         ) {
             if (UsbUacNative.isLoaded && uacEngine.open(rate, encoding, channels, ::onUsbDetached)) {
                 val alt = uacEngine.activeSetting
                 val dac = uacEngine.dacInfo
-                if (alt != null && dac != null) {
+                if (alt != null && dac != null && mode == requested) {
                     delegate.pause()
                     delegate.flush()
                     usingUac = true
@@ -285,6 +290,8 @@ class UsbUserSpaceAudioSink(
             outputBitDepth = active?.negotiatedBitDepth ?: depth,
             outputChannels = outputChannels?.size ?: source.sourceChannels,
             outputDeviceLabel = active?.deviceLabel.orEmpty(), statusNote = note,
+            needsUsbFallback = direct && active == null && requested == UsbExclusiveMode.Auto &&
+                mode == requested && UsbUacNative.isLoaded,
         ))
     }
 
@@ -329,6 +336,7 @@ class UsbUserSpaceAudioSink(
         if (usingUac) uacEngine.pause() else delegate.pause()
     }
 
+    @Synchronized
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         if (!usingUac) return if (needsDelegateConfig) AudioSink.CURRENT_POSITION_NOT_SET
             else delegate.getCurrentPositionUs(sourceEnded)
@@ -348,7 +356,10 @@ class UsbUserSpaceAudioSink(
     }
 
     override fun playToEndOfStream() {
-        if (usingUac || needsDelegateConfig) endRequested = true else delegate.playToEndOfStream()
+        if (usingUac || needsDelegateConfig) {
+            if (usingUac && !endRequested) uacEngine.drain()
+            endRequested = true
+        } else delegate.playToEndOfStream()
     }
 
     override fun hasPendingData(): Boolean = when {
@@ -384,7 +395,10 @@ class UsbUserSpaceAudioSink(
     override fun flush() {
         endRequested = false
         firstTimestampUs = C.TIME_UNSET
-        if (usingUac) uacEngine.flush() else delegate.flush()
+        // 停止渲染时 Media3 会先 flush，关闭独占时不再为即将销毁的设备重启传输线程。
+        if (usingUac && mode == UsbExclusiveMode.Off) releaseExclusive()
+        else if (usingUac) uacEngine.flush()
+        else delegate.flush()
     }
 
     private fun systemPath(reason: String) = snapshot.copy(
@@ -392,19 +406,20 @@ class UsbUserSpaceAudioSink(
         outputDeviceLabel = "", dacHardwareVolumePercent = null, dspLabel = "直通",
         outputSampleRateHz = snapshot.sourceSampleRateHz, outputBitDepth = snapshot.sourceBitDepth,
         outputChannels = channelMap?.size ?: snapshot.sourceChannels, statusNote = reason,
+        needsUsbFallback = false,
     )
 
     private fun clearOfficial() {
-        callback?.close()
+        runCatching { callback?.close() }
         callback = null
         bitPerfectController.release(app)
-        if (official != null) delegate.setPreferredDevice(preferredDevice)
+        if (official != null) runCatching { delegate.setPreferredDevice(preferredDevice) }
         official = null
     }
 
     private fun releaseDevices() {
         clearOfficial()
-        if (usingUac) uacEngine.close()
+        uacEngine.close()
         usingUac = false
         firstTimestampUs = C.TIME_UNSET
     }
@@ -425,15 +440,17 @@ class UsbUserSpaceAudioSink(
         pauseForDetach()
         releaseDevices()
         needsDelegateConfig = true
-        publish(systemPath("USB 音频通道已断开，回退至系统输出"))
+        publish(systemPath("USB 连接已断开，播放已暂停"))
         listener?.onPositionDiscontinuity()
     }
 
     @Synchronized
     fun releaseExclusive() {
-        if (usingUac) needsDelegateConfig = true
+        val wasOfficial = official != null
+        if (usingUac || wasOfficial) needsDelegateConfig = input != null
         releaseDevices()
-        publish(systemPath(""))
+        if (wasOfficial) delegate.flush()
+        if (snapshot.exclusiveActive || snapshot.needsUsbFallback) publish(systemPath(""))
     }
 
     override fun reset() {

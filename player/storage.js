@@ -10,10 +10,23 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 
-function readJSON(p, fb) {
-  try { return JSON.parse(fs.readFileSync(p, 'utf8')); }
+// 曲库读取失败时界面可继续使用默认值，但同步不能把回退结果当成主动清空。
+const unreadable = new Set();
+const hasReadProblem = p => unreadable.has(p);
+const markRestored = paths => paths.forEach(p => unreadable.delete(p));
+
+function readJSON(p, fb, validate) {
+  try {
+    const value = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (validate) {
+      try { if (!validate(value)) unreadable.add(p); }
+      catch { unreadable.add(p); }
+    }
+    return value;
+  }
   catch (e) {
     if (e && e.code !== 'ENOENT') {
+      unreadable.add(p);
       const bak = `${p}.bad-${Date.now()}`;
       try { fs.renameSync(p, bak); console.error('readJSON failed, kept copy at', bak, e.message); } catch {}
     }
@@ -147,6 +160,8 @@ async function cleanDirContents(dirPath) {
 
 module.exports = {
   readJSON,
+  hasReadProblem,
+  markRestored,
   writeJSON,
   writeJSONAsync,
   waitForJSONWrites,

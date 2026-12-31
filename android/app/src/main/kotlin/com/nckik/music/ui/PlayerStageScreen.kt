@@ -425,12 +425,7 @@ fun PlayerStageScreen(
             onDismiss = { overlay = null },
         )
     }
-    if (overlay == StageOverlay.Settings || overlay == StageOverlay.Output) {
-        LaunchedEffect(overlay, outputs) { viewModel.refreshUsbDacInfo() }
-    }
     if (overlay == StageOverlay.Settings) {
-        val audioPath by viewModel.audioPath.collectAsState()
-        val usbDacInfo by viewModel.usbDacInfo.collectAsState()
         val streamCacheBytes by viewModel.streamCacheBytes.collectAsState()
         LaunchedEffect(state.settings.streamCacheLimit) {
             while (true) {
@@ -448,10 +443,7 @@ fun PlayerStageScreen(
                 cancelGain = viewModel::cancelLoudness,
                 onOpenPeq = { overlay = StageOverlay.PeqSettings },
                 peqName = viewModel.effectivePeq.collectAsState().value.preset.name,
-                audioPath = audioPath,
-                usbDacInfo = usbDacInfo,
                 streamCacheBytes = streamCacheBytes,
-                onRequestUsbPermission = viewModel::requestUsbDacPermission,
                 onClearStreamCache = viewModel::clearStreamCache,
                 settings = state.settings,
                 accounts = state.accounts,
@@ -857,6 +849,7 @@ private fun MorphingStage(
                                 lyricScale = state.settings.lyricScale / 100f,
                                 lyricSpacing = state.settings.lyricSpacing / 100f,
                                 lyricSpeed = state.settings.lyricSpeed,
+                                wholeLineLrc = state.settings.wholeLineLrc,
                                 fill = lyricFill,
                                 positionSec = playback.lyricPositionSec,
                                 trackId = trackId,
@@ -970,6 +963,7 @@ private fun MorphingStage(
                     lyricScale = state.settings.lyricScale / 100f,
                     lyricSpacing = state.settings.lyricSpacing / 100f,
                     lyricSpeed = state.settings.lyricSpeed,
+                    wholeLineLrc = state.settings.wholeLineLrc,
                     fill = lyricFill,
                     positionSec = playback.lyricPositionSec,
                     trackId = trackId,

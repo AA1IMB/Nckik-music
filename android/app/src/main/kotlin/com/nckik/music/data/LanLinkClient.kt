@@ -13,6 +13,7 @@ import kotlinx.serialization.json.*
 data class LanServerConfig(
     val host: String = "", val port: Int = 0, val deviceName: String = "", val appVersion: String = "",
     val autoCollection: Boolean = false, val autoStats: Boolean = false, val pin: String = "",
+    val syncScope: Set<String> = setOf("favorites", "playlists", "lyrics", "radio"),
 )
 
 data class LanLinkTarget(val host: String, val port: Int, val token: String, val pin: String = "") {
@@ -266,6 +267,60 @@ object LanLinkClient {
         json.decodeFromJsonElement<LanHandoffPayload>(JsonObject(fields)).also(::checkPayload)
     }
 
+    internal fun previewFromPc(target: LanLinkTarget, enhanced: Boolean): HandoffReview = decode {
+        if (!enhanced) {
+            val payload = exportHandoffFromPc(target)
+            return@decode HandoffReview(payload, payload.items.size, 0, payload.currentIndex).validated()
+        }
+        val reply = request(target, "/api/handoff/preview", """{"op":"export"}""")
+        val result = json.decodeFromJsonElement<HandoffReview>(reply["review"] ?: invalid())
+        require(result.revision.length in 1..100)
+        result.validated()
+    }
+
+    internal fun checkHandoff(target: LanLinkTarget, payload: LanHandoffPayload, enhanced: Boolean): HandoffCheck = decode {
+        val ids = payload.items.mapNotNull { it.id.takeIf { id -> id.startsWith("lan:") } }.toSet()
+        if (!enhanced) {
+            // 旧版只提供分页曲库。没有电脑本地曲目时无需请求曲库。
+            val missing = ids.toMutableSet()
+            var offset = 0
+            while (missing.isNotEmpty()) {
+                val page = fetchLibrary(target, offset = offset)
+                missing.removeAll(page.items.map { it.id }.toSet())
+                offset += page.items.size
+                if (page.items.isEmpty() || offset >= page.total || offset >= 20000) break
+            }
+            return@decode HandoffCheck(missing = missing)
+        }
+        val reply = request(target, "/api/handoff/preview", buildJsonObject {
+            put("op", "check")
+            put("ids", JsonArray(ids.map(::JsonPrimitive)))
+        }.toString())
+        val missing = reply.getValue("missing").jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val revision = reply.syncText("revision")
+        require(revision.length in 1..100 && ids.containsAll(missing))
+        HandoffCheck(revision, missing)
+    }
+
+    internal fun pauseHandoff(target: LanLinkTarget, revision: String): Boolean = decode {
+        if (revision.isEmpty()) return@decode false
+        val reply = request(target, "/api/handoff/preview", buildJsonObject {
+            put("op", "pause")
+            put("revision", revision)
+        }.toString())
+        reply["paused"] == JsonPrimitive(true)
+    }
+
+    internal fun sendReviewedHandoff(target: LanLinkTarget, review: HandoffReview): Boolean = decode {
+        val payload = review.validated().payload
+        require(review.allowed)
+        val body = json.encodeToJsonElement(payload).jsonObject.toMutableMap()
+        if (review.revision.isNotEmpty()) body["revision"] = JsonPrimitive(review.revision)
+        val reply = request(target, "/api/handoff/receive", JsonObject(body).toString())
+        if (reply["appliedCount"]?.jsonPrimitive?.intOrNull != payload.items.size) invalid()
+        review.revision.isNotEmpty() && reply["started"] == JsonPrimitive(true)
+    }
+
     private fun checkPayload(payload: LanHandoffPayload) {
         if (payload.schema != "nckik-handoff" || payload.version != 1) invalid()
     }
@@ -283,6 +338,21 @@ object LanLinkClient {
     }
 
     private fun invalid(): Nothing = throw LanTransferException("电脑端返回的数据无效")
+
+    internal fun collectionDelta(target: LanLinkTarget, body: JsonObject): JsonObject {
+        if (target.pin.isBlank()) throw LanTransferException("请扫描电脑上的加密配对码")
+        val reply = request(target, "/api/collection/delta", body.toString(), 8 * 1024 * 1024)
+        val error = reply["syncError"]?.jsonPrimitive?.content ?: return reply
+        throw LanTransferException(when (error) {
+            "stale" -> "曲库已变更，请重新预览"
+            "pending" -> "上次同步未完成，请继续同步"
+            "denied" -> "授权已变更，请在电脑上检查同步权限"
+            "limit" -> "变更过多，请减少同步范围或清理歌单后重试"
+            "damaged" -> "电脑曲库读取不完整，已暂停同步。请在电脑上恢复备份后重试。"
+            "storage" -> "电脑未能保存，请检查磁盘空间后重试"
+            else -> "无法读取变更，请更新两端应用后重试"
+        })
+    }
 
     fun syncCollection(target: LanLinkTarget, local: JsonObject): JsonObject {
         if ("collection" !in fetchInfo(target).capabilities) {
@@ -307,7 +377,12 @@ object LanLinkClient {
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
-            connection.readTimeout = if (path.startsWith("/api/manifest/")) 60_000 else 10_000
+            connection.readTimeout = when {
+                path.startsWith("/api/manifest/") -> 60_000
+                path == "/api/collection/delta" -> 25_000
+                path.startsWith("/api/handoff/") -> 18_000
+                else -> 10_000
+            }
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
@@ -324,10 +399,15 @@ object LanLinkClient {
             when (val status = connection.responseCode) {
                 in 200..299 -> Unit
                 401, 403 -> {
+                    if (path == "/api/collection/delta") throw LanTransferException("请在电脑上允许这台手机同步曲库")
                     if (path.startsWith("/api/offline-playlists"))
                         throw LanTransferException("请检查电脑上的歌单共享和保存权限")
                     throw accessDenied(connection)
                 }
+                404 -> if (path == "/api/collection/delta") throw LanTransferException("请更新电脑端并开启曲库同步")
+                    else throw LanTransferException("电脑上找不到此内容，请刷新后重试")
+                409 -> if (path.startsWith("/api/handoff/")) throw LanTransferException("电脑队列已变更或为空，请重新预览")
+                    else throw LanTransferException("电脑上的内容已变更，请刷新后重试")
                 429 -> throw LanTransferException("电脑正忙，请稍后重试", stopBatch = true)
                 else -> throw LanTransferException("电脑端请求失败（HTTP $status）")
             }

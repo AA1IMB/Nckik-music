@@ -28,6 +28,9 @@ internal class QqMusicQrPush(private val qrId: String) {
     private val scope = CoroutineScope(Dispatchers.IO)
     private val tcp = Socket()
     private val ready = CompletableDeferred<Boolean>()
+    private val updates = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    @Volatile private var stream: OutputStream? = null
+    @Volatile private var lastReply = 0L
     private val random = SecureRandom()
     private val topic = "management.qrcode_login/$qrId"
     private var pending = byteArrayOf()
@@ -50,6 +53,7 @@ internal class QqMusicQrPush(private val qrId: String) {
                     val input = DataInputStream(BufferedInputStream(tls.inputStream))
                     val output = tls.outputStream
                     upgrade(input, output)
+                    stream = output
                     send(output, 2, connectPacket())
                     val heartbeat = launch {
                         try {
@@ -73,11 +77,36 @@ internal class QqMusicQrPush(private val qrId: String) {
                 // 对话框会提示刷新二维码，连接错误不包含登录令牌。
             } finally {
                 disconnected = true
+                stream = null
+                updates.trySend(Unit)
                 ready.complete(false)
                 runCatching { tcp.close() }
             }
         }
         return ready.await()
+    }
+
+    suspend fun awaitUpdate() {
+        kotlinx.coroutines.withTimeoutOrNull(1_800) { updates.receive() }
+    }
+
+    // 切回应用后立即检查推送链路。后台冻结的连接可能尚未收到断开事件。
+    fun checkConnection() {
+        updates.trySend(Unit)
+        val output = stream ?: return
+        if (confirmation != null) return
+        val before = lastReply
+        scope.launch {
+            try {
+                send(output, 2, mqttPacket(0xc0, byteArrayOf()))
+            } catch (_: IOException) {
+                runCatching { tcp.close() }
+            }
+        }
+        scope.launch {
+            delay(6_000)
+            if (lastReply == before && confirmation == null) runCatching { tcp.close() }
+        }
     }
 
     fun close() {
@@ -173,6 +202,7 @@ internal class QqMusicQrPush(private val qrId: String) {
     }
 
     private fun handleMqtt(type: Int, body: ByteArray, output: OutputStream) {
+        lastReply++
         when (type and 0xf0) {
             0x20 -> {
                 if (body.getOrNull(1)?.toInt() != 0) throw IOException("QQ 音乐 MQTT 握手失败")
@@ -197,6 +227,7 @@ internal class QqMusicQrPush(private val qrId: String) {
                 val cookies = json["cookies"] as? JsonObject
                 if (cookies != null && confirmation == null) confirmation = cookies
                 else if (json["userNick"] is JsonPrimitive || "appName" in json) scanned = json
+                updates.trySend(Unit)
             }
             0xe0 -> throw IOException("QQ 音乐 MQTT 连接已关闭")
         }

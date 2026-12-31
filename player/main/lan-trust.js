@@ -44,21 +44,24 @@ async function openTrust(directory, storage) {
   }
   return {
     pin, tls: { key: data.key, cert: data.cert, minVersion: 'TLSv1.2' },
-    list: () => data.devices.map(({ id, name, savedAt, offline }) => ({ id, name, savedAt, offline })),
+    list: () => data.devices.map(({ id, name, savedAt, offline, collection }) => ({ id, name, savedAt, offline, collection: collection === true })),
     identify(token) {
       if (!token || token.length !== 43) return;
       const hash = digest(token);
       return data.devices.find(d => d.hash === hash);
     },
-    issue(name, offline) {
+    issue(name, offline, collection) {
       if (data.devices.length >= 32) throw Error('已达设备上限');
       const token = crypto.randomBytes(32).toString('base64url');
       replace([...data.devices, { id: crypto.randomUUID(), name: name.slice(0, 48) || '安卓设备',
-        hash: digest(token), offline: offline === true, savedAt: Date.now() }]);
+        hash: digest(token), collection: collection === true, offline: offline === true, savedAt: Date.now() }]);
       return token;
     },
     allow(id, enabled) {
       replace(data.devices.map(d => d.id === id ? { ...d, offline: enabled === true } : d));
+    },
+    allowCollection(id, enabled) {
+      replace(data.devices.map(d => d.id === id ? { ...d, collection: enabled === true } : d));
     },
     revoke(id) { replace(data.devices.filter(d => d.id !== id)); }
   };

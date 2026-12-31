@@ -87,7 +87,9 @@ class OfflineMusicTest {
             exchange.responseHeader("ETag", info.etag)
             exchange.responseHeader("Content-Range", "bytes 100-${audio.lastIndex}/${audio.size}")
             exchange.sendResponseHeaders(206, (audio.size - offset).toLong())
-            exchange.responseBody.use { it.write(audio, offset, audio.size - offset) }
+            // 错位分段应在读取响应头后立即断开。服务端不再向已关闭的连接写入。
+            if (offset == 100) exchange.responseBody.use { it.write(audio, offset, audio.size - offset) }
+            else exchange.close()
         }
         server.start()
         try {

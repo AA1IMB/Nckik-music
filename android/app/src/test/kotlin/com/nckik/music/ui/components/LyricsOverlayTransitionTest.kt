@@ -55,7 +55,7 @@ class LyricsOverlayTransitionTest {
     fun exitingLineFreezesLastDrawEvenBeforeSelectionRecomposes() {
         val line = Lyrics.Line(0.0, "一二三四五六七八")
         val clock = LyricClock(LyricTimeline(listOf(line, Lyrics.Line(1.0, "下一行")), 0.0), .90)
-        val wipe = LyricWipe(line)
+        val wipe = LyricWipe(line, wholeLineLrc = false)
         val oldSnapshot = wipe.drawProgress(clock.positionFor(0), 1.0)
         clock.update(.951, playing = true)
         val rendered = wipe.drawProgress(clock.positionFor(0), 1.0)

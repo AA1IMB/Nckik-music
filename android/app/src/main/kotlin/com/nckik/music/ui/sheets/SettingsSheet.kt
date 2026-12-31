@@ -100,8 +100,6 @@ import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.storage.isValidGatewayUrl
 import com.nckik.music.ui.AppUpdateUiState
 import com.nckik.music.ui.MainViewModel
-import com.nckik.music.audio.AudioPathSnapshot
-import com.nckik.music.audio.UsbDacInfo
 import com.nckik.music.audio.UsbExclusiveMode
 import com.nckik.music.storage.StreamCacheLimit
 import com.nckik.music.storage.formatStorageBytes
@@ -116,6 +114,7 @@ import com.nckik.music.ui.components.GlassSection
 import com.nckik.music.ui.components.GlassSheetHeader
 import com.nckik.music.ui.components.GlassSlider
 import com.nckik.music.ui.components.GlassSwitch
+import com.nckik.music.ui.components.GlassDialog
 import com.nckik.music.ui.components.GlassTextButton
 import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.components.glassSurface
@@ -175,15 +174,12 @@ private enum class Category(val label: String, val icon: ImageVector) {
 @OptIn(ExperimentalMaterial3Api::class)
 fun SettingsSheet(
     coverAccent: String?,
-    onResetRadio: () -> Unit,
+    onResetRadio: (MusicSourceId) -> Unit,
     progress: com.nckik.music.audio.LoudnessScanProgress,
     scanGain: (Boolean) -> Unit,
     cancelGain: () -> Unit,
     onOpenPeq: () -> Unit,
     peqName: String,
-    audioPath: AudioPathSnapshot,
-    usbDacInfo: UsbDacInfo?,
-    onRequestUsbPermission: () -> Unit,
     streamCacheBytes: Long,
     onClearStreamCache: () -> Unit,
     settings: AppSettingsState,
@@ -261,8 +257,7 @@ fun SettingsSheet(
                                 )
                             }
                             Category.Playback, Category.Audio, Category.Lyrics -> {
-                                PlaybackSettings(coverAccent, requireNotNull(category), onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
-                                if (category == Category.Audio) UsbSettings(settings, onUpdate, audioPath, usbDacInfo, onRequestUsbPermission)
+                                PlaybackSettings(coverAccent, requireNotNull(category), accounts.selectedSource(), onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
                             }
                             Category.Storage -> {
                                 StatsStorageSection(
@@ -732,33 +727,30 @@ private fun AccountSettings(
 }
 
 @Composable
-private fun UsbSettings(
-    settings: AppSettingsState,
-    onUpdate: ((AppSettingsState) -> AppSettingsState) -> Unit,
-    audioPath: AudioPathSnapshot,
-    usbDacInfo: UsbDacInfo?,
-    onRequestUsbPermission: () -> Unit,
-) {
-    val tokens = LocalNckikTheme.current
-    GlassSection("USB 独占输出") {
-        GlassChoiceRow("输出模式", settings.usbExclusive.id, UsbExclusiveMode.entries.map { it.id to it.label }, columns = 2) { id ->
-            onUpdate { it.copy(usbExclusiveMode = id) }
+private fun BackgroundPlaybackSettings() {
+    val context = LocalContext.current
+    fun hint(): String {
+        val restricted = Build.VERSION.SDK_INT >= 28 &&
+            context.getSystemService(android.app.ActivityManager::class.java)?.isBackgroundRestricted == true
+        val exempt = context.getSystemService(android.os.PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName) == true
+        return when {
+            restricted -> "系统限制了后台运行。请在应用信息中允许后台活动。"
+            exempt -> "已关闭系统电池优化。若仍有断音，请检查手机的后台管理设置。"
+            else -> "锁屏后断音？可在应用信息的电池设置中允许后台运行，这会增加耗电。"
         }
-        Text("自动模式优先使用系统位完美输出，不支持时尝试已授权的用户态独占。独占时跳过 ReplayGain，拔出 DAC 后暂停播放。",
-            style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
-            Text(usbDacInfo?.displayName ?: "未检测到 USB DAC", Modifier.weight(1f))
-            if (usbDacInfo?.supportsOfficialBitPerfect == true) GlassBadge("位完美", tinted = true)
-            if (usbDacInfo?.supportsUserSpaceUac == true) {
-                GlassBadge(if (usbDacInfo.hasUsbPermission) "UAC 已授权" else "UAC", tinted = true)
-            }
-        }
-        if (usbDacInfo?.supportsUserSpaceUac == true && !usbDacInfo.hasUsbPermission) {
-            ActionRow("授权 USB DAC 独占访问", NckikIcons.OutputDevice, onRequestUsbPermission)
-        }
-        Text(audioPath.engineKind.label + if (audioPath.bitPerfect) " · 位完美" else " · 非位完美",
-            style = MaterialTheme.typography.bodySmall, color = tokens.acInk)
     }
+    var summary by remember { mutableStateOf(hint()) }
+    val details = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        summary = hint()
+    }
+    ActionRow("后台播放设置", NckikIcons.OutputDevice, onClick = {
+        try {
+            details.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            summary = "请在系统设置中找到本应用，检查后台运行权限。"
+        }
+    }, summary = summary)
 }
 
 @Composable
@@ -786,7 +778,8 @@ internal fun DeviceProfileSettings(settings: AppSettingsState, onUpdate: ((AppSe
 private fun PlaybackSettings(
     coverAccent: String?,
     page: Category,
-    onResetRadio: () -> Unit,
+    activeSource: MusicSourceId,
+    onResetRadio: (MusicSourceId) -> Unit,
     progress: com.nckik.music.audio.LoudnessScanProgress,
     scanGain: (Boolean) -> Unit,
     cancelGain: () -> Unit,
@@ -817,7 +810,15 @@ private fun PlaybackSettings(
                 }
                 Text("下次选曲时生效。相似歌曲优先选同歌手或同专辑的歌。", style = MaterialTheme.typography.bodySmall,
                     color = LocalNckikTheme.current.ctl)
-                GlassTextButton(onResetRadio) { Text("重置已播记录") }
+                val source = MusicSourceId.entries.firstOrNull { it.id == settings.radioSource } ?: activeSource
+                var confirm by remember(source) { mutableStateOf(false) }
+                GlassTextButton({ confirm = true }) { Text("重置${source.label}的已播记录") }
+                if (confirm) GlassDialog(onDismissRequest = { confirm = false },
+                    title = { Text("重置${source.label}的已播记录？") },
+                    text = { Text("电台可再次推荐这个音源里听过的歌。其他音源、听歌统计和「不感兴趣」记录会保留。") },
+                    confirmButton = { GlassTextButton(onClick = { confirm = false; onResetRadio(source) }) { Text("重置记录") } },
+                    dismissButton = { GlassTextButton(onClick = { confirm = false }) { Text("取消") } })
+
             }
         }
         GlassSection("在线播放") {
@@ -834,7 +835,8 @@ private fun PlaybackSettings(
                 style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl,
             )
         }
-        GlassSection("系统通知") {
+        GlassSection("后台与通知") {
+            BackgroundPlaybackSettings()
             SwitchRow("实时播放通知", settings.liveUpdatesEnabled) { value ->
                 onUpdate { it.copy(liveUpdatesEnabled = value) }
             }
@@ -851,6 +853,9 @@ private fun PlaybackSettings(
     if (page == Category.Audio) {
         DeviceProfileSettings(settings, onUpdate)
         GlassSection("声音与回放") {
+            SwitchRow("USB 独占", settings.usbExclusive != UsbExclusiveMode.Off) { enabled ->
+                onUpdate { it.withUsbExclusive(enabled) }
+            }
             ActionRow("均衡器", NckikIcons.MusicNote, onOpenPeq,
                 summary = if (settings.peq.enabled) peqName else "已关闭")
             GlassChoiceRow("ReplayGain", settings.replayGain, listOf("off" to "关闭", "track" to "曲目", "album" to "专辑")) { gain ->
@@ -914,7 +919,10 @@ private fun PlaybackSettings(
                 onUpdate { it.copy(lyricSpacing = value.toInt()) }
             }
         }
-        GlassSection("填充颜色") {
+        GlassSection("歌词填充") {
+            SwitchRow("无逐字时间时整句点亮", settings.wholeLineLrc) { enabled ->
+                onUpdate { it.copy(wholeLineLrc = enabled) }
+            }
             val fromCover = settings.lyricFill == "cover"
             var manualFill by rememberSaveable { mutableStateOf("") }
             val ink = LocalNckikTheme.current.fg

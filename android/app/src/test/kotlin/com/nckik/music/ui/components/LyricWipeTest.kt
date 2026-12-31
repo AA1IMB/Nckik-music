@@ -7,11 +7,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricWipeTest {
+    @Test fun plainLrcStaysLitOnClockCorrectionsAndWordTimingStillWins() {
+        val lines = Lyrics.buildLyrics(Lyrics.Source(text = "[00:01.00]测试句子\n[00:05.00]下一句"))
+        val full = LyricWipe(lines.first())
+        assertTrue(full.wholeLine)
+        listOf(1.0, 2.0, 1.98, null, 3.0).forEach { assertEquals(4f, full.drawProgress(it, 5.0), 0f) }
+        assertTrue(LyricWipe(lines.first(), false).drawProgress(1.2, 5.0) < 4f)
+        val timed = Lyrics.buildLyrics(Lyrics.Source(text = "[00:01.00]<00:01.00>测试<00:03.00>句子"))
+        assertTrue(!LyricWipe(timed.first()).wholeLine)
+    }
+
     @Test
     fun emptyAndPlainLinesClampAtBothEnds() {
         assertEquals(0f, LyricWipe(Lyrics.Line(0.0, "")).drawProgress(7.0, 10.0), 0f)
         assertNull(lyricMaskOffset("", 0f))
-        val wipe = LyricWipe(Lyrics.Line(1.0, "春夏秋冬"))
+        val wipe = LyricWipe(Lyrics.Line(1.0, "春夏秋冬"), wholeLineLrc = false)
         assertEquals(0f, wipe.drawProgress(.9, 5.0), 0f)
         assertEquals(0f, wipe.drawProgress(1.0, 5.0), 0f)
         assertEquals(2f, wipe.drawProgress(3.0, 5.0), 0f)

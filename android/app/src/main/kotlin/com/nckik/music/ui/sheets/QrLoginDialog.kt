@@ -27,11 +27,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +44,6 @@ import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.nckik.music.sources.QrLoginSession
-import com.nckik.music.sources.QrPollResult
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.components.GlassDialog
@@ -53,7 +52,6 @@ import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikSpacing
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -66,20 +64,35 @@ internal fun QrLoginDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dismiss by rememberUpdatedState(onDismiss)
-    val waiting = when (source) {
-        MusicSourceId.QQ -> "请使用 QQ 音乐 App 扫码登录"
-        MusicSourceId.BILIBILI -> "请使用哔哩哔哩 App 扫码登录"
-        else -> "请使用网易云音乐 App 扫码登录"
-    }
-    var revision by remember(source) { mutableIntStateOf(0) }
-    var bitmap by remember(source, revision) { mutableStateOf<Bitmap?>(null) }
-    var status by remember(source, revision) { mutableStateOf("正在获取二维码…") }
-    var galleryStatus by remember(source, revision) { mutableStateOf("") }
-    var loading by remember(source, revision) { mutableStateOf(true) }
+    val login = viewModel.qrLogin
+    val current by login.state.collectAsState()
+    val state = current.takeIf { it.source == source }
+    val code = state?.code
+    val close = { login.close(); onDismiss() }
+    var bitmap by remember(code) { mutableStateOf<Bitmap?>(null) }
+    var galleryStatus by remember(code) { mutableStateOf("") }
     var saving by remember(source) { mutableStateOf(false) }
-    var expired by remember(source, revision) { mutableStateOf(false) }
+    var invalid by remember(code) { mutableStateOf(false) }
+    val expired = state?.expired == true || invalid
+    val loading = bitmap == null && !expired
+    val status = if (invalid) "无法读取二维码，请刷新" else state?.message ?: "正在获取二维码…"
 
+    LaunchedEffect(source) { login.open(source) }
+    LaunchedEffect(code) {
+        if (code != null) {
+            bitmap = withContext(Dispatchers.Default) { renderQr(code) }
+            invalid = bitmap == null
+        }
+    }
+    LaunchedEffect(state?.done) { if (state?.done == true) close() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, login) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) login.resume()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     val save: () -> Unit = {
         bitmap?.let { image ->
             saving = true
@@ -94,48 +107,8 @@ internal fun QrLoginDialog(
         if (granted) save() else galleryStatus = "请允许访问相册后重试"
     }
 
-    LaunchedEffect(source, revision) {
-        val result = viewModel.sourceRegistry.startQrLogin(source)
-        val session = result.data
-        try {
-            val image = session?.let { withContext(Dispatchers.Default) { renderQr(it) } }
-            loading = false
-            if (session == null || image == null) {
-                status = result.message.ifBlank { "无法读取二维码，请刷新" }
-                return@LaunchedEffect
-            }
-            bitmap = image
-            status = waiting
-            while (true) {
-                delay(1_800)
-                when (val polled = viewModel.pollSourceQrLogin(session)) {
-                    QrPollResult.Waiting -> status = waiting
-                    QrPollResult.Scanned -> status = "已扫码，请在手机端确认"
-                    QrPollResult.Expired -> {
-                        expired = true
-                        status = "二维码已过期，请刷新"
-                        break
-                    }
-                    is QrPollResult.Authorized -> {
-                        dismiss()
-                        break
-                    }
-                    is QrPollResult.Failed -> {
-                        status = polled.message
-                        if (!polled.retryable) {
-                            expired = true
-                            break
-                        }
-                    }
-                }
-            }
-        } finally {
-            session?.close()
-        }
-    }
-
     GlassDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = close,
         title = { Text("${source.label}扫码登录") },
         text = {
             Column(
@@ -168,13 +141,13 @@ internal fun QrLoginDialog(
                     },
                     enabled = bitmap != null && !expired && !saving,
                 ) { Text(if (saving) "正在保存…" else "保存到相册") }
-                if (onWebLogin != null) GlassTextButton(onClick = onWebLogin) { Text("改用网页登录") }
+                if (onWebLogin != null) GlassTextButton(onClick = { login.close(); onWebLogin() }) { Text("改用网页登录") }
             }
         },
         confirmButton = {
-            GlassTextButton(onClick = { revision++ }, enabled = !loading && !saving) { Text("刷新二维码") }
+            GlassTextButton(onClick = { login.open(source, refresh = true) }, enabled = !loading && !saving) { Text("刷新二维码") }
         },
-        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { GlassTextButton(onClick = close) { Text("关闭") } },
     )
 }
 

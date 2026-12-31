@@ -28,7 +28,7 @@ class LyricClockTest {
 
     @Test
     fun offsetChangeCanReverseHighlightInsideTheJitterWindow() {
-        val wipe = LyricWipe(lines.first())
+        val wipe = LyricWipe(lines.first(), wholeLineLrc = false)
         val before = LyricClock(timeline, 5.0)
         assertEquals(1.5f, wipe.drawProgress(before.positionFor(0), 10.0), 1e-6f)
         val after = LyricClock(timeline, 5.0, lyricOffsetSec = -.1)
@@ -62,7 +62,7 @@ class LyricClockTest {
     @Test
     fun frameSamplesAdvanceWithoutWaitingForTheNextTicker() {
         val clock = LyricClock(timeline, 2.0)
-        val wipe = LyricWipe(lines.first())
+        val wipe = LyricWipe(lines.first(), wholeLineLrc = false)
         for (i in 0..6) {
             val frame = 2.0 + i * .008
             clock.update(frame, playing = true)

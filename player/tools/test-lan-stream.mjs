@@ -37,7 +37,7 @@ async function setup(t, allowOffline = false) {
   const state = {
     playing: false, positionSec: 1.25, durationSec: 67.25, volume: 0.8, muted: false, playMode: 'list',
     exclusive: true, bitPerfect: true, audioPath: secret, track: tracks[0], queueIndex: 0, queueLength: 2,
-    queuePreview: [tracks[0], online[0]], filePath
+    queuePreview: [tracks[0], online[0]], filePath, revision: 'r1'
   };
   const server = createLanStreamServer({
     allowLoopback: true, appVersion: '2.2.0', getLibrary: async () => tracks,
@@ -49,15 +49,23 @@ async function setup(t, allowOffline = false) {
     getPlayerState: () => state,
     runRemoteCommand(payload) {
       commands.push(payload);
+      if (payload.command === 'pauseHandoff') return payload.revision === state.revision;
       state.playing = true;
     },
-    exportHandoff: () => ({
+    exportHandoff: options => options?.preview ? {
+      offset: 0, total: 5, revision: state.revision, currentIndex: 3, playing: true, positionSec: 2,
+      items: [{ private: true }, { id: tracks[0].path }, { id: tracks[2].path }, { id: online[0] }, { id: online[0] }]
+    } : ({
       exportedAt: 123, currentIndex: 1, playing: true, positionSec: 7.25,
       items: [tracks[0], tracks[1].path, ...online, {
         id: online[0], title: '歌名', source: 'ne', coverUrl: 'https://example.org/cover.jpg', startSec: 2, endSec: 19
       }]
     }),
-    applyHandoff: payload => received.push(payload)
+    applyHandoff: payload => {
+      if (payload.revision && payload.revision !== state.revision) return { applied: false };
+      received.push(payload);
+      return { applied: true, started: payload.playing };
+    }
   });
   t.after(() => server.stop());
   const details = await server.start({ host, allowOffline });
@@ -291,7 +299,7 @@ test('只允许本机私网地址或显式启用的回环地址，配对页支�
   const info = await json('/api/info');
   assert.deepEqual(info, {
     ok: true, schema: 'nckik-lan-link', version: 1, appVersion: '2.2.0',
-    deviceName: details.deviceName, capabilities: ['stream', 'remote', 'handoff'], trackCount: 3
+    deviceName: details.deviceName, capabilities: ['stream', 'remote', 'handoff', 'handoff-preview'], trackCount: 3
   });
   assert.deepEqual(await (await fetch(url, { headers: { Accept: 'application/json' } })).json(), info);
 });
@@ -403,7 +411,7 @@ test('遥控只接受白名单参数，并返回执行后的状态', async t => 
   const { state } = await json('/api/remote/state');
   assert.equal(state.playing, false);
   assert.equal(state.track.id, id);
-  assert.equal(state.queuePreview[0].id, id);
+  assert.equal(Object.hasOwn(state, 'queuePreview'), false);
   for (const body of [{ command: '删除' }, { command: 'pause', path: secret }, { command: 'volume', value: 2 },
     { command: 'seek', positionSec: -1 }, { command: 'playIndex', index: 1.5 }, { command: 'playTrackId', trackId: secret },
     { command: 'insertNext', trackId: 'lan:' + '0'.repeat(24) }, null]) await post(path, body, 400);
@@ -464,4 +472,36 @@ test('手动停止后清除配对信息并拒绝连接', async t => {
   assert.equal(server.status().running, false);
   assert.equal(server.status().pairUrl, '');
   await assert.rejects(fetch(url), error => error.cause?.code === 'ECONNREFUSED');
+});
+
+test('接力预览只列可用曲目，保留重复行和真实游标，普通遥控不携带队列', async t => {
+  const { post, received, id } = await setup(t);
+  const path = '/api/handoff/preview';
+  const { review } = await post(path, { op: 'export' });
+  assert.deepEqual(review.skipped, [{ index: 0, reason: 'private' }, { index: 2, reason: 'missing' }]);
+  assert.equal(review.sourceIndex, 3);
+  assert.equal(review.payload.currentIndex, 1);
+  assert.deepEqual(review.payload.items.map(t => t.id), [id, online[0], online[0]]);
+  const other = 'lan:' + '0'.repeat(24);
+  const checked = await post(path, { op: 'check', ids: [id, other, other] });
+  assert.deepEqual(checked.missing, [other]);
+  await post(path, { op: 'check', ids: ['nd:private'] }, 400);
+  await post(path, { op: 'check', ids: Array(501).fill(id) }, 400);
+  await post(path, { op: 'pause' }, 400);
+  assert.equal((await post(path, { op: 'pause', revision: 'expired' })).paused, false);
+  assert.equal((await post(path, { op: 'pause', revision: checked.revision })).paused, true);
+  assert.equal(received.length, 0);
+  await post('/api/handoff/receive', { ...review.payload, revision: 'expired' }, 409);
+  assert.equal(received.length, 0);
+  const result = await post('/api/handoff/receive', { ...review.payload, revision: checked.revision });
+  assert.equal(result.started, true);
+  assert.equal(received.length, 1);
+});
+
+test('预览后本地文件消失，拒绝旧请求，不替换接收队列', async t => {
+  const { post, tracks, received } = await setup(t);
+  const { review } = await post('/api/handoff/preview', { op: 'export' });
+  await rm(tracks[0].audioFile);
+  await post('/api/handoff/receive', { ...review.payload, revision: review.revision }, 409);
+  assert.equal(received.length, 0);
 });

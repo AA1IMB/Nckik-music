@@ -222,14 +222,13 @@ function publicTrack(item, tracks) {
 
 function playerState(state, tracks) {
   const { playing, positionSec, durationSec, volume, muted, playMode, exclusive, bitPerfect, audioPath,
-    track, queueIndex, queueLength, queuePreview } = state;
+    track, queueIndex, queueLength } = state;
   return {
     playing: !!playing, positionSec: seconds(positionSec) ? positionSec : 0,
     durationSec: seconds(durationSec) ? durationSec : 0, volume: seconds(volume) ? Math.min(1, volume) : 0,
     muted: !!muted, playMode: index(playMode) ? playMode : text(playMode), exclusive: !!exclusive,
     bitPerfect: !!bitPerfect, audioPath: text(audioPath), track: publicTrack(track, tracks),
-    queueIndex: index(queueIndex) ? queueIndex : -1, queueLength: index(queueLength) ? queueLength : 0,
-    queuePreview: Array.isArray(queuePreview) ? queuePreview.map(item => publicTrack(item, tracks)) : []
+    queueIndex: index(queueIndex) ? queueIndex : -1, queueLength: index(queueLength) ? queueLength : 0
   };
 }
 
@@ -271,6 +270,43 @@ function handoffPayload(body, tracks, receive) {
     schema: 'nckik-handoff', version: 1, exportedAt: index(exportedAt) ? exportedAt : text(exportedAt) || Date.now(),
     playing: !!playing, positionSec, currentIndex, items: queue
   };
+}
+
+// 只有用户主动预览接力时才检查队列。限制文件并发，避免大歌单阻塞正在播放的音频。
+async function missingFiles(ids, tracks) {
+  const missing = new Set(), unique = [...new Set(ids)];
+  let i = 0;
+  async function checkNext() {
+    while (i < unique.length) {
+      const id = unique[i++], track = tracks.get(id);
+      if (!track || !await fs.promises.stat(track.audioFile || track.path).then(s => s.isFile(), () => false)) {
+        missing.add(id);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, unique.length) }, checkNext));
+  return missing;
+}
+
+async function handoffPreview(snapshot, tracks) {
+  const { items, currentIndex, offset, total, revision, positionSec, playing } = snapshot;
+  if (!Array.isArray(items) || !index(total) || !index(offset) || offset + items.length > total ||
+      items.length !== Math.min(total, 500) || !revision || !index(currentIndex) || currentIndex >= items.length) return null;
+  const rows = items.map(item => publicTrack(item, tracks));
+  const missing = await missingFiles(rows.map(row => row?.id).filter(id => LAN_ID.test(id)), tracks);
+  const skipped = [], queue = [];
+  let selected = -1;
+  for (const [i, row] of rows.entries()) {
+    if (!row || missing.has(row.id)) {
+      skipped.push({ index: offset + i, reason: items[i]?.private === true ? 'private' : 'missing' });
+      continue;
+    }
+    if (i === currentIndex) selected = queue.length;
+    queue.push(row);
+  }
+  return { revision, total, offset, sourceIndex: offset + currentIndex, skipped,
+    payload: { schema: 'nckik-handoff', version: 1, playing: !!playing, positionSec: seconds(positionSec) ? positionSec : 0,
+      currentIndex: selected, items: queue } };
 }
 
 async function readBody(req, res, maxKiB) {
@@ -358,7 +394,7 @@ async function streamFile(req, res, track, media) {
 
 function createLanStreamServer({
   getLibrary, getPlaylists, getPlayerState, runRemoteCommand, exportHandoff, applyHandoff, getTrackMedia,
-  appVersion, syncStats, syncCollection, openTrust, allowLoopback = false
+  appVersion, syncStats, syncCollection, collectionSession, openTrust, allowLoopback = false
 }) {
   const deviceName = text(os.hostname());
   let active = null;
@@ -371,7 +407,7 @@ function createLanStreamServer({
       transfer: active?.transfer ? { ...active.transfer, rateMiB: transferLimit(active) } : null,
       ...(active?.trust && active.secret && Date.now() >= active.expires
         ? { pairUrl: '', qrSvg: '', expired: true } : {}),
-      trustedDevices: active?.trust?.list() || []
+      trustedDevices: (active?.trust?.list() || []).map(d => ({ ...d, sync: collectionSession?.status(d.id) }))
     };
   }
 
@@ -400,9 +436,36 @@ function createLanStreamServer({
     return status();
   }
 
+  function allowCollectionDevice({ id, enabled }) {
+    if (!active?.trust) throw Error('请先开启加密配对');
+    active.trust.allowCollection(id, enabled);
+    collectionSession?.reset(id);
+    return status();
+  }
+
+  async function reviewCollection({ id, action, ticket, choices, rows }) {
+    const session = active;
+    const device = session?.trust?.list().find(d => d.id === id);
+    if (!device || !session.details.allowCollection || !device.collection) throw Error('请先允许这台手机同步曲库');
+    const offline = device.offline && session.details.allowOffline;
+    const lists = !!(offline && session.details.sharePlaylists);
+    const current = () => active === session && session.details.allowCollection &&
+      session.trust.list().some(d => d.id === id && d.collection && (!offline || (d.offline && session.details.allowOffline)))
+      && (!lists || session.details.sharePlaylists);
+    if (action === 'restore') {
+      const paths = new Map();
+      if (offline) {
+        for (const [key, t] of await library(session)) if (canSave(t)) paths.set(t.path, key);
+      }
+      return collectionSession.restore(id, paths, lists, rows, current);
+    }
+    return collectionSession.review(id, action, ticket, choices, current);
+  }
+
   function revoke(id) {
     if (!active?.trust) throw Error('请先开启加密配对');
     active.trust.revoke(id);
+    void collectionSession?.forget(id).catch(() => {});
     for (const [socket, device] of active.authorized) if (device.id === id) socket.destroy();
     return status();
   }
@@ -429,6 +492,7 @@ function createLanStreamServer({
   function closeSession(session, response) {
     if (session !== active) return;
     active = null;
+    collectionSession?.reset();
     const socket = response?.req.socket;
     if (socket) response.once('finish', () => socket.destroySoon());
     session.unpublish?.();
@@ -476,11 +540,11 @@ function createLanStreamServer({
       if (secret !== session.secret || Date.now() >= session.expires) return reject(res, 403, '配对码已过期');
       session.secret = null;
       session.details.qrSvg = session.details.pairUrl = '';
-      return respond(res, 200, { ok: true, token: session.trust.issue(text(body?.name), session.details.allowOffline) });
+      return respond(res, 200, { ok: true, token: session.trust.issue(text(body?.name), session.details.allowOffline, session.details.allowCollection) });
     }
     if (device) {
+      if (!session.authorized.has(req.socket)) req.socket.once('close', () => session.authorized.delete(req.socket));
       session.authorized.set(req.socket, device);
-      req.socket.once('close', () => session.authorized.delete(req.socket));
     } else if (session.trust) {
       return reject(res, 403, '设备未授权');
     } else if (!tokenMatches(bearer?.[1], secret) && !tokenMatches(url.searchParams.get('token'), secret)) {
@@ -505,21 +569,48 @@ function createLanStreamServer({
     }
     const command = pathname === '/api/remote/command';
     const receive = pathname === '/api/handoff/receive';
+    const preview = pathname === '/api/handoff/preview' && exportHandoff && getPlayerState;
     const stats = pathname === '/api/stats/sync' && session.details.allowStats;
-    const collection = pathname === '/api/collection/sync' && session.details.allowCollection;
-    const post = req.method === 'POST' && (command || receive || stats || collection);
+    const permitted = session.details.allowCollection && (!device || device.collection === true);
+    const collection = pathname === '/api/collection/sync' && permitted;
+    const delta = pathname === '/api/collection/delta' && collectionSession;
+    if (delta && (!device || !permitted)) return reject(res, 403, '请在电脑上允许这台手机同步曲库');
+    const post = req.method === 'POST' && (command || receive || preview || stats || collection || delta);
     const mediaRoute = /^\/api\/(stream|cover|lyrics|manifest|download|album)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
     const playlist = /^\/api\/offline-playlists(?:\/([a-f0-9]{24}))?$/.exec(pathname);
     const read = get && (playlist || ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname));
     if (!read && !post && !(mediaRoute && (get || (req.method === 'HEAD' && mediaRoute[1] === 'stream')))) {
       return reject(res, 404, '端点不存在');
     }
-    const body = post ? await readBody(req, res, collection ? 8192 : stats ? 32768 : command ? 64 : 512) : null;
+    const body = post ? await readBody(req, res, collection || delta ? 8192 : stats ? 32768 : command ? 64 : 512) : null;
     if (res.writableEnded || !valid()) return;
+    if (delta) {
+      const copies = body?.copies ?? [];
+      if (!Array.isArray(copies) || copies.length > 20000 || !copies.every(k => typeof k === 'string' && LAN_ID.test(k))) {
+        return reject(res, 400, '离线曲目列表无效');
+      }
+      const paths = new Map(), wanted = new Set(copies);
+      const share = device.offline && session.details.allowOffline;
+      const lists = !!(share && session.details.sharePlaylists);
+      if (share && wanted.size) {
+        for (const [k, t] of await library(session)) if (wanted.has(k) && canSave(t)) paths.set(t.path, k);
+      }
+      const current = () => valid() && session.trust.identify(bearer[1])?.collection === true &&
+        (!share || (session.trust.identify(bearer[1])?.offline && session.details.allowOffline)) &&
+        (!lists || session.details.sharePlaylists);
+      const result = await collectionSession.exchange(device.id, body, { valid: current, paths, lists });
+      if (current()) respond(res, 200, { ok: true, ...result });
+      else if (!res.writableEnded) reject(res, 403, '授权已变更');
+      return;
+    }
     if (collection) {
       if (body?.version !== 1 || !Array.isArray(body.favorites) || !Array.isArray(body.playlists)
           || body.playlists.length > 100 || !Array.isArray(body.played)) return reject(res, 400, '曲库格式无效');
-      const merged = await syncCollection(body);
+      const merge = () => {
+        if (!valid() || (device && !session.trust.identify(bearer[1])?.collection)) throw Error('授权已变更');
+        return syncCollection(body);
+      };
+      const merged = await (collectionSession ? collectionSession.legacy(merge) : merge());
       if (valid()) respond(res, 200, { ok: true, collection: merged });
       return;
     }
@@ -547,7 +638,7 @@ function createLanStreamServer({
     if (pathname === '/pair' || pathname === '/api/info') {
       const info = {
         ok: true, schema: 'nckik-lan-link', version: 1, appVersion: text(appVersion), deviceName,
-        capabilities: ['stream', 'remote', 'handoff', ...(offline ? ['offline'] : []), ...(session.details.allowStats ? ['stats'] : []), ...(session.details.allowCollection ? ['collection'] : [])], trackCount: tracks.size
+        capabilities: ['stream', 'remote', 'handoff', ...(exportHandoff && getPlayerState ? ['handoff-preview'] : []), ...(offline ? ['offline'] : []), ...(session.details.allowStats ? ['stats'] : []), ...(permitted ? ['collection'] : []), ...(permitted && device && collectionSession ? ['collection-v2'] : [])], trackCount: tracks.size
       };
       const wantsJson = req.headers.accept?.split(',').some(type => type.split(';')[0].trim() === 'application/json');
       if (pathname === '/api/info' || wantsJson) return respond(res, 200, info, { Vary: 'Accept' });
@@ -607,12 +698,43 @@ function createLanStreamServer({
       const state = playerState(await getPlayerState(), tracks);
       return respond(res, 200, { ok: true, state });
     }
+    if (preview) {
+      if (body?.op === 'export') {
+        const result = await handoffPreview(await exportHandoff({ preview: true }), tracks);
+        if (!valid()) return;
+        return result ? respond(res, 200, { ok: true, review: result }) : reject(res, 409, '电脑没有正在播放的队列');
+      }
+      if (body?.op === 'check' && Array.isArray(body.ids) && body.ids.length <= 500 &&
+          body.ids.every(id => typeof id === 'string' && LAN_ID.test(id))) {
+        const missing = [...await missingFiles(body.ids, tracks)];
+        const { revision } = await getPlayerState();
+        if (valid()) respond(res, 200, { ok: true, revision, missing });
+        return;
+      }
+      if (body?.op === 'pause' && typeof body.revision === 'string' && body.revision.length > 0 &&
+          body.revision.length <= 100) {
+        const paused = await runRemoteCommand({ command: 'pauseHandoff', revision: body.revision });
+        if (valid()) respond(res, 200, { ok: true, paused: paused === true });
+        return;
+      }
+      return reject(res, 400, '接力预览参数无效');
+    }
     const handoff = handoffPayload(receive ? body : await exportHandoff(), tracks, receive);
     if (!handoff) return reject(res, 400, '播放接力数据无效');
     if (!receive) return respond(res, 200, { ok: true, handoff });
     const appliedCount = handoff.items.length;
+    if (Object.hasOwn(body, 'revision')) {
+      const ids = body.items.map(row => row?.id).filter(id => LAN_ID.test(id));
+      if (typeof body.revision !== 'string' || !body.revision || body.revision.length > 100 ||
+          (await missingFiles(ids, tracks)).size) return reject(res, 409, '曲目已变更，请重新预览');
+      if (!valid()) return;
+      const result = await applyHandoff({ ...handoff, revision: body.revision });
+      if (!valid()) return;
+      if (!result?.applied) return reject(res, 409, '播放队列已变更，请重新预览');
+      return respond(res, 200, { ok: true, appliedCount, started: result.started === true });
+    }
     await applyHandoff(handoff);
-    respond(res, 200, { ok: true, appliedCount });
+    if (valid()) respond(res, 200, { ok: true, appliedCount });
   }
 
   async function start({ host, secure = false, allowOffline = false, allowStats = false, allowCollection = false,
@@ -629,9 +751,13 @@ function createLanStreamServer({
     try {
       await library(session);
       checkActive();
-      const handle = (req, res) => request(session, req, res).catch(() => {
+      if (allowCollection && collectionSession) await collectionSession.load();
+      checkActive();
+      const handle = (req, res) => request(session, req, res).catch(error => {
         if (res.headersSent) res.destroy();
-        else if (!res.destroyed) reject(res, 500, '局域网串流请求失败');
+        else if (!res.destroyed && !res.writableEnded && error?.syncCode) {
+          respond(res, 200, { ok: true, syncError: error.syncCode });
+        } else if (!res.destroyed && !res.writableEnded) reject(res, 500, '局域网串流请求失败');
       });
       if (secure === true) {
         session.trust = await openTrust();
@@ -660,7 +786,7 @@ function createLanStreamServer({
       });
       checkActive();
       if (session.trust && host !== LOOPBACK) session.unpublish = require('./lan-trust').advertise(host, server.address().port, session.trust.pin);
-      session.details = { host, secure: !!session.trust, port: server.address().port, startedAt: Date.now(), allowOffline: allowOffline === true, allowStats: allowStats === true && !!syncStats, allowCollection: allowCollection === true && !!syncCollection };
+      session.details = { host, secure: !!session.trust, port: server.address().port, startedAt: Date.now(), allowOffline: allowOffline === true, allowStats: allowStats === true && !!syncStats, allowCollection: allowCollection === true && !!(syncCollection || collectionSession) };
       setTransfer({ rateMiB, sharePlaylists });
       return regenerateToken();
     } catch (error) {
@@ -669,7 +795,7 @@ function createLanStreamServer({
     }
   }
 
-  return { start, stop, status, regenerateToken, setOffline, setTransfer, revoke, allowDevice };
+  return { start, stop, status, regenerateToken, setOffline, setTransfer, revoke, allowDevice, allowCollectionDevice, reviewCollection };
 }
 
 module.exports = { createLanStreamServer };

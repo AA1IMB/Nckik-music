@@ -4,7 +4,7 @@
  * 结构：S.settings.playlist = [{ id, title, artist, duration }]
  *
  * id 复用全局唯一键（本地是绝对路径，网易云是 `ne:<id>`），和曲库去重、封面缓存
- * 用的是同一套键，所以同一首歌不会因为来源不同而出现两份。
+ * 用的是同一套键。同曲可以在队列中出现多次，每个位置都有独立的条目对象。
  *
  * 列表只描述「播哪些、按什么顺序播」，不复制曲目对象：播放时按 id 回曲库定位下标；
  * 不在曲库里的网易云曲目按 id 重建一条，交给 playNet（它本来就会「加入曲库并播放」）。
@@ -29,8 +29,14 @@ function plVisible() {
   if (!state.query) return list;
   const cached = state.filtered;
   if (cached && cached.version === plVersion && cached.query === state.query && cached.list === list) return cached.rows;
-  const rows = list.filter(t => [t.title, t.artist, t.album].some(s => s?.toLowerCase().includes(state.query)));
-  state.filtered = { version: plVersion, query: state.query, list, rows };
+  const rows = [], index = new Map();
+  list.forEach((t, i) => {
+    if ([t.title, t.artist, t.album].some(s => s?.toLowerCase().includes(state.query))) {
+      rows.push(t);
+      index.set(t, i);
+    }
+  });
+  state.filtered = { version: plVersion, query: state.query, list, rows, index };
   return rows;
 }
 
@@ -40,6 +46,7 @@ function plUpdateTools() {
     state.version = plVersion;
     state.list = list;
     state.selected.clear();
+    state.anchor = null;
     state.filtered = null;
   }
   if (state.undo && (state.undo.version !== plVersion || state.undo.list !== list)) state.undo = null;
@@ -47,27 +54,82 @@ function plUpdateTools() {
   $('#plBatch').hidden = PL.view !== 'list' || !state.edit;
   $('#plUndo').hidden = !state.undo;
   $('#plEdit').textContent = state.edit ? '完成' : '多选';
-  $('#plRemoveSelected').textContent = '移除 (' + state.selected.size + ')';
-  $('#plRemoveSelected').disabled = $('#plSaveList').disabled = !state.selected.size;
+  if (state.edit) $('#plCount').textContent = '已选 ' + state.selected.size + ' 首';
+  const movable = state.selected.size - Number(state.selected.has(S.q[S.i]?.item));
+  $('#plRemoveSelected').textContent = movable ? '移除 ' + movable + ' 首' : '移除';
+  $('#plRemoveSelected').disabled = !movable;
+  $('#plSaveList').disabled = !state.selected.size;
   $('#plDedup').disabled = state.edit || !!state.query;
+  $('#plBatchNext').disabled = !S.q[S.i] || !movable;
+  const visible = plVisible();
+  $('#plAll').disabled = !visible.length;
+  $('#plAll').textContent = visible.length && visible.every(t => state.selected.has(t)) ? '取消全选' : '全选';
 }
 
 function plBatchRemove(duplicates) {
-  const state = plBatchState, current = curTrack()?.path;
-  const before = plItems(), seen = new Set();
+  const state = plBatchState, current = S.q[S.i]?.item;
+  const before = plItems(), seen = new Set(current ? [current.id] : []);
   const after = before.filter(item => {
-    if (!duplicates) return item.id === current || !state.selected.has(item.id);
+    if (item === current) return true;
+    if (!duplicates) return !state.selected.has(item);
     if (seen.has(item.id)) return false;
     seen.add(item.id);
     return true;
   });
   if (after.length === before.length) return toast(duplicates ? '没有重复歌曲' : '已保留正在播放的歌曲');
+  plCommitBatch(before, after);
+  toast('已移除 ' + (before.length - after.length) + ' 首，可撤销');
+}
+
+function plCommitBatch(before, after, previousMode = null) {
+  const state = plBatchState;
   state.selected.clear();
   state.edit = false;
+  state.anchor = null;
   plCommitOrder(after);
-  state.undo = { before, list: after, version: plVersion };
+  if (!after.length) stopPlayback();
+  state.undo = { before, list: after, version: plVersion, previousMode };
   plUpdateTools();
-  toast('已移除 ' + (before.length - after.length) + ' 首');
+}
+
+function plBatchNext() {
+  const state = plBatchState, current = S.q[S.i]?.item;
+  const before = plItems();
+  if (!current || !before.includes(current)) return toast('请先播放一首歌');
+  const moving = before.filter(item => item !== current && state.selected.has(item));
+  if (!moving.length) return toast('请选择正在播放以外的歌曲');
+  const rest = before.filter(item => item === current || !state.selected.has(item));
+  const at = rest.indexOf(current) + 1;
+  const version = plVersion, mode = S.settings.playMode;
+  const switchMode = mode === 'one' || mode === 'shuffle';
+  const commit = () => {
+    const selected = before.filter(item => item !== current && state.selected.has(item));
+    if (plVersion !== version || before !== plItems() || S.q[S.i]?.item !== current || S.settings.playMode !== mode ||
+        moving.length !== selected.length || moving.some((item, i) => item !== selected[i])) {
+      return toast('队列已变化，请重新选择');
+    }
+    if (switchMode) { S.settings.playMode = 'seq'; syncModeBtn(); }
+    for (const t of moving) window.PersonalMusic?.manualItem?.(t.id);
+    plCommitBatch(before, [...rest.slice(0, at), ...moving, ...rest.slice(at)], switchMode ? mode : null);
+    toast('已将 ' + moving.length + ' 首移到当前歌曲之后');
+  };
+  if (switchMode) {
+    PL.ask = { text: '切换到顺序播放？当前歌曲结束后，按队列顺序播放选中的 ' + moving.length + ' 首。',
+      ok: '切换并排序', run: commit };
+    renderPl();
+  } else commit();
+}
+
+// 用队列条目本身记录选择。同一首歌出现多次时，每个位置都能独立操作。
+function plToggleSelection(item, checked, range) {
+  const state = plBatchState;
+  const rows = plVisible();
+  const start = range && state.anchor ? rows.indexOf(state.anchor) : -1;
+  const end = rows.indexOf(item);
+  if (end < 0) return;
+  const chosen = start < 0 ? [item] : rows.slice(Math.min(start, end), Math.max(start, end) + 1);
+  for (const row of chosen) checked ? state.selected.add(row) : state.selected.delete(row);
+  state.anchor = item;
 }
 
 function plBindTools() {
@@ -85,28 +147,38 @@ function plBindTools() {
   };
   $('#plEdit').onclick = () => {
     state.edit = !state.edit;
+    state.anchor = null;
     state.selected.clear();
     renderPl();
   };
   $('#plAll').onclick = () => {
     const rows = plVisible();
-    const remove = rows.every(t => state.selected.has(t.id));
-    for (const t of rows) remove ? state.selected.delete(t.id) : state.selected.add(t.id);
+    const remove = rows.every(t => state.selected.has(t));
+    for (const t of rows) remove ? state.selected.delete(t) : state.selected.add(t);
     renderPl();
   };
   $('#plRemoveSelected').onclick = () => plBatchRemove(false);
+  $('#plBatchNext').onclick = plBatchNext;
   $('#plDedup').onclick = () => plBatchRemove(true);
   $('#plUndo').onclick = () => {
     const undo = state.undo;
-    if (undo && undo.version === plVersion && undo.list === plItems()) plCommitOrder(undo.before);
+    if (!undo || undo.version !== plVersion || undo.list !== plItems()) return toast('队列已变化，无法撤销');
+    state.undo = null;
+    if (undo.previousMode && S.settings.playMode === 'seq') {
+      S.settings.playMode = undo.previousMode;
+      syncModeBtn();
+    }
+    plCommitOrder(undo.before);
+    toast('已恢复原队列');
   };
   $('#plSaveList').onclick = () => {
-    const rows = plItems().filter(t => state.selected.has(t.id));
+    const rows = plItems().filter(t => state.selected.has(t));
     if (!rows.length || rows.length > MAX_CUSTOM_TRACKS) return toast('请选择 1 至 2000 首歌曲');
     const name = '播放队列 ' + new Date().toLocaleString();
     const id = createCustomPlaylist(name);
     if (!id) return;
     const list = S.playlists.find(p => p.id === id);
+    list.allowRepeats = true;
     list.tracks = rows.map(userListItem).filter(Boolean).map(t => ({ ...t, addedAt: list.createdAt }));
     saveUserLists();
     refreshUserLists('custom');
@@ -142,16 +214,14 @@ function plToItem(t) {
   return it;
 }
 
-/* 手改过 settings.json 的人可以把这里写成任何东西：逐条校验、按 id 去重（不设上限） */
+/* 队列可以包含重复曲目，导入和重启均为每一行建立独立对象。 */
 function plNormalize(list) {
   if (!Array.isArray(list)) return [];
-  const seen = new Set();
   const out = [];
   for (const x of list) {
     if (!x || typeof x !== 'object') continue;
     const id = String(x.id == null ? '' : x.id);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
+    if (!id) continue;
     const it = {
       id,
       title: String(x.title || '未知曲目').slice(0, 120),
@@ -195,8 +265,8 @@ function renderPl() {
   if (!pop.classList.contains('show')) return;
 
   const items = plItems();
-  if ($('#plManage')) plUpdateTools();
   $('#plCount').textContent = items.length ? items.length + ' 首' : '空';
+  if ($('#plManage')) plUpdateTools();
   $('#plClear').disabled = !items.length;
 
   const body = $('#plBody');
@@ -252,7 +322,7 @@ function renderPlRows() {
     return;
   }
   const cur = curTrack();
-  const curId = cur ? cur.path : '';
+  const curId = cur ? S.i + '|' + cur.path : '';
   const viewH = body.clientHeight || 300;
   const scrollTop = Math.min(body.scrollTop, Math.max(0, items.length * PL_ROW_H - viewH));
   const first = Math.max(0, Math.floor(scrollTop / PL_ROW_H) - PL_BUF);
@@ -264,13 +334,14 @@ function renderPlRows() {
   const lookup = batchTrackLookup();
   for (let i = first; i < last; i++) {
     const x = items[i];
-    const on = x.id === curId;
-    const index = plBatchState.query ? plIndexOf(x.id) : i;
+    const index = plBatchState.query ? plBatchState.filtered.index.get(x) : i;
+    const on = index === S.i && cur?.path === x.id;
     if (plBatchState.edit) {
-      const checked = plBatchState.selected.has(x.id);
+      const checked = plBatchState.selected.has(x);
       parts.push('<label class="pl-row' + (checked ? ' selected' : '') + '"><input type="checkbox" data-select="' +
         index + '"' + (checked ? ' checked' : '') + '><div class="pl-main"><div class="pl-t">' + esc(x.title) +
-        '</div><div class="pl-a">' + esc(x.artist || '未知艺人') + '</div></div></label>');
+        '</div><div class="pl-a">' + esc(x.artist || '未知艺人') + '</div></div>' +
+        (on ? '<small class="pl-current">当前歌曲</small>' : '') + '</label>');
       continue;
     }
     parts.push('<div class="pl-row' + (on ? ' on' : '') + '" data-i="' + index + '" title="播放">'
@@ -294,7 +365,7 @@ function scrollCurIntoView() {
   const body = $('#plBody');
   const cur = curTrack();
   if (!body || !cur) return;
-  const at = plIndexOf(cur.path);
+  const at = plItems()[S.i]?.id === cur.path ? S.i : plIndexOf(cur.path);
   if (at < 0) return;
   const top = at * PL_ROW_H;
   if (top < body.scrollTop || top + PL_ROW_H > body.scrollTop + body.clientHeight) {
@@ -497,8 +568,9 @@ function plReplace(items, name, playFirst = false) {
   window.PersonalMusic?.replaceQueue();
   const wasPlaying = !pbPaused();
   S.settings.playlist = items;
-  plSave();
   const kept = rebuildQueue('id');
+  if (kept && !playFirst) persistPos(true, false);
+  plSave();
   renderPl();
   if (!S.q.length) { stopPlayback(); toast('这个歌单没有可用曲目'); return; }
   if (playFirst || !kept) {
@@ -528,16 +600,16 @@ function plAppend(t) {
 }
 
 /* ---- 删除：只动本列表；删的正好是当前曲目就按顺序切下一首 ---- */
-async function plRemove(id) {
+async function plRemove(id, index) {
   const list = plItems();
-  const at = list.findIndex(x => x.id === id);
-  if (at < 0) return;
-  const cur = curTrack();
-  const wasCurrent = !!cur && cur.path === id;
+  const at = index ?? list.findIndex(x => x.id === id);
+  if (!Number.isInteger(at) || list[at]?.id !== id) return;
+  const wasCurrent = at === S.i;
   list.splice(at, 1);                     // 只从列表里摘掉，曲库与源歌单都不动
   S.settings.playlist = list;
+  const kept = rebuildQueue('id');
+  if (!wasCurrent && kept) persistPos(true, false);
   plSave();
-  rebuildQueue('id');
   if (!list.length) {
     stopPlayback();
     renderPl();
@@ -585,13 +657,15 @@ function plRefreshNext() {
 
 function plCommitOrder(list) {
   S.settings.playlist = list;
+  const kept = rebuildQueue('id');
+  // 即使暂停后立即退出，也要把重复曲目的新下标与播放进度一起保存。
+  if (kept) persistPos(true, false);
   plSave();
-  rebuildQueue('id');
   plRefreshNext();
   renderPl();
 }
 
-/* 拖拽和上移／下移共用排序，按曲目 ID 保留当前播放位置。 */
+/* 拖拽和上移、下移共用排序，按队列条目保留同曲的实际播放位置。 */
 function plReorder(fromIdx, toIdx) {
   const list = plItems();
   if (![fromIdx, toIdx].every(i => Number.isInteger(i) && i >= 0 && i < list.length) || fromIdx === toIdx) return;
@@ -669,18 +743,21 @@ async function plFileAction(action) {
 }
 
 function plClearAsk() {
-  const n = plItems().length;
-  if (!n) return;
+  const rows = plItems(), version = plVersion;
+  const current = S.q[S.i]?.item;
+  const keep = rows.includes(current) ? [current] : [];
+  const n = rows.length - keep.length;
+  if (!n) return toast('已保留正在播放的歌曲');
   PL.view = 'list';
   PL.ask = {
-    text: '清空播放列表里的 ' + n + ' 首歌？原歌单和曲库会保留。',
+    text: keep.length ? '清空其余 ' + n + ' 首？保留当前歌曲，原歌单不变。'
+      : '清空播放列表里的 ' + n + ' 首？原歌单和曲库会保留。',
     ok: '清空',
     run: () => {
-      S.settings.playlist = [];
-      plSave();
-      rebuildQueue();
-      stopPlayback();
-      toast('播放列表已清空');
+      if (version !== plVersion || rows !== plItems() || current !== S.q[S.i]?.item)
+        return toast('队列已变化，请重新确认');
+      plCommitBatch(rows, keep);
+      toast('已清空 ' + n + ' 首，可撤销');
     }
   };
   renderPl();
@@ -777,13 +854,25 @@ function plBind() {
   const pop = $('#popPl');
   plBindDrag(pop, $('#plBody'));
   plBindTools();
+  $('#plBody').addEventListener('click', event => {
+    const row = event.target.closest('[data-i], label.pl-row');
+    if (!row || PL.view !== 'list' || !(event.ctrlKey || event.metaKey || event.shiftKey)) return;
+    if (event.target.closest('button')) return;
+    const index = Number(row.dataset.i ?? row.querySelector('[data-select]')?.dataset.select);
+    const item = plItems()[index];
+    if (!item) return;
+    event.preventDefault();
+    event.stopPropagation();
+    plBatchState.edit = true;
+    plToggleSelection(item, !plBatchState.selected.has(item), event.shiftKey);
+    renderPl();
+  });
   $('#plBody').addEventListener('change', event => {
     const box = event.target.closest('[data-select]');
     if (!box) return;
     const item = plItems()[Number(box.dataset.select)];
     if (!item) return;
-    if (box.checked) plBatchState.selected.add(item.id);
-    else plBatchState.selected.delete(item.id);
+    plToggleSelection(item, box.checked, false);
     box.closest('label').classList.toggle('selected', box.checked);
     plUpdateTools();
   });
@@ -824,7 +913,7 @@ function plBind() {
       if (track?.artist) { e.stopPropagation(); return window.PersonalMusic.showArtist(track); }
     }
     const del = t.closest('[data-del]');
-    if (del) { e.stopPropagation(); plRemove(del.dataset.del); return; }
+    if (del) { e.stopPropagation(); plRemove(del.dataset.del, Number(del.closest('[data-i]').dataset.i)); return; }
     const mv = t.closest('[data-mv]');
     if (mv) {
       e.stopPropagation();
@@ -1242,13 +1331,13 @@ function toggleFavorite(trackOrItem) {
 
 /* BV 的普通视频行可在 CID 未知时收藏，识别出 P1 后沿用该收藏与播放记录。 */
 function reconcileUserListIds() {
-  const remap = list => {
+  const remap = (list, allowRepeats = false) => {
     if (!list.some(item => favoriteId(item.id) !== item.id)) return list;
     const seen = new Set();
     const out = [];
     for (const item of list) {
       const id = favoriteId(item.id);
-      if (seen.has(id)) continue;
+      if (!allowRepeats && seen.has(id)) continue;
       seen.add(id);
       out.push(id === item.id ? item : { ...item, id });
     }
@@ -1258,7 +1347,7 @@ function reconcileUserListIds() {
   const history = remap(S.history);
   let playlistChanged = false;
   for (const playlist of S.playlists) {
-    const tracks = remap(playlist.tracks);
+    const tracks = remap(playlist.tracks, playlist.allowRepeats);
     if (tracks === playlist.tracks) continue;
     playlist.tracks = tracks;
     playlist.updatedAt = Date.now();
@@ -1299,7 +1388,12 @@ function renderUserList() {
   const items = userListEntries(mode);
   const name = playlist?.name || USER_LIST_NAMES[mode];
   const q = ($('#q').value || '').trim().toLowerCase();
-  const rows = q ? items.filter(item => [item.title, item.artist, item.album].join(' ').toLowerCase().includes(q)) : items;
+  const positions = [];
+  const rows = q ? items.filter((item, index) => {
+    const match = [item.title, item.artist, item.album].join(' ').toLowerCase().includes(q);
+    if (match) positions.push(index);
+    return match;
+  }) : items;
   const lookup = batchTrackLookup();
   const list = $('#libList');
   const disabled = items.length ? '' : ' disabled';
@@ -1344,9 +1438,13 @@ function renderUserList() {
     }
     const row = e.target.closest('[data-qitem]');
     if (!row) return;
-    const item = rows[Number(row.dataset.qitem)];
+    const index = Number(row.dataset.qitem);
+    const item = rows[index];
+    if (!item) return;
     if (playlist && e.target.closest('[data-pl-remove]')) {
-      updateCustomPlaylistTracks(playlist, items.filter(track => track.id !== item.id));
+      const at = q ? positions[index] : index;
+      if (activePlaylist() !== playlist || playlist.tracks[at] !== item) return toast('歌单已变化，请重新选择');
+      updateCustomPlaylistTracks(playlist, items.filter((_, i) => i !== at));
       return;
     }
     if (clickItemAction(e, item)) return;

@@ -1,6 +1,7 @@
 'use strict';
 
-const { app, BrowserWindow, globalShortcut, shell, nativeImage, nativeTheme, Tray, Menu, screen } = require('electron');
+const { app, BrowserWindow, globalShortcut, shell, nativeImage, nativeTheme, Tray, Menu, screen, powerMonitor } = require('electron');
+const { fitToWorkArea, watchWindow } = require('./window-recovery');
 const path = require('node:path');
 const fs = require('node:fs');
 const { execFile } = require('node:child_process');
@@ -129,7 +130,8 @@ function createWindowShell(ctx) {
     if (s && s.bounds) {
       const bw = Math.max(860, s.bounds.width || 1100);
       const bh = Math.max(560, s.bounds.height || 700);
-      ctx.win.setBounds({ x: s.bounds.x, y: s.bounds.y, width: bw, height: bh }, false);
+      const wa = screen.getDisplayMatching(s.bounds).workArea;
+      ctx.win.setBounds(fitToWorkArea({ ...s.bounds, width: bw, height: bh }, wa), false);
       if (s.maximized) ctx.win.maximize();
     } else {
       ctx.win.setSize(1100, 700);
@@ -180,6 +182,7 @@ function createWindowShell(ctx) {
       ctx.win = null;
       ctx.openFiles.ready = false;
     });
+    watchWindow({ win: ctx.win, screen, powerMonitor, mini: () => isMini, send });
     thumbar.hookMessages(ctx.win);
     ctx.win.webContents.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
       if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) ctx.openFiles.ready = false;
@@ -287,7 +290,7 @@ function createWindowShell(ctx) {
     if (!s || !ctx.win || ctx.win.isDestroyed()) return;
     if (s.maximized) { ctx.win.maximize(); return; }
     if (ctx.win.isMaximized()) ctx.win.unmaximize();
-    ctx.win.setBounds(s.bounds);
+    ctx.win.setBounds(fitToWorkArea(s.bounds, screen.getDisplayMatching(s.bounds).workArea));
   }
 
   let keyTable = [];

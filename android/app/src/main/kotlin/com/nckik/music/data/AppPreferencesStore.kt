@@ -87,8 +87,68 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         userListsRevision.value++
     }
 
+    // 首次使用时文件可以不存在。已有文件读取失败则停止同步，避免把空的回退值当作删除。
+    internal fun loadListsForSync(): UserLists = synchronized(lock) {
+        if (Files.notExists(File(directory, USER_LISTS).toPath())) return@synchronized PlaylistCodec.normalizeUserLists(null)
+        fun damaged(): Nothing = throw LanTransferException("无法读取手机曲库，已暂停同步。请检查存储或恢复备份。")
+        val raw = read(USER_LISTS, JsonObject.serializer()) ?: damaged()
+        val normalized = PlaylistCodec.normalizeUserLists(raw)
+        fun rows(data: JsonObject, field: String) = data[field] as? JsonArray ?: damaged()
+        // 旧版本没有新字段时保留兼容，但不能让清洗过程无声地丢弃红心、歌单或歌曲。
+        if (rows(raw, "favorites").size != rows(normalized, "favorites").size) damaged()
+        val lists = rows(raw, "playlists")
+        val clean = rows(normalized, "playlists")
+        if (lists.size != clean.size) damaged()
+        for (i in lists.indices) {
+            if (rows(lists[i] as? JsonObject ?: damaged(), "tracks").size !=
+                rows(clean[i] as JsonObject, "tracks").size) damaged()
+        }
+        normalized
+    }
+
+    internal fun loadSettingsForSync(): AppSettingsState = synchronized(lock) {
+        if (Files.notExists(File(directory, SETTINGS).toPath())) return@synchronized AppSettingsState(glassScope = "dock")
+        read(SETTINGS, AppSettingsState.serializer())?.normalizedSettings()
+            ?: throw LanTransferException("无法读取手机设置，已暂停同步。请检查存储或恢复备份。")
+    }
+
+    // 只改同步字段。播放中新增的历史、音频输出设置和第三方账号保持原样。
+    internal fun applyCollection(before: PhoneCollection, after: PhoneCollection, lyrics: LyricMatchStore,
+                                 saveRadio: () -> Unit): UserLists = synchronized(lock) {
+        val current = loadListsForSync()
+        val settings = loadSettingsForSync()
+        val fields = listOf("favorites", "playlists")
+        if (fields.any { current[it] != before.lists[it] } || settings.lyricOffsets != before.offsets) {
+            throw LanTransferException("曲库已变更，请重新预览")
+        }
+        val changes = after.lists.filterKeys { it in fields }
+        val newLists = if (fields.any { current[it] != after.lists[it] })
+            JsonObject(current + changes + ("updatedAt" to JsonPrimitive(System.currentTimeMillis()))) else current
+        val settingsChanged = before.offsets != after.offsets
+        lyrics.syncBindings(before.bindings, after.bindings) {
+            var saved = false
+            var listsSaved = false
+            try {
+                if (settingsChanged) {
+                    saveSettings(settings.copy(lyricOffsets = after.offsets))
+                    saved = true
+                }
+                if (current != newLists) {
+                    saveUserLists(newLists)
+                    listsSaved = true
+                }
+                saveRadio()
+            } catch (e: Exception) {
+                if (listsSaved) saveUserLists(current)
+                if (saved) saveSettings(settings)
+                throw e
+            }
+        }
+        newLists
+    }
+
     internal fun mergeCollection(data: JsonObject): UserLists = synchronized(lock) {
-        val current = loadUserLists()
+        val current = loadListsForSync()
         val merged = PlaylistCodec.mergeUserLists(current, PlaylistCodec.normalizeUserLists(data))
         if (current["favorites"] == merged["favorites"] && current["playlists"] == merged["playlists"]) current
         else merged.also(::saveUserLists)
@@ -124,7 +184,8 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             put("name", title)
             put("createdAt", now)
             put("updatedAt", now)
-            val tracks = items.distinctBy { it.id }.map { JsonObject(it.toTrackReference() + ("addedAt" to now)) }
+            if (items.distinctBy { it.id }.size < items.size) put("allowRepeats", true)
+            val tracks = items.map { JsonObject(it.toTrackReference() + ("addedAt" to now)) }
             require(tracks.size <= 2000)
             put("tracks", JsonArray(tracks))
         }
@@ -142,8 +203,12 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             }
         }
 
-    fun removeTrackFromCustomPlaylist(listId: String, trackId: String): UserLists =
-        updatePlaylist(listId) { tracks, _ -> tracks.filterNot { it["id"] == JsonPrimitive(trackId) } }
+    fun removeTrackFromCustomPlaylist(listId: String, position: Int, expected: List<JsonObject>): UserLists =
+        updatePlaylist(listId) { tracks, _ ->
+            // 同一首歌可能有多个位置。按筛选前的行号移除，并防止同步后的旧菜单误删。
+            require(tracks == expected && position in tracks.indices)
+            tracks.filterIndexed { index, _ -> index != position }
+        }
 
     fun renameCustomPlaylist(listId: String, name: String): UserLists = updateUserLists("playlists") { playlists, now ->
         val title = name.trim().take(60)

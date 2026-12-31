@@ -26,7 +26,7 @@ internal data class DeviceScene(val key: String, val kind: String) {
             put("safeCapEnabled", s.deviceProfilesEnabled && s.deviceSafeVolumeCap)
             put("safeCapMax", s.deviceSafeVolumeMax)
         })
-        val mode = when (if (kind == "usb") field("exclusive") else null) {
+        val mode = when (if (kind == "usb" && !s.usbExclusiveBlocked) field("exclusive") else null) {
             "off" -> UsbExclusiveMode.Off
             "on" -> if (s.usbExclusive == UsbExclusiveMode.Off) UsbExclusiveMode.Auto else s.usbExclusive
             else -> s.usbExclusive

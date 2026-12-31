@@ -6,10 +6,18 @@ import android.Manifest
 import android.app.Application
 import android.graphics.Bitmap
 import com.nckik.music.audio.AudioPathSnapshot
-import com.nckik.music.audio.UsbDacInfo
+import com.nckik.music.audio.UsbExclusiveMode
+import com.nckik.music.audio.UsbPermissionPrompt
+import com.nckik.music.audio.UsbUacNative
 import com.nckik.music.storage.CustomBackdropConfig
 import com.nckik.music.storage.CustomBackdropStore
 import com.nckik.music.data.CollectionSync
+import com.nckik.music.data.CollectionBridge
+import com.nckik.music.data.CollectionPlan
+import com.nckik.music.data.CollectionDelta
+import com.nckik.music.data.CollectionJournal
+import com.nckik.music.data.PhoneCollection
+import com.nckik.music.data.LanLinkTarget
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -56,7 +64,10 @@ import com.nckik.music.data.LanLinkClient
 import com.nckik.music.data.LanServerConfig
 import com.nckik.music.data.LanHandoffPayload
 import com.nckik.music.data.playableQueue
-import com.nckik.music.data.handoff
+import com.nckik.music.data.HandoffPlan
+import com.nckik.music.data.handoffMark
+import com.nckik.music.data.phoneReview
+import kotlinx.coroutines.flow.first
 import com.nckik.music.sources.LAN_KEY
 import com.nckik.music.data.LanTransferException
 import com.nckik.music.data.LocalLibraryScanner
@@ -236,6 +247,7 @@ class MainViewModel(
     private val store = AppPreferencesStore(application)
     private val credentialStore = SecureCredentialStore(application)
     val sourceRegistry = SourceRegistry(credentialStore, store)
+    internal val qrLogin = QrLoginFlow(viewModelScope, sourceRegistry::startQrLogin, ::pollSourceQrLogin)
     private val scanner = LocalLibraryScanner
     private val lyricMatches = LyricMatchStore(application.filesDir)
     private val playback = PlaybackController(application, sourceRegistry = sourceRegistry, lyricMatches = lyricMatches)
@@ -335,12 +347,12 @@ class MainViewModel(
                 albumArtist = track.albumArtist, year = track.year, discNumber = track.discNumber,
                 sampleRate = track.sampleRate, bitDepth = track.bitDepth,
                 albumId = track.albumId, trackNumber = track.trackNumber,
-                codec = info.ext, libraryAddedAt = System.currentTimeMillis())
+                codec = info.ext, libraryAddedAt = System.currentTimeMillis(), offlineOwner = pc.pin)
         }
         writes.withLock {
             val current = uiState.value.tracks
             val existing = current.firstOrNull { it.id == saved.id }
-            val merged = existing?.copy(title = saved.title, artist = saved.artist, album = saved.album, albumId = saved.albumId,
+            val merged = existing?.copy(offlineOwner = saved.offlineOwner, title = saved.title, artist = saved.artist, album = saved.album, albumId = saved.albumId,
                 albumArtist = saved.albumArtist, year = saved.year, discNumber = saved.discNumber,
                 sampleRate = saved.sampleRate, bitDepth = saved.bitDepth,
                 albumArtUri = saved.albumArtUri ?: existing.albumArtUri,
@@ -365,8 +377,9 @@ class MainViewModel(
     val customBackdropBitmap: StateFlow<Bitmap?> = backdrop.asStateFlow()
     val effectivePeq = PlaybackService.effectivePeqFlow
     val audioPath: StateFlow<AudioPathSnapshot> = PlaybackService.audioPathFlow
-    private val dac = MutableStateFlow<UsbDacInfo?>(null)
-    val usbDacInfo: StateFlow<UsbDacInfo?> = dac.asStateFlow()
+    private val usbPrompt = UsbPermissionPrompt()
+    private var usbCheck: Job? = null
+    private var uiVisible = false
     private val cacheBytes = MutableStateFlow(0L)
     val streamCacheBytes: StateFlow<Long> = cacheBytes.asStateFlow()
     private val mutableCustomFontFamily = MutableStateFlow<FontFamily?>(null)
@@ -446,10 +459,14 @@ class MainViewModel(
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            refreshUsbDacInfo()
-            if (intent.action == UsbUacEngine.ACTION_USB_PERMISSION &&
-                intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            ) PlaybackService.retryUsbOutput()
+            if (intent.action == UsbUacEngine.ACTION_USB_PERMISSION) {
+                if (uiState.value.settings.usbExclusive == UsbExclusiveMode.Off) return
+                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) PlaybackService.retryUsbOutput()
+                else notify("未获 USB 授权。需要时可重新打开 USB 独占。")
+                return
+            }
+            if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) usbPrompt.reset()
+            checkUsbPermission()
         }
     }
 
@@ -464,6 +481,15 @@ class MainViewModel(
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         ContextCompat.registerReceiver(application, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                uiState.map { it.settings.usbExclusive }.distinctUntilChanged(),
+                audioPath.map { it.needsUsbFallback }.distinctUntilChanged(),
+            ) { mode, fallback -> mode to fallback }.collect { (mode, _) ->
+                if (mode == UsbExclusiveMode.Off) usbPrompt.reset()
+                checkUsbPermission()
+            }
+        }
         viewModelScope.launch {
             writes.withLock {
                 val (saved, lists, tracks) = io {
@@ -1173,6 +1199,18 @@ class MainViewModel(
             store.createFromTracks(name, tracks)
         }
 
+    fun playSelectedNext(original: List<LocalTrack>, selected: Set<Int>, current: Int, mode: String,
+                         undo: Boolean = false): Boolean {
+        if (!playback.playSelectedNext(original, selected, current, mode, undo)) return false
+        if (!undo) for (index in selected) radio.keep(original[index].id)
+        if (mode in setOf("one", "shuffle") && (!undo || playback.state.value.playMode == "seq")) {
+            val next = if (undo) mode else "seq"
+            playback.setPlayMode(next)
+            updateSettings { it.copy(playMode = next) }
+        }
+        return true
+    }
+
     fun editQueue(original: List<LocalTrack>, selected: Set<Int>, undo: Boolean): Boolean =
         playback.editQueue(original, selected, undo)
 
@@ -1201,8 +1239,10 @@ class MainViewModel(
         }
     }
 
-    fun removeTrackFromCustomPlaylist(listId: String, trackId: String) =
-        updateLists("移除曲目失败") { store.removeTrackFromCustomPlaylist(listId, trackId) }
+    fun removeTrackFromCustomPlaylist(playlist: JsonObject, position: Int) =
+        updateLists("未能移除歌曲，请重新打开歌单后再试") {
+            store.removeTrackFromCustomPlaylist(playlist.text("id"), position, playlist.rows("tracks"))
+        }
 
     fun renameCustomPlaylist(listId: String, name: String) =
         updateLists("重命名歌单失败，请检查名称") { store.renameCustomPlaylist(listId, name) }
@@ -1210,11 +1250,11 @@ class MainViewModel(
     fun deleteCustomPlaylist(listId: String) =
         updateLists("删除歌单失败") { store.deleteCustomPlaylist(listId) }
 
-    fun moveQueueItem(fromIndex: Int, toIndex: Int, expectedTrackId: String? = null) =
-        playback.moveQueueItem(fromIndex, toIndex, expectedTrackId)
+    fun moveQueueItem(fromIndex: Int, toIndex: Int, expectedTrackId: String, queue: List<LocalTrack>) =
+        playback.moveQueueItem(fromIndex, toIndex, expectedTrackId, queue)
 
-    fun removeQueueItem(index: Int, expectedTrackId: String? = null) =
-        playback.removeQueueItem(index, expectedTrackId)
+    fun removeQueueItem(index: Int, expectedTrackId: String, queue: List<LocalTrack>) =
+        playback.removeQueueItem(index, expectedTrackId, queue)
 
     fun retryCurrentTrack() = playback.retryCurrentTrack()
 
@@ -1345,12 +1385,15 @@ class MainViewModel(
         io { CustomBackdropStore.clearAll(application) }
     }
 
-    fun refreshUsbDacInfo() {
-        viewModelScope.launch { dac.value = io { PlaybackService.queryUsbDacInfo(application) } }
-    }
-
-    fun requestUsbDacPermission() {
-        if (!PlaybackService.requestUsbDacPermission(application)) notify("无法请求 USB DAC 授权")
+    private fun checkUsbPermission() {
+        usbCheck?.cancel()
+        if (!uiVisible || uiState.value.settings.usbExclusive == UsbExclusiveMode.Off) return
+        usbCheck = viewModelScope.launch {
+            val dac = io { if (UsbUacNative.isLoaded) PlaybackService.queryUsbDacInfo(application) else null }
+            if (!uiVisible || uiState.value.settings.usbExclusive == UsbExclusiveMode.Off) return@launch
+            val device = usbPrompt.take(dac, audioPath.value.needsUsbFallback) ?: return@launch
+            if (!PlaybackService.requestUsbDacPermission(application, device)) notify("无法请求 USB DAC 授权")
+        }
     }
 
     fun setDacHardwareVolume(percent: Int) {
@@ -1574,12 +1617,195 @@ class MainViewModel(
         }
     }
 
-    internal fun currentHandoff() = playback.currentHandoff()
+    internal suspend fun previewHandoff(toPc: Boolean): HandoffPlan {
+        val pc = privateLibrary.target(uiState.value.settings)
+        val snapshot = playback.handoffState()
+        val review = withContext(Dispatchers.IO) {
+            val enhanced = "handoff-preview" in LanLinkClient.fetchInfo(pc).capabilities
+            if (toPc) {
+                val probe = LanLinkClient.checkHandoff(pc, snapshot.phoneReview(pc.pin).payload, enhanced)
+                snapshot.phoneReview(pc.pin, probe)
+            } else LanLinkClient.previewFromPc(pc, enhanced)
+        }
+        return HandoffPlan(toPc, pc, snapshot.handoffMark(), review)
+    }
 
-    internal fun pauseAfterHandoff(payload: LanHandoffPayload) {
-        val current = playback.state.value
-        if (payload.playing && current.currentIndex == payload.currentIndex &&
-            current.queue.map { it.id } == payload.items.map { it.id }) playback.pause()
+    internal suspend fun confirmHandoff(plan: HandoffPlan): String {
+        fun current() = playback.handoffState().also {
+            if (privateLibrary.target(uiState.value.settings) != plan.pc || it.handoffMark() != plan.mark)
+                throw LanTransferException("播放队列或设备已变更，请重新预览")
+        }
+        if (!plan.review.allowed) throw LanTransferException("当前歌曲无法接力，请先切换歌曲")
+        val pc = plan.pc
+        val enhanced = plan.review.revision.isNotBlank()
+        val snapshot = current()
+        val fresh = withContext(Dispatchers.IO) {
+            if (plan.toPc) LanLinkClient.checkHandoff(pc, snapshot.phoneReview(pc.pin).payload, enhanced)
+            else null
+        }
+        val review = if (fresh != null) current().phoneReview(pc.pin, fresh)
+            else withContext(Dispatchers.IO) { LanLinkClient.previewFromPc(pc, enhanced) }
+        if (!review.sameQueue(plan.review)) throw LanTransferException("可接力的歌曲已变更，请重新预览")
+        current()
+        val payload = review.payload
+        val count = payload.items.size
+        if (plan.toPc) {
+            val started = withContext(Dispatchers.IO) { LanLinkClient.sendReviewedHandoff(pc, review) }
+            if (!payload.playing) return "电脑已接收 $count 首"
+            if (!started) return "电脑已接收 $count 首，确认播放后请手动暂停手机"
+            if (runCatching { current() }.isSuccess) playback.pause()
+            else return "电脑已开始播放。手机队列已变更，未自动暂停"
+            return "已在电脑上继续播放"
+        }
+        receiveHandoff(payload)
+        if (!payload.playing) return "手机已接收 $count 首"
+        // 等待新队列真正起播，不能把旧队列同名歌曲的播放回调当成接力成功。
+        val oldEntries = plan.mark.entries.mapTo(mutableSetOf()) { it.second }
+        val started = withTimeoutOrNull(12_000) {
+            playback.state.first { state ->
+                state.currentIndex == payload.currentIndex && state.queue.size == count &&
+                    state.currentTrack?.queueEntryId?.let { it > 0 && it !in oldEntries } == true &&
+                    state.queue.indices.all { state.queue[it].id == payload.items[it].id } &&
+                    (state.isPlaying || state.error != null)
+            }.isPlaying
+        } == true
+        if (!started) return "手机尚未开始播放，电脑会继续播放"
+        val paused = try {
+            privateLibrary.target(uiState.value.settings) == pc &&
+                withContext(Dispatchers.IO) { LanLinkClient.pauseHandoff(pc, review.revision) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) { false }
+        return if (paused) "已在手机上继续播放" else "手机已开始播放，请检查电脑是否需要暂停"
+    }
+
+    private val collectionJournal = CollectionJournal(application.noBackupFilesDir)
+    @Volatile private var reviewingCollection = false
+
+    private fun collectionBridge(target: LanLinkTarget): CollectionBridge {
+        fun checkTarget() {
+            if (privateLibrary.target(uiState.value.settings) != target) throw LanTransferException("配对已变更，请重新预览")
+        }
+        fun read(): PhoneCollection {
+            checkTarget()
+            return PhoneCollection(store.loadListsForSync(), store.loadSettingsForSync().lyricOffsets, lyricMatches.exportBindings(strict = true),
+                radio.playedIds(), radio.dislikedIds(), CollectionDelta.copies(uiState.value.tracks, target.pin))
+        }
+        return CollectionBridge(collectionJournal, ::read, { before, after ->
+            // 仅在提交本机数据时持锁，网络等待不阻塞播放、收藏和配词。
+            withContext(NonCancellable) {
+                writes.withLock {
+                    lyricWrites.withLock {
+                        val lists = radio.saveWithFeedback(before, after) { saveRadio ->
+                            checkTarget()
+                            store.applyCollection(before, after, lyricMatches, saveRadio)
+                        }
+                        val changed = (before.bindings.keys + after.bindings.keys).filterTo(mutableSetOf()) {
+                            before.bindings[it] != after.bindings[it]
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            val previous = uiState.value.settings
+                            val next = previous.copy(lyricOffsets = after.offsets)
+                            mutableState.update { it.copy(userLists = lists, settings = next) }
+                            if (previous != next) applyPlaybackSettings(previous, next)
+                            if (changed.isNotEmpty()) playback.invalidateLyrics(changed)
+                            if (before.played != after.played || before.disliked != after.disliked) radio.reconcileQueue()
+                        }
+                    }
+                }
+            }
+        }) { pc, body ->
+            checkTarget()
+            LanLinkClient.collectionDelta(pc, body)
+        }
+    }
+
+    private suspend fun <T> withCollection(block: suspend (CollectionBridge, LanLinkTarget, LanServerConfig) -> T): T =
+        syncLock.withLock {
+            withContext(Dispatchers.IO) {
+                val settings = uiState.value.settings
+                val target = privateLibrary.target(settings)
+                if (target.pin.isEmpty()) throw LanTransferException("请先扫描电脑上的加密配对码")
+                try {
+                    block(collectionBridge(target), target, settings.lanServer)
+                } catch (error: LanTransferException) {
+                    throw error
+                } catch (_: java.io.IOException) {
+                    throw LanTransferException("手机未能保存变更，请检查存储空间后继续")
+                } catch (_: IllegalArgumentException) {
+                    throw LanTransferException("两端数据不一致，请重新预览")
+                }
+            }
+        }
+
+    internal suspend fun hasCollectionHistory() = io { collectionJournal.started() }
+
+    internal suspend fun collectionStatus(pin: String) = io {
+        val book = collectionJournal.read(pin)
+        Triple(book.at, book.undo != null, book.intent != null)
+    }
+
+    internal data class CollectionPeer(val requested: Boolean = false, val pending: Boolean = false,
+        val legacy: Boolean = false, val available: Boolean = true, val hint: String = "")
+
+    internal suspend fun collectionPeer(checkVersion: Boolean) = withCollection { _, target, _ ->
+        if (checkVersion) {
+            val capabilities = LanLinkClient.fetchInfo(target).capabilities
+            if ("collection-v2" !in capabilities) {
+                val legacy = "collection" in capabilities
+                return@withCollection CollectionPeer(legacy = legacy && !collectionJournal.started(), available = false,
+                    hint = if (legacy) "请更新电脑端后再同步，避免恢复已经删除的记录。"
+                        else "请在电脑的「设备互联」中开启「允许同步曲库」，并允许这台手机同步。")
+            }
+        }
+        val reply = LanLinkClient.collectionDelta(target, kotlinx.serialization.json.buildJsonObject {
+            put("version", kotlinx.serialization.json.JsonPrimitive(2))
+            put("op", kotlinx.serialization.json.JsonPrimitive("hello"))
+        })
+        CollectionPeer(reply["requested"] == kotlinx.serialization.json.JsonPrimitive(true),
+            (reply["pending"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.isNotEmpty() == true)
+    }
+
+    internal suspend fun previewCollection(restore: Boolean = false) = withCollection { bridge, pc, config ->
+        if (restore) bridge.restorePlan(pc.pin) else bridge.preview(pc, config.syncScope)
+    }
+
+    internal fun reviewingCollection(open: Boolean) { reviewingCollection = open }
+
+    internal suspend fun collectionChoices(plan: CollectionPlan) = withCollection { bridge, pc, _ ->
+        bridge.decisions(pc, plan)
+    }
+
+    internal suspend fun restartCollection() = withCollection { bridge, pc, _ -> bridge.restart(pc) }
+
+    internal suspend fun applyCollection(plan: CollectionPlan, choices: Map<String, String>) =
+        withCollection { bridge, pc, config ->
+            if (pc.pin != plan.pin || (!plan.restore && config.syncScope != plan.scope)) {
+                throw LanTransferException("同步范围已变更，请重新预览")
+            }
+            if (plan.restore) bridge.restore(plan) else bridge.commit(pc, plan, choices)
+        }
+
+    private suspend fun autoCollection(): String {
+        if (uiState.value.settings.lanServer.pin.isBlank()) {
+            syncCollection()
+            return ""
+        }
+        return withCollection { bridge, target, config ->
+            if (reviewingCollection || !config.autoCollection) return@withCollection "请在手机上确认变更"
+            val plan = bridge.preview(target, config.syncScope, auto = true)
+            if (plan.first) return@withCollection "请先在设备互联中确认同步范围"
+            if (reviewingCollection || uiState.value.settings.lanServer != config)
+                return@withCollection "请在手机上确认变更"
+            if (plan.rows.size > plan.needsReview || plan.common.isNotEmpty()) {
+                bridge.commit(target, plan, emptyMap(), auto = true)
+            }
+            when {
+                plan.needsReview > 0 -> "有 ${plan.needsReview} 项变更待确认"
+                plan.excluded > 0 -> "已跳过 ${plan.excluded} 项无法匹配的记录"
+                else -> ""
+            }
+        }
     }
 
     private val syncLock = Mutex()
@@ -1620,10 +1846,13 @@ class MainViewModel(
                         continue
                     }
                 }
-                val collectionOk = !pc.autoCollection || attempt { syncCollection() }
+                var detail = ""
+                val collectionOk = !pc.autoCollection || attempt {
+                    detail = try { autoCollection() } catch (e: LanTransferException) { e.message.orEmpty() }
+                }
                 val statsOk = !pc.autoStats || attempt { syncListeningStats() }
                 val ok = collectionOk && statsOk
-                syncStatus.value = if (ok) "已自动同步" else "自动同步未完成，请检查电脑端授权和连接"
+                syncStatus.value = if (ok) detail.ifEmpty { "已自动同步" } else "自动同步未完成，请检查电脑端授权和连接"
                 delay(297000)
             }
         }
@@ -1633,7 +1862,10 @@ class MainViewModel(
         val settings = uiState.value.settings
         val target = io { privateLibrary.target(settings) }
         val incoming = io {
-            val packet = CollectionSync.packet(store.loadUserLists(), radio.playedIds(), settings.lyricOffsets)
+            if (collectionJournal.started()) throw LanTransferException("已有曲库同步记录，请使用新版电脑端加密配对")
+            if (target.pin.isNotEmpty() && "collection-v2" in LanLinkClient.fetchInfo(target).capabilities)
+                throw LanTransferException("电脑支持预览，请重新打开设备互联查看变更")
+            val packet = CollectionSync.packet(store.loadListsForSync(), radio.playedIds(), settings.lyricOffsets)
             LanLinkClient.syncCollection(target, packet)
         }
         writes.withLock {
@@ -1659,7 +1891,7 @@ class MainViewModel(
         merged.events.sumOf { it.listenedSec.toLong() }
     }
 
-    internal fun receiveHandoff(payload: LanHandoffPayload) {
+    private fun receiveHandoff(payload: LanHandoffPayload) {
         val tracks = payload.playableQueue()
         queueRequest?.cancel()
         radio.leave()
@@ -1808,7 +2040,11 @@ class MainViewModel(
 
     private val portableTrackId = Regex("local:[a-f0-9]{64}")
 
-    fun setUiVisible(visible: Boolean) = playback.setUiVisible(visible)
+    fun setUiVisible(visible: Boolean) {
+        uiVisible = visible
+        playback.setUiVisible(visible)
+        checkUsbPermission()
+    }
 
     fun notify(message: String) = mutableState.update { it.copy(toast = message) }
 

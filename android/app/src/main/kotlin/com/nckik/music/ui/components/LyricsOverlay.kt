@@ -210,6 +210,7 @@ fun LyricsStream(
     lyricScale: Float = 1f,
     lyricSpacing: Float = 1f,
     lyricSpeed: Int = 100,
+    wholeLineLrc: Boolean = true,
     fill: Color = ink,
 ) {
     if (lines.isEmpty()) {
@@ -469,7 +470,7 @@ fun LyricsStream(
                         .padding(vertical = NckikSpacing.sm * lyricSpacing),
                     verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
                 ) {
-                    LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, fill, lyricStyle, highlight, opacity)
+                    LyricText(line, slot, selected, clock, nextTime, lowMotion, ink, fill, lyricStyle, highlight, opacity, wholeLineLrc)
                     line.roma?.takeIf { showRoma && it.isNotBlank() && (!showTranslation || it != line.tr) }?.let {
                         Text(it, color = ink.copy(alpha = .72f), style = translationStyle)
                     }
@@ -553,8 +554,14 @@ private fun LyricText(
     style: TextStyle,
     highlight: State<Float>,
     rowOpacity: State<Float>,
+    wholeLineLrc: Boolean,
 ) {
-    val wipe = remember(line) { LyricWipe(line) }
+    val wipe = remember(line, wholeLineLrc) { LyricWipe(line, wholeLineLrc) }
+    // 整句填色直接绘制文字，避免在省电模式未分配离屏图层时把背景一起染色。
+    if (lowMotion || wipe.wholeLine) {
+        Text(line.text, color = if (selected) fill else ink, style = style, textAlign = TextAlign.Start)
+        return
+    }
     var layout by remember(line.text) { mutableStateOf<LyricMaskLayout?>(null) }
     Text(
         line.text,
@@ -564,7 +571,7 @@ private fun LyricText(
         onTextLayout = { layout = LyricMaskLayout(it) },
         modifier = Modifier.drawWithContent {
             drawContent()
-            if (lowMotion || line.text.isEmpty()) return@drawWithContent
+            if (line.text.isEmpty()) return@drawWithContent
             val h = highlight.value
             if (!selected && h <= HighlightThreshold) return@drawWithContent
             val progress = wipe.drawProgress(if (selected) clock.positionFor(slot) else null, nextTime)

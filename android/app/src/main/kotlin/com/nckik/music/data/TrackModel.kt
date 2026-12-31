@@ -76,6 +76,9 @@ data class LocalTrack(
     val sidecarTranslationUri: String? = null,
     val albumArtist: String = "",
     val discNumber: Int = 0,
+    val offlineOwner: String = "",
+    // 仅在当前播放服务内标识同曲的不同位置，不进入备份、曲库文件和接力数据。
+    @kotlinx.serialization.Transient val queueEntryId: Long = 0L,
 ) {
     val isPcCopy: Boolean
         get() = id.startsWith("pcfile:")
@@ -170,6 +173,7 @@ data class AppSettingsState(
     val lyricSpeed: Int = 100,
     val notificationLyrics: Boolean = false,
     val lyricFill: String = "",
+    val wholeLineLrc: Boolean = true,
     val playMode: String = "seq",
     val safFolderUris: List<String> = emptyList(),
     val autoFallback: Boolean = true,
@@ -177,6 +181,8 @@ data class AppSettingsState(
     val streamQuality: String = "high",
     val lowLatencyAudio: Boolean = false,
     val usbExclusiveMode: String = UsbExclusiveMode.Off.id,
+    // 手动关闭后，即使系统重新枚举耳机，也不允许设备记忆重新开启独占。
+    val usbExclusiveBlocked: Boolean = false,
     val streamCacheLimitMb: Int = StreamCacheLimit.Mb512.mb,
     val customBackdrop: CustomBackdropConfig = CustomBackdropConfig(),
     val liveUpdatesEnabled: Boolean = true,
@@ -200,7 +206,17 @@ data class AppSettingsState(
     val lyricOffsets: Map<String, Double> = emptyMap(),
     val backupIncludeStats: Boolean = true,
 ) {
-    val usbExclusive: UsbExclusiveMode get() = UsbExclusiveMode.fromId(usbExclusiveMode)
+    internal fun withUsbExclusive(enabled: Boolean) = copy(
+        usbExclusiveMode = if (enabled) UsbExclusiveMode.Auto.id else UsbExclusiveMode.Off.id,
+        usbExclusiveBlocked = !enabled,
+    )
+
+    // 旧版的两种手动模式都视为已开启，具体路径交给播放器按设备与格式协商。
+    val usbExclusive: UsbExclusiveMode get() = when {
+        usbExclusiveBlocked -> UsbExclusiveMode.Off
+        UsbExclusiveMode.fromId(usbExclusiveMode) == UsbExclusiveMode.Off -> UsbExclusiveMode.Off
+        else -> UsbExclusiveMode.Auto
+    }
     val streamCacheLimit: StreamCacheLimit get() = StreamCacheLimit.fromMb(streamCacheLimitMb)
     val trackAction: UnplayableTrackAction
         get() = UnplayableTrackAction.fromSetting(unplayableAction, autoFallback)

@@ -15,15 +15,28 @@
 #include <unistd.h>
 
 namespace {
+// 系统 releaseInterface 成功只代表接口已释放。仅在音频控制接口仍无驱动时
+// 补一次内核重绑，不重置整台设备，不解绑已经接管的系统驱动或其他应用。
+template <typename Request>
+void restoreAudioDriver(int fd, int controlId, Request request) {
+    if (fd < 0 || controlId < 0 || controlId > 255) return;
+    usbdevfs_getdriver driver{};
+    driver.interface = static_cast<unsigned>(controlId);
+    if (request(fd, USBDEVFS_GETDRIVER, &driver) >= 0 || errno != ENODATA) return;
+    usbdevfs_ioctl connect{controlId, USBDEVFS_CONNECT, nullptr};
+    request(fd, USBDEVFS_IOCTL, &connect);
+}
+
 // 兼顾高采样率的供数余量和拖动进度时的内存开销，容量保持为二的幂以支持计数回绕。
-constexpr unsigned kCapacity = 1024 * 1024;
+constexpr unsigned kCapacity = 4 * 1024 * 1024;
 constexpr unsigned bufferLimit(unsigned rate, unsigned frame) {
-    const unsigned target = rate * frame / 2;
+    const unsigned target = rate * frame;
     return target < 256 * 1024 ? 256 * 1024 : target > kCapacity ? kCapacity : target;
 }
 static_assert(bufferLimit(48000, 4) == 256 * 1024);
-static_assert(bufferLimit(192000, 8) == 768000);
-static_assert(bufferLimit(384000, 8) == kCapacity);
+static_assert(bufferLimit(192000, 8) == 1536000);
+static_assert(bufferLimit(384000, 8) == 3072000);
+static_assert(bufferLimit(768000, 8) == kCapacity);
 
 // 断供后零星到达的 PCM 先积累一小段，避免每个短包都在声音和静音之间反复切换。
 // 正常启动不等待，短尾音也有明确的等待上限。只看帧数，不改变采样值或播放时钟。
@@ -59,7 +72,7 @@ constexpr bool recoveryCheck() {
 static_assert(recoveryCheck());
 // 高速短间隔端点合并微帧，减少线程唤醒。单次提交限制在 48 KiB 内。
 constexpr unsigned kPackets = 32;
-constexpr unsigned kPool = 24;
+constexpr unsigned kPool = 40;
 struct Schedule {
     unsigned packets, slots;
 };
@@ -69,13 +82,18 @@ constexpr Schedule schedule(unsigned ticks, unsigned interval, unsigned maxPacke
     while (packets < kPackets && packets * interval < 4 * perMs &&
            packets * 2 * maxPacket <= 48 * 1024) packets *= 2;
     const unsigned duration = packets * interval;
-    const unsigned slots = (48 * perMs + duration - 1) / duration;
+    // PCM 缓存只能抵御解码延迟。另给内核预排约 80 ms，覆盖后台 USB 线程迟醒。
+    const unsigned slots = (80 * perMs + duration - 1) / duration;
     return {packets, slots < 4 ? 4 : slots};
 }
-static_assert(schedule(8000, 1, 1024).packets == 32 && schedule(8000, 1, 1024).slots == 12);
+static_assert(schedule(8000, 1, 1024).packets == 32 && schedule(8000, 1, 1024).slots == 20);
 static_assert(schedule(8000, 1, 3072).packets == 16 && schedule(8000, 1, 3072).slots <= kPool);
-static_assert(schedule(8000, 2, 1024).slots == 12 && schedule(8000, 4, 1024).slots == 12);
-static_assert(schedule(1000, 1, 1023).slots == 6 && schedule(1000, 2, 1023).slots == 4);
+static_assert(schedule(8000, 2, 1024).slots == 20 && schedule(8000, 4, 1024).slots == 20);
+static_assert(schedule(1000, 1, 1023).slots == 10 && schedule(1000, 2, 1023).slots == 5);
+constexpr bool queueFull(unsigned queued, int error) {
+    return queued >= 2 && (error == EAGAIN || error == ENOSPC || error == ENOMEM);
+}
+static_assert(queueFull(2, EAGAIN) && !queueFull(1, EAGAIN) && !queueFull(4, ENODEV));
 constexpr size_t kUrbSize = sizeof(usbdevfs_urb) + kPackets * sizeof(usbdevfs_iso_packet_desc);
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 
@@ -139,7 +157,7 @@ struct Engine {
     int64_t lastCompletion = 0, maxGapUs = 0;
     pthread_t thread;
     bool running = false;
-    std::atomic<bool> stop{false}, disconnected{false}, paused{false}, muted{false};
+    std::atomic<bool> stop{false}, disconnected{false}, paused{false}, muted{false}, draining{false};
     std::atomic<int64_t> played{0};
 
     ~Engine() {
@@ -191,6 +209,8 @@ struct Engine {
             const unsigned bytes = frames * frameSize;
             auto* dst = slot.payload + urb->buffer_length;
             const bool idle = paused.load(std::memory_order_relaxed);
+            // 解码器已交付尾帧时不再等下一批数据。只有实际写入设备的帧才推进时钟。
+            if (recovery.pending && draining.load(std::memory_order_acquire)) recovery.reset();
             const bool waiting = !idle && recovery.pending && recovery.hold(
                 (ring.head.load(std::memory_order_acquire) - ring.tail.load(std::memory_order_relaxed)) / frameSize, frames);
             const unsigned media = idle || waiting ? 0 : ring.read(dst, bytes);
@@ -213,8 +233,7 @@ struct Engine {
         }
     }
 
-    bool submit(Slot& slot) {
-        prepare(slot);
+    bool submitPrepared(Slot& slot) {
         auto* urb = slot.urb;
         int result;
         do {
@@ -232,9 +251,16 @@ struct Engine {
     }
 
     bool pump() {
+        Slot* deferred = nullptr;
         for (unsigned i = 0; i < poolSize; ++i) {
             if (stop.load()) return true;
-            if (!submit(pool[i])) return false;
+            prepare(pool[i]);
+            if (!submitPrepared(pool[i])) {
+                // 部分控制器的队列比目标短。保留已经取出的 PCM，回收第一个请求后原样补交。
+                if (!queueFull(i, errno)) return false;
+                deferred = &pool[i];
+                break;
+            }
         }
         while (!stop.load()) {
             // 先连续取完已完成的请求，队列空时才等待，避免延迟唤醒后反复轮询。
@@ -270,7 +296,14 @@ struct Engine {
                 frames += slot->mediaBytes[i] / frameSize;
             }
             played.fetch_add(frames);
-            if (!stop.load() && !submit(*slot)) return false;
+            if (stop.load()) break;
+            if (deferred) {
+                if (!submitPrepared(*deferred)) return false;
+                deferred = nullptr;
+            } else {
+                prepare(*slot);
+                if (!submitPrepared(*slot)) return false;
+            }
         }
         return true;
     }
@@ -302,7 +335,8 @@ struct Engine {
 
     static void* run(void* arg) {
         auto* engine = static_cast<Engine*>(arg);
-        setpriority(PRIO_PROCESS, 0, -19);
+        pthread_setname_np(pthread_self(), "NckikUsbAudio");
+        if (setpriority(PRIO_PROCESS, 0, -19) != 0) setpriority(PRIO_PROCESS, 0, -16);
         if (!engine->pump()) engine->disconnected.store(true);
         engine->cancel();
         return nullptr;
@@ -331,6 +365,17 @@ Engine* lookup(jlong id) {
 extern "C" JNIEXPORT jint JNICALL
 Java_com_nckik_music_audio_UsbUacNative_nativeGetSpeed(JNIEnv*, jclass, jint fd) {
     return ioctl(fd, USBDEVFS_GET_SPEED, 0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nckik_music_audio_UsbUacNative_nativeRestoreAudioDriver(JNIEnv*, jclass, jint fd, jint controlId) {
+    restoreAudioDriver(fd, controlId, [](int file, unsigned long op, void* data) {
+        int status;
+        do {
+            status = ioctl(file, op, data);
+        } while (status < 0 && errno == EINTR);
+        return status;
+    });
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -403,12 +448,18 @@ Java_com_nckik_music_audio_UsbUacNative_nativeWrite(
         static_cast<jlong>(offset) + length > env->GetDirectBufferCapacity(data)) return -1;
     auto* src = static_cast<uint8_t*>(env->GetDirectBufferAddress(data));
     if (!src) return -1;
-    if (pthread_mutex_trylock(&mutex) != 0) return 0;
+    // 单写端已按可写帧数转换完 PCM，此时不能因句柄锁短暂占用而丢掉音量渐变进度。
+    Guard guard;
     Engine* e = lookup(handle);
-    const int result = (!e || e->disconnected.load()) ? -1 :
-        static_cast<int>(e->ring.write(src + offset, length, e->frameSize));
-    pthread_mutex_unlock(&mutex);
-    return result;
+    if (!e || e->disconnected.load()) return -1;
+    e->draining.store(false, std::memory_order_release);
+    return static_cast<int>(e->ring.write(src + offset, length, e->frameSize));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nckik_music_audio_UsbUacNative_nativeDrain(JNIEnv*, jclass, jlong handle) {
+    Guard guard;
+    if (Engine* e = lookup(handle)) e->draining.store(true, std::memory_order_release);
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -439,6 +490,7 @@ Java_com_nckik_music_audio_UsbUacNative_nativeFlush(JNIEnv*, jclass, jlong handl
     e->ring.tail.store(0);
     e->ring.head.store(0);
     e->played.store(0);
+    e->draining.store(false);
     e->phase = 0;
     if (!e->disconnected.load()) e->start();
 }

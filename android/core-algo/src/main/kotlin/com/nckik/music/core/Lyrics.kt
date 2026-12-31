@@ -25,6 +25,7 @@ object Lyrics {
         var nextT: Double? = null,
         var prevTimed: Int? = null,
         var roma: String? = null,
+        var estimatedTiming: Boolean = false,
     )
 
     @Serializable
@@ -462,6 +463,7 @@ object Lyrics {
                     spreadChars(chars, word.text, word.t, maxOf(0.12, end - word.t), capped = true)
                 }
             } else {
+                line.estimatedTiming = true
                 val span = if (next == null) 4.0 else maxOf(0.3, next.t - line.t)
                 spreadChars(chars, line.text, line.t, span, capped = true)
             }

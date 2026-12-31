@@ -1188,30 +1188,64 @@ function bindLanStream() {
   }
   const secure = $('#lanSecure');
   const devices = $('#lanTrustedDevices');
+  const review = createCollectionReview(api);
   let deviceSnapshot = '';
   function renderDevices(status) {
     const snapshot = JSON.stringify([status.secure, status.trustedDevices, status.pairUrl, status.expired, status.allowOffline]);
     if (snapshot === deviceSnapshot) return;
     deviceSnapshot = snapshot;
     devices.replaceChildren();
+    review.reconcile(status);
     $('#lanStreamQr').hidden = !status.qrSvg;
     $('#lanStreamQr').innerHTML = status.qrSvg;
-    $('#lanStreamUrl').textContent = status.expired ? '配对码已过期，请刷新。' : status.pairUrl || (status.secure ? '已配对。添加其他手机请刷新配对码。' : '');
+    const manual = $('#lanPairManual');
+    if ($('#lanStreamUrl').textContent !== status.pairUrl) manual.open = false;
+    manual.hidden = !status.pairUrl;
+    $('#lanStreamUrl').textContent = status.pairUrl || '';
+    $('#lanPairHint').textContent = status.expired ? '配对码已过期，请刷新。'
+      : status.pairUrl ? (status.secure ? '用手机扫码配对，配对码 2 分钟内有效。' : '用手机扫码临时连接。')
+      : status.secure ? '已配对。添加其他手机请刷新配对码。' : '';
     for (const device of status.trustedDevices || []) {
       const row = document.createElement('div');
-      row.className = 'line';
-      const label = document.createElement('span');
-      label.textContent = device.name + ' · ' + new Date(device.savedAt).toLocaleString();
+      row.className = 'trusted-device';
+      const meta = document.createElement('div');
+      meta.className = 'device-info';
+      const label = document.createElement('strong');
+      label.textContent = device.name;
+      const pairedAt = document.createElement('small');
+      pairedAt.textContent = '配对时间 ' + new Date(device.savedAt).toLocaleString();
+      meta.append(label, pairedAt);
+      const actions = document.createElement('div');
+      actions.className = 'device-actions';
+      actions.setAttribute('role', 'group');
+      actions.setAttribute('aria-label', device.name + '的权限和同步');
       const button = document.createElement('button');
       button.className = 'ghost';
       button.textContent = '撤销授权';
-      button.onclick = () => refresh(() => api.lanStreamRevoke(device.id));
+      button.onclick = () => {
+        const warning = document.createElement('small');
+        warning.textContent = '撤销后需要重新配对。手机上已保存的音乐会保留。';
+        const cancel = document.createElement('button');
+        cancel.className = 'ghost';
+        cancel.textContent = '取消';
+        const confirm = document.createElement('button');
+        confirm.className = 'ghost';
+        confirm.textContent = '确认撤销';
+        confirm.onclick = () => refresh(() => api.lanStreamRevoke(device.id));
+        const previous = [...actions.children];
+        cancel.onclick = () => { actions.replaceChildren(...previous); button.focus(); };
+        actions.replaceChildren(warning, cancel, confirm);
+        cancel.focus();
+      };
       const permission = document.createElement('button');
       permission.className = 'ghost';
       permission.disabled = !status.allowOffline;
       permission.textContent = !status.allowOffline ? '保存已关闭' : device.offline ? '禁止保存' : '允许保存';
       permission.onclick = () => refresh(() => api.lanStreamAllowDevice({ id: device.id, enabled: !device.offline }));
-      row.append(label, permission, button);
+      actions.append(permission);
+      if (status.allowCollection) review.actions(device, actions, meta);
+      actions.append(button);
+      row.append(meta, actions);
       devices.append(row);
     }
   }

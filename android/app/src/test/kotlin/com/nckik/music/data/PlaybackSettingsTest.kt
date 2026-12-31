@@ -10,6 +10,16 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class PlaybackSettingsTest {
+    @Test fun singleUsbSwitchPreservesPreviousOnOffState() {
+        for (id in listOf("auto", "bit_perfect", "user_space")) {
+            val settings = AppSettingsState(usbExclusiveMode = id).normalizedSettings()
+            assertEquals("auto", settings.usbExclusiveMode)
+            assertEquals(UsbExclusiveMode.Auto, settings.usbExclusive)
+            assertEquals(UsbExclusiveMode.Off, settings.copy(usbExclusiveMode = "off").usbExclusive)
+        }
+        assertEquals(UsbExclusiveMode.Off, AppSettingsState().usbExclusive)
+    }
+
     @get:Rule val directory = TemporaryFolder()
 
     @Test

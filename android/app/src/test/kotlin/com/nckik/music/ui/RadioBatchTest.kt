@@ -14,6 +14,35 @@ import org.junit.Test
 
 class RadioBatchTest {
     private val song = LocalTrack("本地1", "file:///1", "夜晚", "歌手", "专辑", 180.0)
+    @Test fun feedbackWaitsForStorageWithoutBlockingPlaybackCallbacks() = runBlocking {
+        val gate = RadioWrites(this)
+        val started = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val events = mutableListOf<String>()
+        val saving = launch(kotlinx.coroutines.Dispatchers.IO) {
+            gate.transaction {
+                started.complete(Unit)
+                check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                events.add("同步完成")
+            }
+        }
+        started.await()
+        val first = gate.edit { events.add("刚刚播放") }
+        val second = gate.edit { events.add("不感兴趣") }
+        val last = gate.edit { events.add("撤销") }
+        kotlinx.coroutines.yield()
+        try {
+            assertFalse(first.isCompleted)
+            assertTrue(events.isEmpty())
+            events.add("更新播放进度")
+        } finally { release.countDown() }
+        for (job in listOf(saving, first, second, last)) job.join()
+        assertEquals(listOf("更新播放进度", "同步完成", "刚刚播放", "不感兴趣", "撤销"), events)
+        runCatching { gate.transaction { throw java.io.IOException("写入失败") } }
+        gate.edit { events.add("重试成功") }.join()
+        assertEquals("重试成功", events.last())
+    }
+
     @Test fun sameRecordingAcrossSourcesKeepsSeparateLiveVersions() {
         assertEquals(song.radioIdentity(), song.copy(id="其他", artist=" 歌手 ").radioIdentity())
         assertNotEquals(song.radioIdentity(), song.copy(title="夜晚 (Live)").radioIdentity())
@@ -30,6 +59,14 @@ class RadioBatchTest {
             setOf(heard.radioIdentity())::contains, setOf(disliked.radioIdentity())::contains))
         assertTrue(freshRadioTracks(listOf(song), emptyList(), setOf(song.id)::contains, { false }).isEmpty())
         assertEquals(song.id, song.copy(artist = " 未知艺人 ").radioIdentity())
+    }
+
+    @Test fun synchronizedFeedbackOnlyPrunesAutomaticFutureRadioRows() {
+        val automatic = song.copy(radioItem = true)
+        val rows = listOf(automatic, automatic, automatic.copy(radioItem = false), automatic,
+            automatic.copy(id = "ne:29"), automatic.copy(id = "ne:30"))
+        val remove = com.nckik.music.audio.QueueEdits.pendingRadio(rows, 1, setOf("ne:29")) { it.id != "ne:30" }
+        assertEquals(setOf(3), remove)
     }
 
     @Test fun cancelledScanKeepsCompletedRowsAndSkipsHealthyTracks() = runBlocking {

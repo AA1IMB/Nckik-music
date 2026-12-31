@@ -17,7 +17,6 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -26,6 +25,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -60,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -87,7 +90,6 @@ import com.nckik.music.ui.components.GlassTextField
 import com.nckik.music.ui.theme.LocalNckikTheme
 import com.nckik.music.ui.theme.NckikSpacing
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -116,11 +118,12 @@ fun LanTransferSheet(
         val title = when {
             state.result != null -> "传输完成"
             preview != null -> "预览确认"
-            else -> "电脑局域网串流与遥控"
+            else -> "设备互联"
         }
         GlassSheetHeader(title, onDismiss = onDismiss.takeIf { canDismiss })
+        var viewportHeight by remember { mutableIntStateOf(0) }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier.fillMaxWidth().onSizeChanged { viewportHeight = it.height }.verticalScroll(rememberScrollState())
                 .padding(horizontal = NckikSpacing.page).padding(bottom = NckikSpacing.section),
             verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
         ) {
@@ -146,7 +149,7 @@ fun LanTransferSheet(
                     }
                 }
                 else -> LanLinkPanel(model, settings, state.busyMessage == null) {
-                    LanScannerInput(state.busyMessage == null, onConnect)
+                    LanScannerInput(state.busyMessage == null, viewportHeight, onConnect)
                 }
             }
             state.busyMessage?.let {
@@ -164,7 +167,8 @@ fun LanTransferSheet(
 }
 
 @Composable
-private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun LanScannerInput(enabled: Boolean, viewportHeight: Int, onConnect: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val tokens = LocalNckikTheme.current
@@ -201,7 +205,7 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pending = null },
             title = { Text("记住这台电脑？") },
-            text = { Text("确认配对码来自你的电脑。以后打开应用时，将在局域网内自动重连。") },
+            text = { Text("请确认这是你电脑上的配对码。以后打开应用时，手机会在同一局域网内自动连接这台电脑。") },
             confirmButton = { GlassTextButton(onClick = { pending = null; onConnect(raw) }) { Text("配对并记住") } },
             dismissButton = { GlassTextButton(onClick = { pending = null }) { Text("取消") } },
         )
@@ -216,12 +220,21 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
         if (hasCamera && granted) {
             if (enabled) {
+                val finder = remember { BringIntoViewRequester() }
+                val side = with(LocalDensity.current) {
+                    if (viewportHeight > 0) minOf(240.dp, viewportHeight.toDp()) else 240.dp
+                }
                 Box(
-                    Modifier.align(Alignment.CenterHorizontally).widthIn(max = 240.dp)
+                    Modifier.align(Alignment.CenterHorizontally).widthIn(max = side)
+                        .bringIntoViewRequester(finder)
                         .fillMaxWidth().aspectRatio(1f).clip(tokens.cardShape).background(Color.Black),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (resumed && cameraError == null && !scanPaused) {
+                        // 只在开始扫码或可见高度变化时滚动，保留用户随后手动滚动的位置。
+                        LaunchedEffect(viewportHeight) {
+                            if (viewportHeight > 0) finder.bringIntoView()
+                        }
                         QrCameraPreview(
                             onScan = {
                                 scanPaused = true
@@ -240,13 +253,13 @@ private fun LanScannerInput(enabled: Boolean, onConnect: (String) -> Unit) {
                     }
                 }
                 Text(
-                    cameraError ?: if (scanPaused) "可重新扫码或粘贴链接重试。" else "将电脑端的局域网传输二维码放入取景框",
+                    cameraError ?: if (scanPaused) "可重新扫码或粘贴链接重试。" else "对准电脑上的二维码",
                     color = tokens.ctl,
                 )
             }
         } else {
             Text(
-                if (hasCamera) "允许相机权限后即可扫码，也可以粘贴电脑端的链接。"
+                if (hasCamera) "扫码需要相机权限，也可以粘贴电脑上的链接。"
                 else "此设备没有后置相机，可粘贴电脑端的链接。",
                 color = tokens.ctl,
             )
@@ -361,7 +374,7 @@ private class QrCamera(
     private var luminance = ByteArray(0)
 
     // 预览尺寸和变换只在主线程更新。
-    private var previewSize: Size? = null
+    private var previewSize: QrSize? = null
     private var sensorOrientation = 0
     private var lastRotation = -1
     private var lastWidth = 0
@@ -383,10 +396,10 @@ private class QrCamera(
                 }
                 val characteristics = manager.getCameraCharacteristics(cameraId)
                 val formats = checkNotNull(characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP))
-                val frameSize = checkNotNull(formats.getOutputSizes(ImageFormat.YUV_420_888))
-                    .minBy { abs(it.width - 640) + abs(it.height - 480) }
-                val textureSize = checkNotNull(formats.getOutputSizes(SurfaceTexture::class.java))
-                    .minBy { abs(it.width - frameSize.width) + abs(it.height - frameSize.height) }
+                val (textureSize, frameSize) = qrStreams(
+                    formats.getOutputSizes(SurfaceTexture::class.java).map { QrSize(it.width, it.height) },
+                    formats.getOutputSizes(ImageFormat.YUV_420_888).map { QrSize(it.width, it.height) },
+                )
                 val orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
                 texture.setDefaultBufferSize(textureSize.width, textureSize.height)
                 surface = Surface(texture)
@@ -450,8 +463,11 @@ private class QrCamera(
                     val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         outputs.forEach { addTarget(it) }
                         val autofocus = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
-                        if (autofocus?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true) {
-                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                        listOf(
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+                        ).firstOrNull { autofocus?.contains(it) == true }?.let {
+                            set(CaptureRequest.CONTROL_AF_MODE, it)
                         }
                     }
                     configured.setRepeatingRequest(request.build(), null, handler)
@@ -529,14 +545,10 @@ private class QrCamera(
         lastWidth = width
         lastHeight = height
         lastRotation = rotation
-        val angle = (sensorOrientation - rotation + 360) % 360
-        val swap = angle == 90 || angle == 270
-        val rotatedWidth = if (swap) size.height else size.width
-        val rotatedHeight = if (swap) size.width else size.height
-        val fill = maxOf(width.toFloat() / rotatedWidth, height.toFloat() / rotatedHeight)
+        val transform = qrTransform(size, QrSize(width, height), sensorOrientation, rotation)
         view.setTransform(Matrix().apply {
-            setScale(size.width * fill / width, size.height * fill / height, width / 2f, height / 2f)
-            postRotate(angle.toFloat(), width / 2f, height / 2f)
+            setScale(transform.scaleX, transform.scaleY, width / 2f, height / 2f)
+            postRotate(transform.rotation.toFloat(), width / 2f, height / 2f)
         })
     }
 

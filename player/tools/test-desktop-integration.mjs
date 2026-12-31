@@ -11,6 +11,50 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 
+test('同步预览只有一张长歌单时也能搜索，两列分别定位，筛选时不发送选择', async () => {
+  const element = tag => ({
+    tag, children: [], dataset: {}, scrollTop: 0, value: '',
+    append(...nodes) {
+      for (const el of nodes) {
+        el.parentElement = this;
+        el.offsetTop = this.children.length * 20;
+        this.children.push(el);
+      }
+    },
+    replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
+    after(el) { this.parentElement.append(el); },
+    setAttribute() {}, scrollIntoView() {}, focus() {},
+    querySelectorAll(selector) {
+      return this.children.flatMap(el => [
+        ...(selector === el.tag || selector === '.' + el.className ? [el] : []),
+        ...el.querySelectorAll(selector)
+      ]);
+    }
+  });
+  const tracks = Array.from({ length: 2000 }, (_, i) => ({ id: 'ne:' + i, title: '曲目' + i }));
+  const rows = [{ key: 'p|mix', kind: 'conflict', pick: 'skip',
+    pc: { name: '通勤', tracks }, phone: { name: '通勤', tracks: [...tracks].reverse() } }];
+  const panel = element('section'), bar = element('div'), requests = [];
+  const ctx = createContext({ $: () => panel, document: { createElement: element } });
+  runInContext(fs.readFileSync(new URL('../renderer/modules/collection-review.js', import.meta.url), 'utf8'), ctx);
+  const review = ctx.createCollectionReview({ lanStreamReview: async ({ action }) => {
+    requests.push(action);
+    return { rows };
+  } });
+  review.actions({ id: 'test', collection: true, sync: { ticket: 'one', count: 1 } }, bar);
+  await bar.children.find(el => el.textContent.startsWith('查看变更')).onclick();
+  const [input] = panel.querySelectorAll('input');
+  input.value = '曲目1899';
+  input.oninput();
+  const [item] = panel.querySelectorAll('details');
+  item.open = true;
+  item.ontoggle();
+  assert.deepEqual(panel.querySelectorAll('ol').map(n => n.scrollTop), [1899 * 20, 100 * 20]);
+  await panel.querySelectorAll('button').find(b => b.textContent === '返回全部变更').onclick();
+  assert.equal(input.value, '');
+  assert.deepEqual(requests, ['view']);
+});
+
 function preload(ipcRenderer) {
   let api;
   const contextBridge = { exposeInMainWorld: (_, methods) => { api = methods; } };
@@ -118,12 +162,98 @@ test('私有源 IPC、持久化、混音协议和独占回环代理', async t =>
   assert(!fs.existsSync(path.join(dir, 'private-sources.bin')));
 });
 
+test('多屏缩放和拔屏后保留原位置，越界时收拢主窗、迷你窗并释放监听', async () => {
+  const { fitToWorkArea, watchWindow } = require('../main/window-recovery');
+  const { EventEmitter } = require('node:events');
+  const wa = { x: -1600, y: -80, width: 1600, height: 860 };
+  const normal = { x: -1400, y: -24, width: 1000, height: 660 };
+  assert.deepEqual(fitToWorkArea(normal, wa), normal);
+  assert.deepEqual(fitToWorkArea({ x: 2800, y: 1200, width: 1700, height: 1000 }, wa), wa);
+  const mini = { x: 100, y: 900, width: 384, height: 116 };
+  const adjusted = { x: -384, y: 664, width: 384, height: 116 };
+  assert.deepEqual(fitToWorkArea(mini, wa, true), adjusted);
+  const events = [], moves = [];
+  const screen = Object.assign(new EventEmitter(), { getDisplayMatching: () => ({ workArea: wa }) });
+  const powerMonitor = new EventEmitter();
+  const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, isMinimized: () => false,
+    isMaximized: () => false, isFullScreen: () => false, getBounds: () => mini, setBounds: next => moves.push(next) });
+  watchWindow({ win, screen, powerMonitor, mini: () => true, send: (_, data) => events.push(data.power) });
+  powerMonitor.emit('suspend');
+  powerMonitor.emit('resume');
+  screen.emit('display-metrics-changed');
+  screen.emit('display-removed');
+  await new Promise(resolve => setTimeout(resolve, 210));
+  assert.deepEqual(events, ['suspend', 'resume']);
+  assert.deepEqual(moves, [adjusted]);
+  win.emit('closed');
+  assert.equal(screen.listenerCount('display-removed') + powerMonitor.listenerCount('resume'), 0);
+});
+
+test('独占唤醒只用原端点，忽略重复唤醒、换歌、拖动和等待期间的设备切换', async () => {
+  for (const name of ['lyrics', 'queue', 'solar', 'cue', 'palette', 'theme', 'replaygain']) require('../core/' + name);
+  let devices, polls = 0, change = () => {};
+  const actions = [], notices = [];
+  const ctx = createContext({
+    window: { NckikCore: globalThis.NckikCore, api: { exclStop: async () => {}, exclDevices: async () => {
+      polls++;
+      change();
+      return { ok: true, devices };
+    } } },
+    Audio: class { paused = true; currentTime = 0; }, setTimeout: fn => fn(),
+    noop: () => {}, notify: text => notices.push(text), actions, performance,
+    document: { querySelector: () => null, querySelectorAll: () => [] }
+  });
+  const run = code => runInContext(code, ctx);
+  for (const name of ['state', 'playback-engine']) {
+    run(fs.readFileSync(new URL('../renderer/modules/' + name + '.js', import.meta.url), 'utf8'));
+  }
+  run(`toast = notify; syncClock = syncPlayIcon = stopFrame = renderFrameOnce = persistPos = sampleCurrentPlaybackHistory = noop;
+    playAt = (index, options) => actions.push([index, options.seekTo, options.resumeOutput.id]);`);
+  async function suspend(playing = true) {
+    polls = 0;
+    change = () => {};
+    run(`S.q = [{id:'one'}, {id:'two'}]; S.i = 0; S.settings = {usbExclusive: true, exclusiveDeviceId: 'a'};
+      Object.assign(S.excl, {active:true, playing: ${playing}, info:{deviceId:'a'}, pos:45, dur:250});
+      S.playing = ${playing};`);
+    await run('handleExclusivePower("suspend")');
+    assert.equal(run('pbTime()'), 45);
+    assert.equal(run('pbDuration()'), 250);
+    assert.equal(run('S.playing || S.excl.active'), false);
+  }
+  const resume = () => run('handleExclusivePower("resume")');
+  devices = [{ id: 'b', isDefault: true }];
+  await suspend();
+  await resume();
+  assert.equal(polls, 4);
+  assert.equal(notices.length, 1);
+  await suspend(false);
+  devices = [{ id: 'a' }];
+  await resume();
+  assert.equal(polls, 0);
+  await suspend();
+  change = () => run('S.i = 1');
+  await resume();
+  await suspend();
+  change = () => run('S.settings.exclusiveDeviceId = "b"');
+  await resume();
+  await suspend();
+  run('pbSeek(80)');
+  await resume();
+  assert.equal(run('pbTime()'), 80);
+  assert.equal(actions.length, 0);
+  await suspend();
+  devices = [];
+  change = () => { if (polls === 2) devices = [{ id: 'a' }]; };
+  await Promise.all([resume(), resume()]);
+  assert.deepEqual(actions.map(row => Array.from(row)), [[0, 45, 'a']]);
+});
+
 test('私有曲目进入统一队列，局域网遥控和接力仅分享可传输曲目', async () => {
   for (const name of ['lyrics', 'queue', 'solar', 'cue', 'palette', 'theme', 'replaygain']) require('../core/' + name);
   const html = fs.readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   assert.deepEqual([...html.matchAll(/src="modules\/(.+?)\.js"/g)].map(m => m[1]), [
     'state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'online-sources',
-    'playback-engine', 'stats-view', 'settings-shell', 'settings-tools', 'practice', 'health', 'personal-music'
+    'playback-engine', 'stats-view', 'settings-shell', 'collection-review', 'settings-tools', 'practice', 'health', 'personal-music'
   ]);
   assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
     ['secTheme', 'secPlay', 'secAudio', 'secLyrics', 'secLibrary', 'secAcc', 'secLink', 'secCache', 'secAbout']);
@@ -132,7 +262,7 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
   const targets = [];
   const ctx = createContext({
     window: { NckikCore: globalThis.NckikCore, api: { exclLoad: noop } },
-    Audio: class { currentTime = 7; }, noop, targets,
+    Audio: class { currentTime = 7; }, noop, targets, performance,
     document: { querySelector: () => null, querySelectorAll: () => [] }
   });
   const run = code => runInContext(code, ctx);
@@ -178,12 +308,15 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
   const Module = require('node:module');
   const { createLanStreamServer } = require('../main/lan-stream');
   const load = Module._load;
-  let registerLanStreamIpc, createStatsIpc;
+  let registerLanStreamIpc, createStatsIpc, syncSession;
   try {
     Module._load = (name, ...args) => {
       if (name === 'electron') return { ipcMain: { on: listen, handle: listen } };
       if (name === './lan-stream') return {
-        createLanStreamServer: opts => createLanStreamServer({ ...opts, allowLoopback: true })
+        createLanStreamServer: opts => {
+          syncSession = opts.collectionSession;
+          return createLanStreamServer({ ...opts, allowLoopback: true });
+        }
       };
       return load.call(Module, name, ...args);
     };
@@ -191,10 +324,29 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
     ({ createStatsIpc } = require('../main/stats-ipc'));
   } finally { Module._load = load; }
   const stats = createStatsIpc({ paths: { statsPath: path.join(dir, 'stats.json') } });
-  const bridge = registerLanStreamIpc({ stats, appVersion: '2.2.0', win: { webContents: sender } });
+  const system = { commitCollection: ({ next }) => { localCollection = next; writes++; } };
+  const listsPath = path.join(dir, 'lists.json');
+  const bridge = registerLanStreamIpc({ paths: { userDir: dir, userListsPath: listsPath }, system, stats, appVersion: '2.2.0', win: { webContents: sender } });
   t.after(bridge.stop);
   let playing = false;
+  let localCollection = { favorites: [], playlists: [], offsets: {}, bindings: {}, played: [], disliked: [] };
+  let allowed = true, revokeAtWrite = true, writes = 0;
+  function tryWrite(payload, source = sender) {
+    const replies = [];
+    const event = { sender: source, set returnValue(value) { replies.push(value); } };
+    handlers.get('lists:commit-collection')(event, payload);
+    assert.equal(replies.length, 1);
+    return replies[0];
+  }
   api.onLanStreamCommand((action, payload) => {
+    if (action === 'collectionRead') return localCollection;
+    if (action === 'collectionWrite') {
+      assert.equal(tryWrite(payload, {}), 'denied');
+      if (revokeAtWrite) allowed = false;
+      const result = tryWrite(payload);
+      assert.equal(tryWrite(payload), 'denied');
+      return result === true ? 'ok' : result;
+    }
     if (action === 'collection') return { ...payload, secret: 'private', history: [{ id: file }] };
     if (action === 'library') return [{ path: file, title: '曲目' }, { path: 'nd:test' }];
     if (action === 'offlinePlaylists') return [{ name: '测试', id: 'name', tracks: ['nd:test', file] }];
@@ -259,6 +411,26 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
     assert.equal(reply.stats.events.reduce((n, e) => n + e.listenedSec, 0), 101);
     assert.deepEqual(reply.stats, stats.readStatsStore());
   }
+  // 在已通过校验的请求到达渲染进程后撤销授权，最后一次同步写盘仍必须拒绝。
+  const request = (op, extra) => syncSession.exchange('device', { version: 2, op, ...extra },
+    { valid: () => allowed, paths: new Map(), lists: false });
+  const start = { changes: { 'o|ne:1': 1.5 }, scope: ['lyrics'], revision: '', blocked: [], deleted: [] };
+  const { ticket } = await request('preview', start);
+  await assert.rejects(request('commit', { ticket, choices: {} }), e => e.syncCode === 'denied');
+  assert.equal(writes, 0);
+  allowed = true;
+  revokeAtWrite = false;
+  await request('resume', { ticket });
+  assert.equal(writes, 1);
+  assert.equal(localCollection.offsets['ne:1'], 1.5);
+  await request('ack', { ticket });
+  const storage = require('../storage');
+  fs.writeFileSync(listsPath, '{}');
+  storage.readJSON(listsPath, null, require('../main/collection-delta').listsIntact);
+  await assert.rejects(request('preview', start), e => e.syncCode === 'damaged');
+  assert.equal(writes, 1);
+  storage.markRestored([listsPath]);
+  assert.equal((await request('preview', { ...start, revision: ticket, changes: {} })).rows.length, 0);
 });
 
 // 只注入合成元数据，不依赖账号和外部站点。
@@ -273,16 +445,18 @@ function radioContext(extra = {}, localStorage) {
   const S = { settings: { playlist: original, radioEnabled: true, radioSource: 'net', playMode: 'shuffle',
     playPos: { id: original[0].id, t: 17 } }, tracks: [], q: [], i: -1, favSet: new Set() };
   const calls = [];
-  const window = { api: extra, localStorage, NckikCore: { radio: require('../core/radio') } };
+  const window = { api: extra, localStorage, NckikCore: { radio: require('../core/radio'), playlistCodec: require('../core/playlist-codec') } };
   const context = createContext({
     resolvePlaybackInfo: extra.resolvePlaybackInfo || (async () => ({ ok: true })),
     isTrialPlayback: require('../core/queue').isTrialPlayback,
     window, $, S, setTimeout, clearTimeout, switchingStream: false, document: { body: { classList: { toggle: noop } } },
+    NckikCore: window.NckikCore, backupState: {}, userListsSnapshot: () => ({}), pbTime: () => 31,
+    installUserLists: noop, refreshUserLists: noop, syncFavoriteButtons: noop,
     sourceOf: id => id.startsWith('ne:') ? 'netease' : 'local', loadListeningStats: async () => {},
     statsUi: { hiddenSources: new Set(), hiddenTracks: new Set() }, currentStatsStore: () => ({ events: [] }),
     favoriteId: id => id, esc: s => s, plItems: () => S.settings.playlist,
     curTrack: () => S.q[S.i], queueIndexOf: id => S.q.findIndex(t => t.id === id),
-    plCommitOrder: items => { S.settings.playlist = items; },
+    plCommitOrder: items => { S.settings.playlist = S.q = items; },
     plToItem: t => ({ ...t, id: t.path || t.id }), syncModeBtn: noop, plSave: noop, renderPl: noop,
     clearGaplessQueue: noop, restorePos: () => calls.push('恢复'), saveSettings: noop,
     rebuildQueue: () => { S.q = S.settings.playlist; },
@@ -341,6 +515,11 @@ test('电台重启后排除全部已播曲目，候选耗尽时停止，手动�
   await second.app.coldStart();
   assert.equal(second.calls.length, 0);
   second.$('#radioReset').onclick();
+  assert.equal(second.$('#radioResetAsk').hidden, false);
+  second.$('#radioResetCancel').onclick();
+  assert.ok(JSON.parse(ids).includes('ne:25'));
+  second.$('#radioReset').onclick();
+  second.$('#radioResetConfirm').onclick();
   const third = radioContext(api, storage);
   await third.app.coldStart();
   assert.equal(third.S.q.length, 2);
@@ -521,4 +700,278 @@ test('取消电台选曲后不再发送超时重试请求', async () => {
   await boot;
   assert.equal(attempts, 1);
   assert.deepEqual(calls, []);
+});
+
+function queueHarness(mode = 'seq') {
+  for (const name of ['lyrics', 'queue', 'solar', 'cue', 'palette', 'theme', 'replaygain']) require('../core/' + name);
+  const controls = new Map(), notices = [], positions = [], saves = [], loads = [];
+  const element = id => {
+    if (!controls.has(id)) controls.set(id, { classList: { toggle() {} } });
+    return controls.get(id);
+  };
+  const ctx = createContext({
+    Audio: class { paused = true; currentTime = 37; },
+    document: { querySelector: element, querySelectorAll: () => [] },
+    window: { NckikCore: globalThis.NckikCore, api: { setPlayPos: pos => positions.push(pos) } },
+    noop: () => {}, performance, notify: s => notices.push(s),
+    saveSettings: () => saves.push(structuredClone(state.settings)), loads
+  });
+  const run = code => runInContext(code, ctx);
+  for (const name of ['state', 'playlists', 'playback-engine']) {
+    run(fs.readFileSync(new URL('../renderer/modules/' + name + '.js', import.meta.url), 'utf8'));
+  }
+  const state = run('S');
+  state.tracks = ['甲', '乙', '丙', '丁'].map(title => ({ path: 'D:/' + title + '.wav', title }));
+  state.settings = { playMode: mode, playlist: [0, 1, 0, 2, 0, 3].map((j, i) => ({
+    id: state.tracks[j].path, title: state.tracks[j].title, artist: '歌手' + i
+  })) };
+  run(`toast = notify; syncTaskbarState = syncModeBtn = noop; renderPl = plUpdateTools;
+    playAt = (i, opts) => loads.push([i, opts?.seekTo, opts?.autoplay]);
+    rebuildLibIndex(); rebuildQueue(); S.i = 2; plBindTools(); plUpdateTools();`);
+  const order = () => Array.from(state.q, row => row.item.artist.slice(-1)).join('');
+  const click = id => element('#' + id).onclick();
+  return { state, run, click, element, order, positions, notices, saves, loads };
+}
+
+test('队列按行多选和批量排序，重复项、暂停进度、重启定位与撤销均保留', () => {
+  const { state, run, click, order, positions, saves, loads } = queueHarness();
+  const current = state.q[2].item;
+  click('plEdit');
+  run('plToggleSelection(plItems()[0], true, false); plToggleSelection(plItems()[1], true, true); plToggleSelection(plItems()[4], true, false)');
+  click('plBatchNext');
+  assert.equal(order(), '201435');
+  assert.equal(state.q[state.i].item, current);
+  assert.equal(saves.length, 1);
+  assert.equal(positions.at(-1).index, 0);
+  assert.equal(positions.at(-1).t, 37);
+  assert.equal(loads.length, 0);
+  click('plUndo');
+  assert.equal(order(), '012345');
+  assert.equal(state.q[state.i].item, current);
+  assert.equal(positions.at(-1).index, 2);
+  run('plReorder(2, 4)');
+  assert.equal(order(), '013425');
+  assert.equal(state.q[state.i].item, current);
+  assert.equal(saves.at(-1).playPos.index, 4);
+  run('S.settings.playlist = plNormalize(plItems()); S.i = -1; rebuildQueue(); restorePos()');
+  assert.deepEqual(Array.from(loads.at(-1)), [4, 37, false]);
+});
+
+test('筛选队列时仅操作可见项，去重优先保留当前行，清空和撤销不重启播放', () => {
+  const { state, run, click, element, order, loads } = queueHarness();
+  const current = state.q[2].item;
+  click('plEdit');
+  element('#plSearch').oninput({ target: { value: '甲' } });
+  click('plAll');
+  assert.equal(element('#plRemoveSelected').textContent, '移除 2 首');
+  click('plRemoveSelected');
+  assert.equal(order(), '1235');
+  assert.equal(state.q[state.i].item, current);
+  click('plUndo');
+  assert.equal(order(), '012345');
+  element('#plSearch').oninput({ target: { value: '' } });
+  click('plDedup');
+  assert.equal(order(), '1235');
+  assert.equal(state.q[state.i].item, current);
+  click('plUndo');
+  run('plClearAsk(); PL.ask.run()');
+  assert.equal(order(), '2');
+  click('plUndo');
+  assert.equal(order(), '012345');
+  assert.equal(state.i, 2);
+  assert.equal(loads.length, 0);
+});
+
+test('切换顺序播放前先确认，确认过期、用户另改模式和队列变化时不覆盖', () => {
+  for (const mode of ['shuffle', 'one']) {
+    const { state, run, click, order, notices, element } = queueHarness(mode);
+    click('plEdit');
+    run('plToggleSelection(plItems()[5], true, false)');
+    click('plBatchNext');
+    assert.equal(order(), '012345');
+    assert.equal(state.settings.playMode, mode);
+    run('plToggleSelection(plItems()[4], true, false); PL.ask.run()');
+    assert.match(notices.at(-1), /重新选择/);
+    assert.equal(order(), '012345');
+    click('plBatchNext');
+    run('PL.ask.run()');
+    assert.equal(order(), '012453');
+    assert.equal(state.settings.playMode, 'seq');
+    if (mode === 'one') state.settings.playMode = 'shuffle';
+    click('plUndo');
+    assert.equal(state.settings.playMode, mode === 'one' ? 'shuffle' : mode);
+    assert.equal(order(), '012345');
+    run('plClearAsk(); S.i = 3; PL.ask.run()');
+    assert.match(notices.at(-1), /重新确认/);
+    assert.equal(order(), '012345');
+    run('plBatchRemove(true); plReorder(1, 2)');
+    assert.equal(element('#plUndo').hidden, true);
+    click('plUndo');
+    assert.match(notices.at(-1), /无法撤销/);
+  }
+});
+
+test('电台排队后收到手机反馈，仅跳过尚未播放的自动推荐，保留手动指定项和当前曲目', async () => {
+  const { app, S } = radioContext({
+    neDaily: async () => ({ tracks: Array.from({ length: 6 }, (_, i) => ({
+      path: 'ne:' + (i + 1), title: '测试' + i, artist: '测试歌手'
+    })) }),
+    commitCollection: () => true
+  }, { getItem: () => null, setItem() {} });
+  S.favorites = []; S.playlists = [];
+  await app.coldStart();
+  assert.ok(S.q.length >= 4);
+  const [current, heard, blocked, manual, ...tail] = S.q;
+  app.manualItem(manual.id);
+  const expected = app.collectionRead();
+  const next = { ...expected, played: [current.id, heard.id, manual.id], disliked: [blocked.id] };
+  assert.equal(app.collectionWrite({ expected, next }), 'ok');
+  assert.deepEqual(Array.from(S.q, t => t.id), [current.id, manual.id, ...tail.map(t => t.id)]);
+  assert.equal(S.i, 0);
+  assert.equal(app.automatic(heard.id), false);
+  assert.equal(app.automatic(manual.id), false);
+  assert.equal(app.collectionWrite({ expected, next }), 'stale');
+});
+
+test('手机在首批选曲期间已播过的歌不会进入电脑电台，退出后回到重复曲目的原位置', async () => {
+  let app, sent = false;
+  const h = radioContext({
+    neDaily: async () => ({ tracks: [{ path: 'ne:80' }, { path: 'ne:81' }] }),
+    resolvePlaybackInfo: async () => {
+      if (!sent) {
+        const expected = app.collectionRead();
+        sent = true;
+        assert.equal(app.collectionWrite({ expected, next: { ...expected, played: ['ne:80'] } }), 'ok');
+      }
+      return { ok: true };
+    }, commitCollection: () => true
+  }, { getItem: () => null, setItem() {} });
+  app = h.app;
+  h.S.favorites = []; h.S.playlists = [];
+  h.S.q = h.S.settings.playlist = [{ id: '重复' }, { id: '中间' }, { id: '重复' }];
+  h.S.i = 2;
+  await app.coldStart();
+  assert.equal(sent, true);
+  assert.deepEqual(Array.from(h.S.q, t => t.id), ['ne:81']);
+  h.$('#radioQueue').onclick({ stopPropagation() {} });
+  assert.equal(h.S.i, 2);
+  assert.deepEqual(h.calls.at(-1), ['重复', 31]);
+});
+
+test('同步歌单在搜索后只移除所选的重复行，过期菜单不会改到另一张歌单', () => {
+  const { run, state, element, notices } = queueHarness();
+  const same = { id: 'ne:1', title: '相同歌曲' };
+  const playlist = { id: 'pl', name: '有重复项', allowRepeats: true,
+    tracks: [same, { id: 'ne:2', title: '间奏' }, same, { id: 'ne:3', title: '结尾' }] };
+  state.srcMode = 'custom';
+  state.playlists = [playlist];
+  state.activePlaylistId = 'pl';
+  element('#q').value = '相同';
+  run(`var esc = String, thumbHTML = noop, trackArt = noop, durationText = noop, itemActions = noop, fillThumbs = noop,
+    markCurrent = noop, markedEl = null; saveUserLists = refreshUserLists = bindCustomPlaylistActions = noop;
+    renderUserList()`);
+  const remove = () => element('#libList').onclick({ target: { closest: selector =>
+    selector === '[data-qitem]' ? { dataset: { qitem: 1 } } : selector === '[data-pl-remove]' } });
+  remove();
+  assert.deepEqual(Array.from(playlist.tracks, t => t.id), ['ne:1', 'ne:2', 'ne:3']);
+  remove();
+  assert.match(notices.at(-1), /重新选择/);
+  assert.equal(playlist.tracks.length, 3);
+});
+
+test('独占恢复从枚举到开始播放均可取消，原端点不符、再次休眠或超时不会转为外放', async () => {
+  for (const name of ['lyrics', 'queue', 'solar', 'cue', 'palette', 'theme', 'replaygain']) require('../core/' + name);
+  const notices = [], loads = [], devices = [], plays = [];
+  let pauses = 0, stops = 0, shared = 0;
+  const api = {
+    exclDevices: () => new Promise(done => devices.push(() => done({ ok: true, devices: [{ id: 'dac' }] }))),
+    exclStop: async () => { stops++; return { ok: true }; },
+    exclLoad: options => new Promise(done => loads.push({ options, done })),
+    exclPlay: () => new Promise(done => plays.push(done)),
+    exclPause: async () => { pauses++; return { ok: true }; },
+    mediaUrl: async () => { shared++; return ''; }
+  };
+  const noop = () => {};
+  const ctx = createContext({
+    window: { NckikCore: globalThis.NckikCore, api }, Audio: class { paused = true; pause() {} removeAttribute() {} },
+    performance, noop, notify: msg => notices.push(msg), document: { querySelector: noop, querySelectorAll: () => [] },
+    setTimeout: fn => fn(), finishLyricMatch: noop, qualitySourceOf: noop, favoriteId: id => id,
+    stopRhythm: noop, paintMeta: noop, markCurrent: noop, renderLyrics: noop, setLyrHint: noop,
+    clock: {}, prevPct: 0, prevSec: 0, prevDurSec: 0,
+    applyTheme: noop, startFrame: noop, cancelAnimationFrame: noop
+  });
+  const run = code => runInContext(code, ctx);
+  for (const name of ['state', 'playback-engine']) {
+    run(fs.readFileSync(new URL('../renderer/modules/' + name + '.js', import.meta.url), 'utf8'));
+  }
+  run(`toast = notify; syncClock = syncPlayIcon = stopFrame = renderFrameOnce = persistPos = sampleCurrentPlaybackHistory = noop;
+    syncPeq = noop; playbackRg = () => ({gain:1}); effectivePeq = nativePeqConfig = noop;
+    S.q = [{id:'A.wav', item:{id:'A.wav'}, t:{path:'A.wav', duration:180}}]; S.i = 0;
+    S.settings = {volume:0.3, usbExclusive:true, exclusiveDeviceId:'dac', replayGain:'off'};
+    S.sourceFallbacks = {};`);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const suspend = () => run('handleExclusivePower("suspend")');
+  const resume = () => run('handleExclusivePower("resume")');
+  const start = async () => {
+    run(`Object.assign(S.excl, {active:true, playing:true, info:{deviceId:'dac'}, pos:54, dur:180}); S.playing=true;`);
+    await suspend();
+  };
+  const pause = () => run('lanCommand({command:"pause"})');
+  const loaded = { ok: true, deviceId: 'dac', pos: 54, duration: 180 };
+  await start();
+  const first = resume();
+  pause();
+  devices.shift()();
+  await first;
+  assert.equal(loads.length, 0);
+  await start();
+  const prior = resume();
+  await suspend();
+  const latest = resume();
+  devices.shift()();
+  await prior;
+  assert.equal(loads.length, 0);
+  devices.shift()();
+  await turn();
+  assert.equal(loads.length, 1, notices.join(' '));
+  const old = loads.shift();
+  assert.equal(old.options.autoplay, false);
+  assert.equal(old.options.seekTo, 54);
+  assert.equal(old.options.deviceId, 'dac');
+  run('pbSeek(73)');
+  old.done(loaded);
+  await latest;
+  assert.equal(run('pbTime()'), 73);
+  assert.equal(plays.length, 0);
+  await start();
+  const wrong = resume();
+  devices.shift()();
+  await turn();
+  loads.shift().done({ ...loaded, deviceId: 'speakers' });
+  await wrong;
+  assert.equal(plays.length, 0);
+  assert.equal(run('S.excl.active || S.playing'), false);
+  assert.equal(run('pbTime()'), 54);
+  await start();
+  const delayed = resume();
+  devices.shift()();
+  await turn();
+  loads.shift().done(loaded);
+  await turn();
+  assert.equal(plays.length, 1, notices.join(' '));
+  pause();
+  assert.equal(run('ignoreExclusiveState(true)'), true);
+  plays.shift()({ ok: true });
+  await delayed;
+  assert.equal(pauses, 1);
+  assert.equal(run('S.playing'), false);
+  const before = stops;
+  const failed = run('requestExclusivePlay()');
+  plays.shift()({ ok: false, message: '设备未响应' });
+  await failed;
+  assert.equal(stops, before + 1);
+  assert.equal(run('S.excl.active || S.playing'), false);
+  assert.equal(run('pbTime()'), 54);
+  assert.equal(shared, 0);
+  assert.deepEqual(notices, ['无法恢复原输出，请检查设备或重新选择输出', '设备未响应']);
 });

@@ -29,7 +29,6 @@ import com.nckik.music.data.trackSourceId
 import com.nckik.music.sources.OnlineTrack
 import com.nckik.music.sources.SourceRegistry
 import com.nckik.music.data.isPrivateTrack
-import com.nckik.music.data.handoff
 import com.nckik.music.sources.coverUrl
 import com.nckik.music.sources.toLyricLines
 import com.nckik.music.storage.AccountAvatarLoader
@@ -226,9 +225,14 @@ class PlaybackController(
         }, ContextCompat.getMainExecutor(appContext))
     }
 
-    internal fun currentHandoff() = state.value.handoff().let { payload ->
-        val player = controller ?: return@let payload
-        payload.copy(positionSec = player.currentPosition.coerceAtLeast(0) / 1000.0, playing = player.isPlaying)
+    internal fun handoffState(): PlaybackUiState {
+        val current = state.value
+        val player = controller
+        if (player == null || current.currentIndex != player.currentMediaItemIndex && current.queue.isNotEmpty() ||
+            !sameQueue(player, current.queue)) {
+            throw com.nckik.music.data.LanTransferException("播放队列正在更新，请稍后重试")
+        }
+        return current.copy(positionSec = player.currentPosition.coerceAtLeast(0) / 1000.0, isPlaying = player.isPlaying)
     }
 
     fun setQueue(tracks: List<LocalTrack>, startIndex: Int = 0, playWhenReady: Boolean = true, positionMs: Long = C.TIME_UNSET) {
@@ -271,39 +275,62 @@ class PlaybackController(
     }
 
     /** 在播放队列内调整曲目顺序（不中断当前播放，提交前校验队列快照与曲目身份一致）。 */
-    fun moveQueueItem(fromIndex: Int, toIndex: Int, expectedTrackId: String? = null) {
+    fun moveQueueItem(fromIndex: Int, toIndex: Int, expectedTrackId: String? = null, expectedQueue: List<LocalTrack>? = null) {
         val player = controller ?: return
         val queue = PlaybackService.queueFlow.value
         val count = player.mediaItemCount
         if (count != queue.size || fromIndex == toIndex || fromIndex !in 0 until count || toIndex !in 0 until count) return
+        if (expectedQueue != null && !sameQueue(player, expectedQueue)) return
         if (expectedTrackId != null) {
             if (queue[fromIndex].id != expectedTrackId || player.getMediaItemAt(fromIndex).mediaId != expectedTrackId) return
         }
         player.moveMediaItem(fromIndex, toIndex)
     }
 
-    /** 从当前播放队列移除指定位置曲目（提交前校验队列快照与曲目身份一致）。 */
+    private fun sameQueue(player: Player, expected: List<LocalTrack>): Boolean {
+        val actual = PlaybackService.queueFlow.value
+        return expected.size == player.mediaItemCount && expected.size == actual.size && expected.indices.all {
+            val row = expected[it]
+            row.queueEntryId == actual[it].queueEntryId && player.getMediaItemAt(it).mediaId == row.id && actual[it].id == row.id
+        }
+    }
+
+    fun playSelectedNext(original: List<LocalTrack>, selected: Set<Int>, current: Int, mode: String,
+                         undo: Boolean = false): Boolean {
+        val player = controller ?: return false
+        if (current !in original.indices || (selected - current).isEmpty() ||
+            selected.any { it !in original.indices }) return false
+        val expected = if (undo) QueueEdits.ordered(original, current, selected) else original
+        if (!sameQueue(player, expected)) return false
+        if (!undo && (player.currentMediaItemIndex != current || playMode(player) != mode)) return false
+        val moves = QueueEdits.next(original.size, current, selected)
+        for ((from, end, destination) in if (undo) QueueEdits.inverse(moves) else moves)
+            player.moveMediaItems(from, end, destination)
+        return true
+    }
+
     // 按原下标操作，保留正在播放的媒体项。撤销只补回删除项，不重新加载音频。
     fun editQueue(original: List<LocalTrack>, selected: Set<Int>, undo: Boolean): Boolean {
         val player = controller ?: return false
         if (selected.isEmpty() || selected.any { it !in original.indices }) return false
         val expected = if (undo) original.filterIndexed { i, _ -> i !in selected } else original
-        if (expected.size != player.mediaItemCount ||
-            expected.indices.any { player.getMediaItemAt(it).mediaId != expected[it].id }) return false
+        if (!sameQueue(player, expected)) return false
+        val groups = QueueEdits.ranges(selected)
         if (undo) {
-            selected.sorted().forEach { player.addMediaItem(it, PlaybackService.requestItem(original[it])) }
+            for (range in groups) player.addMediaItems(range.first, range.map { PlaybackService.requestItem(original[it]) })
         } else {
             if (player.currentMediaItemIndex in selected) return false
-            selected.sortedDescending().forEach { player.removeMediaItem(it) }
+            for (range in groups.asReversed()) player.removeMediaItems(range.first, range.last + 1)
         }
         return true
     }
 
-    fun removeQueueItem(index: Int, expectedTrackId: String? = null) {
+    fun removeQueueItem(index: Int, expectedTrackId: String? = null, expectedQueue: List<LocalTrack>? = null) {
         val player = controller ?: return
         val queue = PlaybackService.queueFlow.value
         val count = player.mediaItemCount
         if (count != queue.size || index !in 0 until count) return
+        if (expectedQueue != null && !sameQueue(player, expectedQueue)) return
         if (expectedTrackId != null) {
             if (queue[index].id != expectedTrackId || player.getMediaItemAt(index).mediaId != expectedTrackId) return
         }
@@ -362,16 +389,13 @@ class PlaybackController(
         return true
     }
 
-    internal fun removePendingRadio(keep: Set<String>) {
+    internal fun removePendingRadio(keep: Set<String>, remove: (LocalTrack) -> Boolean = { true }) {
         val player = controller ?: return
         val queue = PlaybackService.queueFlow.value
-        if (player.mediaItemCount != queue.size) return
-        for (index in queue.lastIndex downTo (player.currentMediaItemIndex + 1)) {
-            val item = queue[index]
-            if (item.radioItem && item.id !in keep && player.getMediaItemAt(index).mediaId == item.id) {
-                player.removeMediaItem(index)
-            }
-        }
+        if (player.currentMediaItemIndex !in queue.indices || !sameQueue(player, queue)) return
+        val indices = QueueEdits.pendingRadio(queue, player.currentMediaItemIndex, keep, remove)
+        for (range in QueueEdits.ranges(indices).asReversed())
+            player.removeMediaItems(range.first, range.last + 1)
     }
 
     internal fun trimRadioHistory() {

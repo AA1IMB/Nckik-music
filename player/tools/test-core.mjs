@@ -114,6 +114,7 @@ group('歌词', () => {
   eq('增强 LRC 正文剥离标签', enhanced[0].text, '逐字');
   eq('增强 LRC 保留词段', enhanced[0].words, [{ t: 1, text: '逐' }, { t: 2, text: '字' }]);
   eq('词段分配使用原始时间', enhanced[0].chars[0], { c: '逐', t0: 1, t1: 2 });
+  eq('混合歌词只标记没有逐字时间的行', enhanced.map(l => !!l.estimatedTiming), [false, true]);
   near('单字时长上限', enhanced[0].chars[1].t1 - 2, 1.4);
   eq('后一行起点和最近有字行', enhanced.map(l => [l.nextT, l.prevTimed]), [[6, 0], [Infinity, 1]]);
   eq('纯 LRC 以 Unicode 字符分配', buildLyrics({ text: '[00:01]你😀A' })[0].chars.map(c => c.c), ['你', '😀', 'A']);

@@ -254,7 +254,7 @@
 <div class="pop plpop" id="popPl">
   <div class="pop-head"><span>播放列表</span><button class="ghost mini" id="radioQueue" hidden>进入个性电台</button><span class="pl-sub" id="plCount">0 首</span></div>
   <div id="radioFeedback" hidden>
-    <button class="ghost mini" id="radioDislike">不喜欢这首歌</button>
+    <button class="ghost mini" id="radioDislike">不感兴趣</button>
     <button class="ghost mini" id="radioReduce" hidden>少推荐这位歌手</button>
     <button class="ghost mini" id="radioSimilar">多推荐类似歌曲</button>
     <button class="ghost mini" id="radioUndo">撤销上次反馈</button>
@@ -274,7 +274,8 @@
     <button class="ghost mini" id="plUndo" hidden>撤销</button>
   </div>
   <div id="plBatch" class="pl-tools" hidden>
-    <button class="ghost mini" id="plAll">全选/取消</button>
+    <button class="ghost mini" id="plAll">全选</button>
+    <button class="ghost mini" id="plBatchNext">下一首播放</button>
     <button class="ghost mini" id="plSaveList">存为歌单</button>
     <button class="ghost mini" id="plRemoveSelected">移除</button>
   </div>
@@ -651,8 +652,16 @@
               <option value="10">10%</option><option value="30">30%</option><option value="50">50%</option><option value="80">80%</option>
             </select></label>
             <div class="line" id="radioHistoryRow" hidden>
-              <span class="k">已播记录<small>重置后，电台可以再次推荐听过的歌曲。</small></span>
-              <button type="button" class="ghost mini" id="radioReset" aria-label="重置电台已播记录">重置</button>
+              <span class="k">已播记录<small id="radioResetScope">重置后，电台可再次推荐该音源里听过的歌。</small></span>
+              <button type="button" class="ghost mini" id="radioReset" aria-label="重置电台已播记录" aria-controls="radioResetAsk" aria-expanded="false">重置</button>
+            </div>
+            <div class="pl-ask backup-confirm" id="radioResetAsk" hidden>
+              <strong id="radioResetTitle"></strong>
+              <div>其他音源、听歌统计和「不感兴趣」记录会保留。</div>
+              <div class="authrow">
+                <button type="button" class="ghost mini" id="radioResetCancel">取消</button>
+                <button type="button" class="ghost mini" id="radioResetConfirm">重置记录</button>
+              </div>
             </div>
           </div>
           <div class="group">
@@ -792,6 +801,8 @@
           <div class="group">
             <div class="line"><div class="k">歌词翻译<small>在原文下方显示译文</small></div>
               <button type="button" role="switch" aria-label="歌词翻译" data-sync-switch class="sw on" id="swTr"><i></i></button></div>
+            <div class="line"><div class="k">无逐字时间时整句点亮</div>
+              <button type="button" role="switch" aria-label="无逐字时间时整句点亮" data-sync-switch class="sw on" id="swWholeLineLrc"><i></i></button></div>
             <div class="line"><div class="k">显示音译</div>
               <button type="button" role="switch" aria-label="显示音译" data-sync-switch class="sw" id="swRoma"><i></i></button></div>
             <div class="line">
@@ -999,7 +1010,7 @@
               <input type="checkbox" class="setting-checkbox" id="lanSecure" checked></label>
             <label class="line"><span class="k">允许同步听歌统计<small>本次服务期间，已配对设备可双向合并歌曲记录、播放时间与时长。</small></span>
               <input type="checkbox" class="setting-checkbox" id="lanStatsAllowed"></label>
-            <label class="line"><span class="k">允许同步在线曲库<small>合并红心、歌单、电台已播记录和歌词偏移。保留本机偏移，不同步删除。</small></span>
+            <label class="line"><span class="k">允许同步曲库<small>加密配对后，可在手机上预览红心、歌单、配词、歌词偏移和电台记录。移除记录前需确认。</small></span>
               <input type="checkbox" class="setting-checkbox" id="lanCollectionAllowed"></label>
             <label class="line"><span class="k">允许保存到手机<small>已配对设备可保存本地歌曲。关闭会中断保存，串流播放不受影响。</small></span>
               <input type="checkbox" class="setting-checkbox" id="lanOfflineAllowed"></label>
@@ -1023,8 +1034,15 @@
             </div>
             <div id="lanStreamPair" hidden>
               <div id="lanStreamQr" role="img" aria-label="手机配对二维码"></div>
-              <div id="lanStreamUrl"></div>
+              <div id="lanPairDetails">
+                <div id="lanPairHint" role="status"></div>
+                <details id="lanPairManual">
+                  <summary>配对链接</summary>
+                  <div id="lanStreamUrl"></div>
+                </details>
+              </div>
               <div id="lanTrustedDevices"></div>
+              <section id="lanSyncReview" hidden aria-label="曲库变更"></section>
             </div>
           </div>
         </section>
@@ -1258,6 +1276,7 @@
 <script src="modules/playback-engine.js"></script>
 <script src="modules/stats-view.js"></script>
 <script src="modules/settings-shell.js"></script>
+<script src="modules/collection-review.js"></script>
 <script src="modules/settings-tools.js"></script>
 <script src="modules/practice.js"></script>
 <script src="modules/health.js"></script>
