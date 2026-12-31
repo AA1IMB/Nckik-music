@@ -8,7 +8,7 @@
   - Android · [正式签名 APK（arm64-v8a）](https://github.com/AA1IMB/Nckik-music/releases/download/v2.9.3/NckiksMusic-Android-2.9.3-arm64-v8a.apk)
   - [SHA-256 校验值](https://github.com/AA1IMB/Nckik-music/releases/download/v2.9.3/SHA256SUMS.txt) · [历史版本](https://github.com/AA1IMB/Nckik-music/releases)
 - **只看怎么使用**：可直接跳到文末的 [用户使用说明](#附录用户使用说明windows-v200)。
-- **[Code signing policy](docs/code-signing.md)** · [隐私政策](SECURITY.md#隐私政策) · v2.9.3 Windows 包未签名，请从本仓库下载并核对 SHA-256。
+- **[Code signing policy](docs/code-signing.md)** · [隐私政策](SECURITY.md#隐私政策) · v2.9.3 Windows 包未签名，请从本仓库下载并核对 SHA-256。计划在 [SignPath Foundation](https://signpath.org/) 批准并完成配置后启用 Windows 签名。
 
 ---
 
