@@ -18,6 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import com.nckik.music.widget.OPEN_WIDGET_PLAYER
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -109,8 +111,16 @@ class MainActivity : ComponentActivity() {
         writeDocument(it, viewModel::exportBackupJson)
     }
 
+    private val widgetRequest = mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == OPEN_WIDGET_PLAYER) widgetRequest.value = true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        widgetRequest.value = savedInstanceState == null && intent.action == OPEN_WIDGET_PLAYER
         lifecycleScope.launch {
             repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { viewModel.autoSync() }
         }
@@ -165,7 +175,7 @@ class MainActivity : ComponentActivity() {
             val preview by viewModel.colorPreview.collectAsState()
             val display = preview?.let { state.settings.copy(customTheme = it.applyTo(state.settings.customTheme)) } ?: state.settings
             NckikTheme(display, state.playback.coverAccent, customFontFamily = customFontFamily) {
-                PlayerStageScreen(state, rhythmFrame, viewModel, actions)
+                PlayerStageScreen(state, rhythmFrame, viewModel, actions, widgetRequest.value) { widgetRequest.value = false }
                 state.importPreview?.let { message ->
                     GlassDialog(
                         onDismissRequest = viewModel::dismissImport,

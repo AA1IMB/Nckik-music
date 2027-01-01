@@ -98,6 +98,11 @@ test('高分屏波形对称、间隔、透明度及歌词显隐定位', () => {
   run('sizeRhythmCanvas()');
   assert.equal(canvas.style['--wave-left'], '50%');
   assert.equal(canvas.style['--wave-shift'], '-50%');
+  document.body.classList.contains = k => ['rhy-bars','library-docked'].includes(k);
+  get('.app').getBoundingClientRect = () => ({ left: 440, width: 860 });
+  run('sizeRhythmCanvas()');
+  assert.equal(canvas.style['--wave-left'], '870px');
+  document.body.classList.contains = k => k === 'rhy-bars';
   run("paintRhythmBars({barsMode:'backdrop',barOpacity:.5})");
   assert.equal(rects.length, 32);
   assert.ok(rects.every(([, y, , h]) => y + h === canvas.height));

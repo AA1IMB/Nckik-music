@@ -70,15 +70,82 @@
   }
 
   /* ---------------- 紧凑迷你模式 ---------------- */
+  const miniSeek = el('#miniSeek'), miniPreview = el('#miniPreview');
+  let miniPress = null;
+  let previewSequence = -1;
+  function miniTarget(x, width) {
+    const duration = pbDuration();
+    if (!P2.mini || switchingStream || !Number.isFinite(duration) || duration <= 0 || !(width > 0)) return null;
+    const target = clamp(x / width, 0, 1) * duration;
+    if (S.excl?.active) return window.api?.exclSeek ? target : null;
+    // 分轨显示相对时间，浏览器的可定位范围使用原文件时间。
+    if (!audio.readyState || audio.error || heldPosition()) return null;
+    const absolute = (sharedCue?.start || 0) + target;
+    for (let i = 0; i < audio.seekable.length; i++) {
+      if (absolute >= audio.seekable.start(i) && absolute <= audio.seekable.end(i)) return target;
+    }
+    return null;
+  }
+
+  function clearMiniPreview() {
+    miniPress = null;
+    miniSeek.classList.remove('ready');
+    miniPreview.hidden = true;
+  }
+
+  function bindMiniSeek() {
+    if (!miniSeek || !miniPreview) return;
+    let edge = 0;
+    function preview(e) {
+      const rect = miniSeek.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const target = miniTarget(x, rect.width);
+      if (target == null) { clearMiniPreview(); return null; }
+      previewSequence = loadSeq;
+      const time = fmt(target);
+      if (miniPreview.hidden || miniPreview.textContent !== time) {
+        miniSeek.classList.add('ready');
+        miniPreview.textContent = time;
+        miniPreview.hidden = false;
+        edge = miniPreview.offsetWidth / 2 + 4;
+      }
+      miniPreview.style.left = clamp(x, edge, rect.width - edge) + 'px';
+      return target;
+    }
+    miniSeek.onpointermove = e => {
+      if (miniPress && Math.hypot(e.clientX - miniPress.x, e.clientY - miniPress.y) > 4) miniPress = null;
+      preview(e);
+    };
+    miniSeek.onpointerdown = e => {
+      if (e.button === 0 && preview(e) != null) {
+        miniPress = { x: e.clientX, y: e.clientY, id: e.pointerId, seq: loadSeq };
+      }
+    };
+    miniSeek.onpointerup = e => {
+      const down = miniPress;
+      miniPress = null;
+      if (!down || down.id !== e.pointerId || down.seq !== loadSeq || e.button !== 0 ||
+          Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+      const target = preview(e);
+      if (target != null) pbSeek(target);
+    };
+    miniSeek.onpointerleave = miniSeek.onpointercancel = clearMiniPreview;
+    window.addEventListener('blur', clearMiniPreview);
+  }
+
   function applyMiniState(on) {
+    if (miniSeek && miniPreview) clearMiniPreview();
     P2.mini = !!on;
     document.body.classList.toggle('mini', P2.mini);
+    if (typeof resetFullscreenIdle === 'function') resetFullscreenIdle();
     syncThemeMotion();
     const btn = el('#btnMini');
     if (btn) btn.title = P2.mini ? '还原主窗口 (M)' : '迷你模式 (M)';
     if (P2.mini) {
       closeDrawers();
       closePops();
+      // 暂停进入迷你窗口时可能没有下一帧，立即同步播放头。
+      syncMiniProgress(pbTime());
       syncMiniUI();
     } else {
       measureScrub();
@@ -98,6 +165,7 @@
   function toggleMini() { return setMini(!P2.mini); }
 
   function syncMiniUI(showLyric = false) {
+    if (miniPreview && !miniPreview.hidden && (previewSequence !== loadSeq || switchingStream)) clearMiniPreview();
     const k = curTrack();
     const title = k ? (k.title || '未知曲目') : '未播放';
     if (miniT && miniT.textContent !== title) miniT.textContent = title;
@@ -370,10 +438,14 @@
   }
 
   /* ---------------- 生命周期与事件接线 ---------------- */
+  function syncMiniProgress(t) {
+    const dur = pbDuration();
+    if (miniFill) miniFill.style.transform = 'scaleX(' + (dur ? clamp((t || 0) / dur, 0, 1).toFixed(4) : '0') + ')';
+  }
+
   function onFrame(t) {
     if (P2.mini) {
-      const dur = typeof pbDuration === 'function' ? pbDuration() : (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0);
-      if (miniFill) miniFill.style.transform = 'scaleX(' + (dur ? clamp((t || 0) / dur, 0, 1).toFixed(4) : '0') + ')';
+      syncMiniProgress(t);
       syncMiniUI(true);
     }
     if (P2.dlyrOpen) pushDlyr(t, false);
@@ -407,6 +479,7 @@
   }
 
   function bindUI() {
+    bindMiniSeek();
     const btnMini = el('#btnMini');
     if (btnMini) btnMini.onclick = () => toggleMini();
     if (miniCov) miniCov.onclick = () => setMini(false);

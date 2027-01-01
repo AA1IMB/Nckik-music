@@ -195,6 +195,7 @@ fun StatsReportSheet(
     GlassModalSheet(
         handleDragOnly = true,
         onHandleDismiss = onDismiss,
+        tabletWidth = 940.dp,
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {

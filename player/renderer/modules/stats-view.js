@@ -119,10 +119,35 @@ function refreshStatsStorageSummary() {
   el.textContent = `已记录 ${store.events.length} 次有效播放 · 累计 ${statsCore.formatDurationText(totalSec)}`;
 }
 
+let statsReadRevision = 0;
+function showStatsReview(review) {
+  const box = $('#statsReview');
+  if (!box) return;
+  box.hidden = !review;
+  if (!review) {
+    $('#statsReviewText').textContent = '';
+    $('#statsAccept').onclick = $('#statsReject').onclick = null;
+    return;
+  }
+  const date = ms => new Date(ms).toLocaleDateString();
+  $('#statsReviewText').textContent = '本次跳过旧记录或时间异常记录 ' + review.count + ' 条（' +
+    date(review.from) + ' 至 ' + date(review.to) + '），5 分钟内可导入。';
+  const decide = async accept => {
+    try {
+      if (!await window.api.reviewStats(review.token, accept)) toast('记录已更新或过期，请重新同步');
+      await loadListeningStats();
+    } catch { toast('处理失败，请重试'); }
+  };
+  $('#statsAccept').onclick = () => decide(true);
+  $('#statsReject').onclick = () => decide(false);
+}
 async function loadListeningStats() {
   if (!window.api?.getStats) return currentStatsStore();
   try {
+    const revision = ++statsReadRevision;
     const raw = await window.api.getStats();
+    if (revision !== statsReadRevision) return currentStatsStore();
+    showStatsReview(raw?.review);
     S.stats = statsCore.normalizeStatsStore(raw);
     statsUi.loaded = true;
     refreshStatsStorageSummary();
@@ -133,6 +158,8 @@ async function loadListeningStats() {
 
 function applyMergedStatsFromBackup(store) {
   if (!store) return;
+  ++statsReadRevision;
+  showStatsReview(null);
   S.stats = statsCore.normalizeStatsStore(store);
   statsUi.loaded = true;
   refreshStatsStorageSummary();
@@ -1446,6 +1473,9 @@ function bindStatsUi() {
       clearAsk.hidden = true;
       const res = await window.api.clearStats?.();
       if (res?.ok) {
+        ++statsReadRevision;
+        statsSession = null;
+        showStatsReview(null);
         S.stats = res.store || emptyStatsStore();
         statsUi.hiddenTracks.clear();
         statsUi.hiddenSources.clear();

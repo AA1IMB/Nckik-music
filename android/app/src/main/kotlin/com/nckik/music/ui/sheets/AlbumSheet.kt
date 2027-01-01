@@ -39,7 +39,8 @@ internal fun albumCandidates(seed: LocalTrack, candidates: List<LocalTrack>): Li
     fun LocalTrack.albumSource() = id.trackSourceId().takeUnless { it == "local" } ?: sourceId
     val source = seed.albumSource()
     val artist = seed.albumArtist.ifBlank { seed.artist }.trim()
-    val pool = if (candidates.any { it.id == seed.id }) candidates.asSequence() else sequenceOf(seed) + candidates.asSequence()
+    val pool = if (seed.isOnline) sequenceOf(seed) + candidates.asSequence()
+        else if (candidates.any { it.id == seed.id }) candidates.asSequence() else sequenceOf(seed) + candidates.asSequence()
     return pool.filter { t ->
         t.isPcCopy == seed.isPcCopy && t.albumSource() == source && when {
             t.id == seed.id -> true
@@ -79,7 +80,7 @@ internal fun AlbumDetails.toPage(): AlbumPage {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AlbumSheet(track: LocalTrack, state: MainUiState, vm: MainViewModel, libraryRows: List<LocalTrack>? = null, close: () -> Unit) {
+internal fun AlbumSheet(track: LocalTrack, state: MainUiState, vm: MainViewModel, libraryRows: List<LocalTrack>? = null, searchRows: List<LocalTrack> = emptyList(), close: () -> Unit) {
     GlassRegion("library") {
         val source = track.toOnlineTrack().sourceId
         val account = state.accounts.profiles[source]?.updatedAtMs
@@ -90,7 +91,7 @@ internal fun AlbumSheet(track: LocalTrack, state: MainUiState, vm: MainViewModel
             loading = true
             val provider = MusicSourceId.entries.find { it.id == source && source != "local" && !track.isPcCopy }
             val local = withContext(Dispatchers.Default) {
-                if (source == "local") state.tracks else state.tracks + state.playback.queue
+                if (source == "local") state.tracks else searchRows + state.tracks + state.playback.queue
             }
             val fallback = withContext(Dispatchers.Default) {
                 AlbumPage(libraryRows?.inAlbumOrder() ?: albumCandidates(track, local))
@@ -118,7 +119,11 @@ internal fun AlbumSheet(track: LocalTrack, state: MainUiState, vm: MainViewModel
         }
         GlassModalSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(true)) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.82f).padding(horizontal = NckikSpacing.page)) {
-                val result = page
+                val result = remember(page, track.sourceLocked) {
+                    page?.let { current ->
+                        if (track.sourceLocked) current.copy(rows = current.rows.map { it.copy(sourceLocked = true) }) else current
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TrackCover(track)
                     Column(Modifier.weight(1f)) {

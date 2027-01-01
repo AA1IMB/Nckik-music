@@ -125,7 +125,7 @@ function registerBackupThemeIpc(ctx) {
     require('../storage').markRestored([settingsPath, userListsPath]);
     let nextStats = null;
     if (ctx.stats && payload.listeningStats) {
-      nextStats = await ctx.stats.mergeIncomingStats(payload.listeningStats, mode);
+      nextStats = await ctx.stats.mergeIncomingStats(payload.listeningStats, mode === 'overwrite' ? mode : 'restore');
     }
     applySavedSettings(nextSettings);
     if (current.dlyrLocked !== nextSettings.dlyrLocked) desktopLyric.applyLock(nextSettings.dlyrLocked);

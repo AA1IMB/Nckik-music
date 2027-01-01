@@ -237,6 +237,7 @@ class PlaybackController(
 
     fun setQueue(tracks: List<LocalTrack>, startIndex: Int = 0, playWhenReady: Boolean = true, positionMs: Long = C.TIME_UNSET, resume: Boolean = false) {
         if (closed) return
+        if (resume && pendingQueue != null) return
         val request = PendingQueue(tracks.toList(), startIndex, playWhenReady, positionMs, resume)
         val player = controller
         if (player == null) pendingQueue = request else PlaybackService.changeQueue {
@@ -338,6 +339,7 @@ class PlaybackController(
     }
 
     fun play() {
+        pendingQueue = pendingQueue?.copy(play = true)
         val player = controller ?: return
         if (player.mediaItemCount == 0) return
         if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
@@ -346,6 +348,8 @@ class PlaybackController(
     }
 
     fun pause() {
+        // 连接尚未完成时也要取消待提交队列的自动播放。
+        pendingQueue = pendingQueue?.copy(play = false)
         controller?.pause()
     }
 

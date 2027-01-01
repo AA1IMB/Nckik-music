@@ -4,7 +4,7 @@ const { ipcMain, dialog } = require('electron');
 const path = require('node:path');
 const fsp = require('node:fs/promises');
 const { createHash } = require('node:crypto');
-const { readJSON, writeJSON, writeJSONAsync, waitForJSONWrites } = require('../storage');
+const { readJSON, writeJSON, writeJSONAsync, writeJSONBatch, waitForJSONWrites } = require('../storage');
 const statsCore = require('../core/stats.js');
 const { localBackupId } = require('../core/playlist-codec.js');
 
@@ -19,8 +19,25 @@ function sha256(text) {
 function createStatsIpc(ctx) {
   const { statsPath } = ctx.paths;
 
+  // 清空时间只存在本机统计文件内，不能作为同步或备份的删除指令。
+  let review = null;
+  function localStore() {
+    const raw = readJSON(statsPath, null);
+    const clearedAt = Number.isSafeInteger(raw?.clearedAt) ? raw.clearedAt : 0;
+    return { ...statsCore.normalizeStatsStore(raw), clearedAt };
+  }
   function readStatsStore() {
-    return statsCore.normalizeStatsStore(readJSON(statsPath, null));
+    const { clearedAt, ...store } = localStore();
+    return store;
+  }
+  function pendingReview() {
+    if (review && review.expires <= Date.now()) review = null;
+    return review;
+  }
+  function summary() {
+    const pending = pendingReview();
+    return pending ? { token: pending.token, count: pending.events.length,
+      from: pending.events.at(-1).playedAt, to: pending.events[0].playedAt } : null;
   }
 
   function sanitizeRawEvent(raw) {
@@ -66,44 +83,60 @@ function createStatsIpc(ctx) {
     const clean = sanitizeRawEvent(raw);
     if (!clean) return { ok: true, recorded: false };
     await waitForJSONWrites([statsPath]);
-    const current = readStatsStore();
+    const current = localStore();
+    if (clean.playedAt <= current.clearedAt) return { ok: true, recorded: false };
     const next = statsCore.mergeStats(current, {
       version: statsCore.STATS_VERSION,
       updatedAt: clean.playedAt,
       events: [clean]
     });
-    await writeJSONAsync(statsPath, next, false);
+    await writeJSONAsync(statsPath, { ...next, clearedAt: current.clearedAt }, false);
     return { ok: true, recorded: true, event: clean, totalEvents: next.events.length };
   }
 
   function recordEventSync(raw) {
     const clean = sanitizeRawEvent(raw);
     if (!clean) return false;
-    const current = readStatsStore();
+    const current = localStore();
+    if (clean.playedAt <= current.clearedAt) return false;
     const next = statsCore.mergeStats(current, {
       version: statsCore.STATS_VERSION,
       updatedAt: clean.playedAt,
       events: [clean]
     });
-    writeJSON(statsPath, next, false);
+    writeJSON(statsPath, { ...next, clearedAt: current.clearedAt }, false);
     return true;
   }
 
   async function mergeStore(incoming, mode = 'merge') {
     await waitForJSONWrites([statsPath]);
     if (!incoming || !Array.isArray(incoming.events)) return readStatsStore();
-    const current = readStatsStore();
-    const next = mode === 'overwrite'
-      ? statsCore.normalizeStatsStore(incoming)
-      : statsCore.mergeStats(current, incoming);
-    await writeJSONAsync(statsPath, next, false);
+    const current = localStore();
+    const candidate = statsCore.normalizeStatsStore(incoming);
+    let pending = null;
+    if (mode === 'merge' && current.clearedAt) {
+      const known = new Set(current.events.map(e => e.id));
+      const future = Date.now() + 300000;
+      const blocked = [];
+      candidate.events = candidate.events.filter(e => {
+        if (e.playedAt > current.clearedAt && e.playedAt <= future) return true;
+        if (!known.has(e.id)) blocked.push(e);
+        return false;
+      });
+      if (blocked.length) pending = { events: blocked, token: require('node:crypto').randomUUID(), expires: Date.now() + 300000 };
+    }
+    const next = mode === 'overwrite' ? candidate : statsCore.mergeStats(current, candidate);
+    await writeJSONAsync(statsPath, { ...next, clearedAt: current.clearedAt }, false);
+    review = pending;
     return next;
   }
 
   async function resetStore() {
     await waitForJSONWrites([statsPath]);
     const empty = { version: statsCore.STATS_VERSION, updatedAt: Date.now(), events: [] };
-    await writeJSONAsync(statsPath, empty, false);
+    // 小文件原子替换成功后才回报，避免关窗同步写入抢先覆盖清空操作。
+    writeJSONBatch([{ path: statsPath, value: { ...empty, clearedAt: empty.updatedAt } }]);
+    review = null;
     return empty;
   }
 
@@ -111,8 +144,16 @@ function createStatsIpc(ctx) {
     ipcMain.handle('stats:get', async () => {
       await pending;
       await waitForJSONWrites([statsPath]);
-      return readStatsStore();
+      return { ...readStatsStore(), review: summary() };
     });
+
+    ipcMain.handle('stats:review', (_e, token, accept) => serialize(async () => {
+      const pending = pendingReview();
+      if (!pending || pending.token !== token) return false;
+      if (accept === true) await mergeStore(pending, 'restore');
+      review = null;
+      return true;
+    }));
 
     ipcMain.handle('stats:record', async (_e, raw) => {
       try { return await recordEvent(raw); }

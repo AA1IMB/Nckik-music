@@ -135,6 +135,14 @@ internal fun ColumnScope.DetailSongs(
         var next = 0
         IntArray(rows.size) { if (!album || rows[it].albumPlayable()) next++ else -1 }
     }
+    val now = state.playback.currentTrack
+    val highlighted = remember(rows, now?.id, state.playback.currentIndex, state.playback.queue, album) {
+        val index = state.playback.currentIndex
+        val aligned = album && index in playable.indices && playable[index].id == now?.id &&
+            state.playback.queue.size == playable.size && playable.indices.all { playable[it].id == state.playback.queue[it].id }
+        if (aligned) positions.indexOf(index)
+        else rows.indices.firstOrNull { positions[it] >= 0 && rows[it].id == now?.id } ?: -1
+    }
     val multiDisc = remember(rows, album) { album && rows.any { it.discNumber > 1 } }
     SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (header != null) item { header() }
@@ -146,10 +154,11 @@ internal fun ColumnScope.DetailSongs(
             if (multiDisc && (i == 0 || disc != rows[i-1].discNumber.coerceAtLeast(1))) {
                 Text("第 $disc 碟", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
             }
-            Row(Modifier.fillMaxWidth().trackHighlight(item.id == state.playback.currentTrack?.id)
-                .clickable(enabled = positions[i] >= 0) { vm.playTrackInQueue(playable, positions[i]); close() }.padding(vertical = 8.dp),
+            Row(Modifier.fillMaxWidth().trackHighlight(i == highlighted)
+                .clickable(enabled = positions[i] >= 0) { vm.playTrackInQueue(playable, positions[i]); close() }.padding(horizontal = if (album) 8.dp else 0.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (album) Text(item.albumNumber()?.toString() ?: "–", Modifier.widthIn(min = 26.dp), color = tokens.ctl)
+                if (album) Text(item.albumNumber()?.toString() ?: "–", Modifier.widthIn(min = 26.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = if (i == highlighted) tokens.acInk else tokens.ctl)
                 else TrackCover(item)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)

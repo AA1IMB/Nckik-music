@@ -161,6 +161,7 @@ data class AppSettingsState(
     val radioSource: String = "follow",
     val radioMode: String = "recommend",
     val radioDiscovery: Int = 30,
+    val searchSources: Set<String> = setOf("netease", "bilibili"),
     val fadeOnPause: Boolean = true,
     val crossfadeSameAlbumGapless: Boolean = true,
     val deviceProfilesEnabled: Boolean = true,

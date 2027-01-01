@@ -129,11 +129,11 @@ fun PlayerBackdrop(
         Crossfade(texture, animationSpec = if (lowMotion) snap() else tween(if (flowingLight) 1000 else NckikMotion.BackdropTransitionDurationMs), label = "封面背景") { image ->
             if (image != null) {
                 val scrim = remember(dark, flowingLight, flowStrength) {
-                    val adjust = (34 - flowStrength.coerceIn(15, 50)) / 100f
+                    val gradient = artworkShade(flowStrength, flowingLight, dark)
                     Brush.verticalGradient(
-                        0f to shade.copy(alpha = if (flowingLight) .71f + adjust else .82f),
-                        .38f to shade.copy(alpha = if (flowingLight) .62f + adjust else if (dark) .74f else .76f),
-                        1f to shade.copy(alpha = if (flowingLight) .74f + adjust else .84f),
+                        0f to shade.copy(alpha = gradient[0]),
+                        .38f to shade.copy(alpha = gradient[1]),
+                        1f to shade.copy(alpha = gradient[2]),
                     )
                 }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -183,7 +183,14 @@ private fun readableBackdropColor(color: Color, shade: Color, dark: Boolean): Co
     )
 }
 
-private fun softenCover(source: Bitmap, edge: Float = 36f, gaussian: Boolean = false, strength: Int = 100): Bitmap {
+// 播放页和桌面小组件共用明暗曲线，亮部位于画面上方约三分之一处。
+internal fun artworkShade(strength: Int, flowing: Boolean, dark: Boolean): FloatArray {
+    if (!flowing) return floatArrayOf(.82f, if (dark) .74f else .76f, .84f)
+    val adjust = (34 - strength.coerceIn(15, 50)) / 100f
+    return floatArrayOf(.71f + adjust, .62f + adjust, .74f + adjust)
+}
+
+internal fun softenCover(source: Bitmap, edge: Float = 36f, gaussian: Boolean = false, strength: Int = 100): Bitmap {
     val scale = edge / maxOf(source.width, source.height)
     val width = (source.width * scale).roundToInt().coerceAtLeast(1)
     val height = (source.height * scale).roundToInt().coerceAtLeast(1)

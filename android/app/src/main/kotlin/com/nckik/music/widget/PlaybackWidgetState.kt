@@ -2,6 +2,8 @@ package com.nckik.music.widget
 
 import android.graphics.Bitmap
 
+internal const val OPEN_WIDGET_PLAYER = "com.nckik.music.widget.OPEN_PLAYER"
+
 data class PlaybackWidgetSnapshot(
     val title: String = "",
     val artist: String = "",
@@ -10,6 +12,7 @@ data class PlaybackWidgetSnapshot(
     val isPlaying: Boolean = false,
     val hasTrack: Boolean = false,
     val cover: Bitmap? = null,
+    val backdrop: Bitmap? = null,
 )
 
 fun PlaybackWidgetSnapshot.displayTitle(): String = title.trim().ifBlank { "Nckik's music" }

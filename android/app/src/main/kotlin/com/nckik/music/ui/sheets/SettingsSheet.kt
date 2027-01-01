@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import com.nckik.music.ui.components.useTabletPage
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -209,76 +211,116 @@ fun SettingsSheet(
         var category by rememberSaveable(initialAccountCategory) {
             mutableStateOf<Category?>(if (initialAccountCategory) Category.Account else null)
         }
+        val tablet = useTabletPage()
+        val window = androidx.compose.ui.platform.LocalConfiguration.current
+        val twoColumns = tablet && window.screenWidthDp >= 760 && window.fontScale <= 1.5f
+        val selected = category ?: Category.Appearance.takeIf { twoColumns }
         val homeScroll = rememberScrollState()
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val scope = rememberCoroutineScope()
         GlassModalSheet(
             handleDragOnly = true,
             onHandleDismiss = onDismiss,
+            tabletWidth = if (twoColumns) 960.dp else 680.dp,
             onDismissRequest = {
-                if (category == null) {
+                if (category == null || twoColumns) {
                     onDismiss()
                 } else {
                     category = null
-                    scope.launch { sheetState.show() }
+                    if (!tablet) scope.launch { sheetState.show() }
                 }
             },
             sheetState = sheetState,
         ) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.86f)) {
-                GlassSheetHeader(
-                    category?.label ?: "设置",
-                    onBack = category?.let { { category = null } },
-                    onDismiss = onDismiss,
-                )
-                key(category) {
+            Row(Modifier.fillMaxWidth().fillMaxHeight(if (twoColumns) .94f else .86f)) {
+                if (twoColumns) {
                     Column(
-                        Modifier.fillMaxWidth().weight(1f).verticalScroll(if (category == null) homeScroll else rememberScrollState())
-                            .padding(horizontal = NckikSpacing.page).padding(top = NckikSpacing.sm, bottom = NckikSpacing.page),
-                        verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
+                        Modifier.width(204.dp).fillMaxHeight().padding(start = 12.dp)
+                            .clip(tokens.cardShape).background(tokens.fg.copy(alpha = .045f))
+                            .verticalScroll(homeScroll).selectableGroup().padding(8.dp),
                     ) {
-                        when (category) {
-                            null -> Category.entries.forEach { item ->
-                                ActionRow(item.label, item.icon, {
-                                    if (item == Category.Link) onOpenLanTransfer() else category = item
-                                })
+                        Text("设置", Modifier.padding(12.dp), style = MaterialTheme.typography.titleLarge)
+                        Category.entries.forEach { item ->
+                            val active = selected == item
+                            val color = if (active) tokens.acInk else tokens.fg
+                            Row(
+                                Modifier.fillMaxWidth().clip(tokens.controlShape)
+                                    .background(if (active) tokens.acInk.copy(alpha = .14f) else Color.Transparent)
+                                    .selectable(active, role = Role.Tab) {
+                                        if (item == Category.Link) onOpenLanTransfer() else category = item
+                                    }.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(item.icon, null, Modifier.size(20.dp), tint = color)
+                                Text(item.label, color = color, style = MaterialTheme.typography.bodyMedium)
                             }
-                            Category.Link -> Unit
-                            Category.Library -> {
-                                ActionRow("私有曲库", NckikIcons.Folder,
-                                    { onBrowse(settings.webdav.enabled && !settings.navidrome.enabled) })
-                                LibrarySettings(settings.safFolderUris, scanning, actions)
-                            }
-                            Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
-                            Category.Account -> {
-                                AccountSettings(
-                                    accounts, libraryModel, settings, onBrowse,
-                                    onGatewayEnabled, onGatewayUrl, onLogin, onLogout,
-                                )
-                            }
-                            Category.Playback, Category.Audio, Category.Lyrics -> {
-                                PlaybackSettings(coverAccent, requireNotNull(category), accounts.selectedSource(), onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
-                            }
-                            Category.Storage -> {
-                                StatsStorageSection(
-                                    stats = listeningStats,
-                                    includeInBackup = settings.backupIncludeStats,
-                                    onOpenStats = onOpenStats,
-                                    onToggleIncludeInBackup = { checked -> onUpdate { it.copy(backupIncludeStats = checked) } },
-                                    onClearStats = onClearStats,
-                                )
-                                GlassSection("音频缓存", formatStorageBytes(streamCacheBytes)) {
-                                    GlassChoiceRow("缓存上限", settings.streamCacheLimit.mb,
-                                        StreamCacheLimit.entries.map { it.mb to it.label }, columns = 2) { mb ->
-                                        onUpdate { it.copy(streamCacheLimitMb = mb) }
-                                    }
-                                    Text("缓存满后自动清理最久未听的歌曲。",
-                                        style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
-                                    ActionRow("清理在线缓存", NckikIcons.Refresh, onClearStreamCache, enabled = streamCacheBytes > 0)
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    GlassSheetHeader(
+                        selected?.label ?: "设置",
+                        onBack = if (twoColumns) null else category?.let { { category = null } },
+                        onDismiss = onDismiss,
+                    )
+                    key(selected) {
+                        Column(
+                            Modifier.fillMaxWidth().weight(1f).verticalScroll(if (selected == null) homeScroll else rememberScrollState())
+                                .padding(horizontal = NckikSpacing.page).padding(top = NckikSpacing.sm, bottom = NckikSpacing.page),
+                            verticalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
+                        ) {
+                            when (selected) {
+                                null -> Category.entries.forEach { item ->
+                                    ActionRow(item.label, item.icon, {
+                                        if (item == Category.Link) onOpenLanTransfer() else category = item
+                                    })
                                 }
-                                BackupSettings(actions)
+                                Category.Link -> Unit
+                                Category.Library -> {
+                                    GlassSection("聚合搜索", "在搜索结果右侧打开开关，按所选音源搜索。") {
+                                        com.nckik.music.ui.librarySources.filter { it != MusicSourceId.LOCAL }.forEach { source ->
+                                            SwitchRow(source.label, source.id in settings.searchSources) { enabled ->
+                                                onUpdate { current -> current.copy(searchSources = if (enabled)
+                                                    current.searchSources + source.id else current.searchSources - source.id) }
+                                            }
+                                        }
+                                    }
+                                    ActionRow("私有曲库", NckikIcons.Folder,
+                                        { onBrowse(settings.webdav.enabled && !settings.navidrome.enabled) })
+                                    LibrarySettings(settings.safFolderUris, scanning, actions)
+                                }
+                                Category.Appearance -> AppearanceSettings(settings, onUpdate, actions)
+                                Category.Account -> {
+                                    AccountSettings(
+                                        accounts, libraryModel, settings, onBrowse,
+                                        onGatewayEnabled, onGatewayUrl, onLogin, onLogout,
+                                    )
+                                }
+                                Category.Playback, Category.Audio, Category.Lyrics -> {
+                                    PlaybackSettings(coverAccent, requireNotNull(selected), accounts.selectedSource(), onResetRadio, progress, scanGain, cancelGain, settings, onOpenPeq, peqName, onUpdate, onToggleDesktopLyrics, onUpdateDesktopLyrics)
+                                }
+                                Category.Storage -> {
+                                    StatsStorageSection(
+                                        stats = listeningStats,
+                                        includeInBackup = settings.backupIncludeStats,
+                                        onOpenStats = onOpenStats,
+                                        onToggleIncludeInBackup = { checked -> onUpdate { it.copy(backupIncludeStats = checked) } },
+                                        onClearStats = onClearStats,
+                                    )
+                                    GlassSection("音频缓存", formatStorageBytes(streamCacheBytes)) {
+                                        GlassChoiceRow("缓存上限", settings.streamCacheLimit.mb,
+                                            StreamCacheLimit.entries.map { it.mb to it.label }, columns = 2) { mb ->
+                                            onUpdate { it.copy(streamCacheLimitMb = mb) }
+                                        }
+                                        Text("缓存满后自动清理最久未听的歌曲。",
+                                            style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+                                        ActionRow("清理在线缓存", NckikIcons.Refresh, onClearStreamCache, enabled = streamCacheBytes > 0)
+                                    }
+                                    BackupSettings(actions)
+                                }
+                                Category.Updates -> UpdateSettings(appUpdateState, appUpdateActions)
                             }
-                            Category.Updates -> UpdateSettings(appUpdateState, appUpdateActions)
                         }
                     }
                 }
@@ -861,6 +903,8 @@ private fun PlaybackSettings(
             SwitchRow("USB 独占", settings.usbExclusive != UsbExclusiveMode.Off) { enabled ->
                 onUpdate { it.withUsbExclusive(enabled) }
             }
+            Text("若锁屏或切到后台后断音，请在「播放 → 后台与通知 → 后台播放设置」中允许后台运行，并开启手机的后台保护。",
+                style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
             ActionRow("均衡器", NckikIcons.MusicNote, onOpenPeq,
                 summary = if (settings.peq.enabled) peqName else "已关闭")
             GlassChoiceRow("ReplayGain", settings.replayGain, listOf("off" to "关闭", "track" to "曲目", "album" to "专辑")) { gain ->
@@ -1040,7 +1084,7 @@ private fun StatsStorageSection(
         ActionRow("查看听歌统计与报告", NckikIcons.BarChart, onOpenStats)
         SwitchRow("备份和互传时包含听歌记录", includeInBackup, onToggleIncludeInBackup)
         if (confirmingClear) {
-            Text("清空本机听歌统计？红心和歌单会保留。", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
+            Text("清空本机全部统计（含同步记录）？其他设备不受影响。旧记录需确认后再导入，红心和歌单保留。", style = MaterialTheme.typography.bodySmall, color = tokens.ctl)
             Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {
                 GlassButton(onClick = { confirmingClear = false; onClearStats() }) { Text("清空统计") }
                 GlassTextButton(onClick = { confirmingClear = false }) { Text("取消") }

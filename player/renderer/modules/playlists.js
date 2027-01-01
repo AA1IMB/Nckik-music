@@ -589,8 +589,9 @@ function plReplace(items, name, playFirst = false) {
 }
 
 /* ---- 插入：追加到末尾，按 id 去重 ---- */
-function plAppend(t) {
+function plAppend(t, sourceLocked = false) {
   const item = plToItem(t);
+  if (sourceLocked === true) item.sourceLocked = true;
   if (!item.id) return;
   const list = plItems();
   if (list.some(x => x.id === item.id)) { toast('已在播放列表中：' + item.title); return; }

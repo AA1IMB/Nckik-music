@@ -289,12 +289,29 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         File(directory, "resume_position.json").delete()
     }
 
-    fun loadListeningStats(): ListeningStats.StatsStore = synchronized(lock) {
-        ListeningStats.normalizeStatsStore(read(LISTENING_STATS, ListeningStats.StatsStore.serializer()))
+    // 与旧文件共用扁平结构。清空标记不进入网络或备份的 StatsStore。
+    @kotlinx.serialization.Serializable
+    private data class LocalStats(
+        val version: Int = ListeningStats.STATS_VERSION,
+        val updatedAt: Long = 0,
+        val events: List<ListeningStats.PlayEvent> = emptyList(),
+        val clearedAt: Long = 0,
+    ) {
+        fun portable() = ListeningStats.normalizeStatsStore(ListeningStats.StatsStore(version, updatedAt, events))
     }
 
+    internal data class StatsReview(val token: String, val count: Int, val from: Long, val to: Long, val expires: Long)
+    internal val statsReview = kotlinx.coroutines.flow.MutableStateFlow<StatsReview?>(null)
+    private var pendingHistory = emptyList<ListeningStats.PlayEvent>()
+    private fun localStats() = read(LISTENING_STATS, LocalStats.serializer()) ?: LocalStats()
+    private fun persistStats(store: ListeningStats.StatsStore, clearedAt: Long) =
+        write(LISTENING_STATS, LocalStats.serializer(), LocalStats(store.version, store.updatedAt, store.events, clearedAt))
+
+    fun loadListeningStats(): ListeningStats.StatsStore = synchronized(lock) { localStats().portable() }
+
     fun saveListeningStats(store: ListeningStats.StatsStore) = synchronized(lock) {
-        write(LISTENING_STATS, ListeningStats.StatsStore.serializer(), ListeningStats.normalizeStatsStore(store))
+        persistStats(ListeningStats.normalizeStatsStore(store), localStats().clearedAt)
+        discardReview()
     }
 
     fun recordPlayEvent(event: ListeningStats.PlayEvent): ListeningStats.StatsStore = synchronized(lock) {
@@ -303,13 +320,49 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             updatedAt = event.playedAt,
             events = listOf(event),
         )
-        mergeListeningStats(incoming)
+        val local = localStats()
+        val current = local.portable()
+        if (event.playedAt <= local.clearedAt) return@synchronized current
+        ListeningStats.mergeStats(current, incoming).also { persistStats(it, local.clearedAt) }
     }
 
     fun mergeListeningStats(incoming: ListeningStats.StatsStore): ListeningStats.StatsStore = synchronized(lock) {
-        val merged = ListeningStats.mergeStats(loadListeningStats(), incoming)
-        write(LISTENING_STATS, ListeningStats.StatsStore.serializer(), merged)
+        val local = localStats()
+        val current = local.portable()
+        val now = System.currentTimeMillis()
+        val remote = ListeningStats.normalizeStatsStore(incoming)
+        val (accepted, blocked) = remote.events.partition {
+            local.clearedAt == 0L || (it.playedAt > local.clearedAt && it.playedAt <= now + 300_000L)
+        }
+        val merged = ListeningStats.mergeStats(current, remote.copy(events = accepted))
+        persistStats(merged, local.clearedAt)
+        val known = current.events.mapTo(hashSetOf()) { it.id }
+        pendingHistory = blocked.filterNot { it.id in known }
+        statsReview.value = pendingHistory.firstOrNull()?.let {
+            StatsReview(UUID.randomUUID().toString(), pendingHistory.size, pendingHistory.last().playedAt, it.playedAt, now + 300_000L)
+        }
         merged
+    }
+
+    private fun discardReview() {
+        pendingHistory = emptyList()
+        statsReview.value = null
+    }
+
+    internal fun reviewHistory(token: String, accept: Boolean): ListeningStats.StatsStore? = synchronized(lock) {
+        val review = statsReview.value ?: return@synchronized null
+        if (token != review.token) return@synchronized null
+        if (review.expires <= System.currentTimeMillis()) {
+            discardReview()
+            return@synchronized null
+        }
+        val local = localStats()
+        val result = if (accept) {
+            ListeningStats.mergeStats(local.portable(), ListeningStats.StatsStore(events = pendingHistory))
+                .also { persistStats(it, local.clearedAt) }
+        } else local.portable()
+        discardReview()
+        result
     }
 
     fun clearListeningStats(): ListeningStats.StatsStore = synchronized(lock) {
@@ -318,7 +371,8 @@ class AppPreferencesStore internal constructor(private val directory: File) {
             updatedAt = System.currentTimeMillis(),
             events = emptyList(),
         )
-        write(LISTENING_STATS, ListeningStats.StatsStore.serializer(), empty)
+        persistStats(empty, empty.updatedAt)
+        discardReview()
         empty
     }
 

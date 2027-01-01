@@ -164,15 +164,7 @@ body::before { transition: opacity .55s; }
   #flowArtwork, #flowArtwork canvas, body::before { transition: none; }
 }
 
-/* ---------------- 布局比例（窗口与全屏共用同一套） ----------------
- * 几何只在这里定义一次，窗口模式与全屏模式跑的是同一套规则，基准是
- * 1100×700 的窗口观感：封面 36.4vw / 54vh、左右留白 3.09vw、两列间距
- * 4.18vw、歌词 2.09vw / 激活行 3.27vw、行距 3.14vh、页脚 21.43vh。
- * 全屏只是把同一套比例放到更大的视口里 —— 所以封面与歌词在屏幕中所占的
- * 位置和比例与窗口模式一致，不会「切个全屏封面突然变大、歌词整列右移」。
- * 上下留白保留比例（8.86vh 的标题栏行 + 21.43vh 的页脚行）：全屏下标题栏
- * 内容隐藏但行高还在，主区起点才不会往上跳。
- */
+/* 普通窗口采用上下三行，全屏的封面和控制栏在下方单独排版。 */
 .app {
   position: relative;
   z-index: 2;
@@ -216,18 +208,83 @@ body::before { transition: opacity .55s; }
 .wctrl button:hover { background: var(--card); color: var(--ctlHover); }
 .wctrl button.cls:hover { background: var(--danger-hover); color: #fff; }
 
-/* ---------------- 全屏 ----------------
- * 几何比例与窗口模式完全相同（见 .app 顶部那组变量），全屏只做两件事：
- *   1. 隐藏标题栏内容 —— 但保留它那一行的高度，主区起点才不会往上跳；
- *   2. 露出右上角的「退出全屏」提示。
- * 早先这里另有一套 --cov/字号/页脚规则（封面吃满 42vw 与 100vh−300、
- * 激活行 2.5vw、页脚改内容高度），于是同一块屏幕切全屏时封面会突然放大、
- * 歌词整列右移，和窗口模式对不上。现在不再覆盖任何比例。
- */
-/* 标题栏用 visibility 而不是 display:none：网格行是显式定义的，元素一旦
- * 不参与布局，.stage 会自动往前占掉第一行，主区整体上移 8.86vh，全屏与
- * 窗口模式的位置就对不上了。visibility:hidden 保留占位且不可点击。 */
-.app.fs .bar { visibility: hidden; pointer-events: none; }
+/* 全屏把原有的播放控件排在左栏，右栏歌词贯穿整个可用高度。 */
+.app.fs .bar { display: none; }
+.app.fs .stage { display: contents; }
+body:not(.mini) .app.fs {
+  --left-width: clamp(312px, 34vw, 760px);
+  --cov: max(120px, min(29vw, 51vh, 100vh - 248px, var(--left-width)));
+  grid-template-columns: var(--left-width) minmax(0, 1fr);
+  grid-template-rows: 1fr auto auto 1fr;
+  column-gap: clamp(32px, 6vw, 180px);
+  padding: 2vh 5vw;
+}
+.app.fs .covercol {
+  grid-area: 2 / 1;
+  align-items: center;
+  gap: clamp(10px, 2.4vh, 32px);
+}
+.app.fs .meta { width: 100%; text-align: center; padding: 0; }
+.app.fs .mt { font-weight: 700; font-size: calc(clamp(18px, min(2.35vw, 4.5vh), 52px) * var(--font-scale)); }
+.app.fs #npA { justify-content: center; margin-top: 4px; }
+.app.fs .mf { display: none; }
+.app.fs .lyrcol { grid-area: 1 / 2 / -1 / 3; }
+.app.fs .ctrl {
+  grid-area: 3 / 1;
+  width: min(100%, max(312px, var(--cov)));
+  justify-self: center;
+  padding: clamp(8px, 2.5vh, 36px) 0 0;
+  gap: clamp(16px, 2.4vh, 34px);
+  --fs-key: clamp(42px, 5.1vh, 68px);
+  --fs-icon: clamp(22px, 2.25vh, 32px);
+}
+.app.fs .scrub { height: clamp(18px, 2vh, 28px); }
+.app.fs .scrub .track { height: clamp(4px, .48vh, 7px); }
+.app.fs .scrub:hover .track { height: clamp(5px, .6vh, 9px); }
+.app.fs .stime {
+  top: calc(100% + 1px);
+  font-size: calc(clamp(13px, 1.4vh, 20px) * var(--font-scale));
+  color: var(--fg2);
+  opacity: 1;
+}
+.app.fs .row {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  justify-items: center;
+  row-gap: clamp(6px, 1.25vh, 20px);
+}
+.app.fs .center { display: contents; }
+/* 只移动左栏视觉层，避免歌词、进度条与弹出菜单重新排版。 */
+body.fs:not(.mini) .app.fs .covercol { transition: translate .74s var(--ease); }
+body.fs:not(.mini) .app.fs .ctrl { transition: opacity .36s ease .39s; }
+body.fs.fs-idle:not(.mini) .app.fs .covercol {
+  translate: 0 var(--fs-rest-offset, 0px);
+  transition: translate 1.45s cubic-bezier(.42, 0, .32, 1) .36s;
+}
+body.fs.fs-idle:not(.mini) .app.fs .ctrl {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .48s ease, visibility 0s .48s;
+}
+body.fs.low-motion:not(.mini) .app.fs :is(.ctrl, .covercol) { transition: none; }
+.app.fs #btnMode { grid-area: 1 / 1; }
+.app.fs #btnPrev { grid-area: 1 / 2; }
+.app.fs #btnPlay { grid-area: 1 / 3; }
+.app.fs #btnNext { grid-area: 1 / 4; }
+.app.fs .side.l { grid-area: 1 / 5; }
+.app.fs .pln { display: none; }
+.app.fs .ctrl :is(.cb, .plbtn) { width: var(--fs-key); height: var(--fs-key); padding: 0; justify-content: center; }
+.app.fs .ctrl :is(.cb, .plbtn) svg { width: var(--fs-icon); height: var(--fs-icon); }
+.app.fs .ctrl :is(#btnPrev, #btnNext) svg { width: calc(var(--fs-icon) * 1.18); height: calc(var(--fs-icon) * 1.18); }
+.app.fs .side.r { grid-area: 2 / 1 / 3 / -1; width: 80%; justify-content: space-around; }
+.app.fs .ctrl .cb.big { width: clamp(54px, 6.3vh, 86px); height: clamp(54px, 6.3vh, 86px); }
+.app.fs .ctrl .cb.big svg { width: clamp(34px, 3.6vh, 52px); height: clamp(34px, 3.6vh, 52px); }
+body:not(.mini) .app.fs.no-lyr { grid-template-columns: var(--left-width); justify-content: center; }
+body.fs.rhy-bars:not(.rhy-bars-backdrop) .rhy-canvas { bottom: 2vh; }
+body.fs.rhy-bars:not(.rhy-bars-backdrop) .app.no-lyr { padding-bottom: calc(var(--wave-height) + 2vh); }
+body.fs.rhy-bars:not(.rhy-bars-backdrop) .app.no-lyr .covercol {
+  --cov: max(100px, min(29vw, 51vh, 100vh - 248px - var(--wave-height)));
+}
 .fs-exit {
   position: fixed; top: 20px; right: 22px; z-index: 40;
   display: none; align-items: center; gap: 7px;
@@ -247,7 +304,7 @@ body::before { transition: opacity .55s; }
 .stage {
   position: relative;
   display: grid;
-  /* 列宽与列间距都来自 .app 的比例变量：全屏只是视口变大，比例不变 */
+  /* 普通窗口的列宽和列间距跟随播放区宽度。 */
   grid-template-columns: var(--cov) minmax(0, 1fr);
   gap: var(--gapx);
   align-items: center;
@@ -358,10 +415,10 @@ body.rhy-ambient:not(.low-motion) .cover {
 
 .meta { min-width: 0; padding-left: 2px; }
 .mt {
-  font-size: calc(clamp(15px, 1.91vw, 46px) * var(--font-scale)); font-weight: 500; line-height: 1.28; letter-spacing: -.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: calc(clamp(15px, var(--player-unit, 1vw) * 1.91, 46px) * var(--font-scale)); font-weight: 500; line-height: 1.28; letter-spacing: -.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.ma { font-size: calc(clamp(11px, 1.18vw, 30px) * var(--font-scale)); line-height: 1.35; color: var(--fg2); margin-top: clamp(4px, .86vh, 11px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mf { font-size: calc(clamp(10px, 1.05vw, 26px) * var(--font-scale)); line-height: 1.35; color: var(--fg3); margin-top: clamp(5px, 1vh, 12px); letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ma { font-size: calc(clamp(11px, var(--player-unit, 1vw) * 1.18, 30px) * var(--font-scale)); line-height: 1.35; color: var(--fg2); margin-top: clamp(4px, .86vh, 11px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mf { font-size: calc(clamp(10px, var(--player-unit, 1vw) * 1.05, 26px) * var(--font-scale)); line-height: 1.35; color: var(--fg3); margin-top: clamp(5px, 1vh, 12px); letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------------- 歌词 ---------------- */
 .lyrcol {
@@ -1729,11 +1786,21 @@ body.mini .mini-shell { display: flex; }
   -webkit-app-region: no-drag;
 }
 .mini-prog {
-  position: fixed; left: 0; right: 0; bottom: 0; height: 3px;
-  background: var(--track); pointer-events: none;
+  position: fixed; left: 0; right: 0; bottom: 0; height: 12px;
+  -webkit-app-region: no-drag;
+}
+.mini-prog::before { content: ""; background: var(--track); }
+.mini-prog::before, .mini-prog i { position: absolute; inset: auto 0 0; height: 3px; }
+.mini-prog.ready { cursor: pointer; }
+.mini-prog.ready:hover::before, .mini-prog.ready:hover i { height: 5px; }
+#miniPreview {
+  position: absolute; bottom: 10px; transform: translateX(-50%);
+  border-radius: var(--r-sm); padding: 3px 7px; font-size: 12px;
+  color: var(--fg); background: var(--panel); border: 1px solid var(--border-ctrl);
+  font-variant-numeric: tabular-nums; pointer-events: none;
 }
 .mini-prog i {
-  display: block; height: 100%; width: 100%;
+  display: block; width: 100%;
   background: var(--acInk, var(--ac, #8ab4ff));
   transform-origin: 0 50%; transform: scaleX(0);
 }
@@ -2055,7 +2122,25 @@ body.low-motion #cover { transition: none; }
   border-radius: 24px; padding: 24px 18px 18px; box-shadow: 0 18px 66px #0003;
   overflow: hidden;
 }
-#dLib .dr-head { padding: 0 6px 16px; }
+#dLib .dr-head { padding: 0 6px 16px; gap: 8px; }
+#dLib .dr-head h3 { margin-right: auto; }
+#pinLibrary { display: inline-flex; gap: 6px; align-items: center; min-height: 34px; padding: 0 10px; }
+#pinLibrary svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+#pinLibrary[aria-pressed=true] { background: var(--fg); color: var(--base); }
+.library-docked #dLib {
+  left: 16px; right: auto; z-index: 3; transition: none;
+  box-shadow: 0 8px 28px #0001;
+}
+.library-docked .app {
+  margin-left: 440px;
+  --player-unit: calc((100vw - 440px) / 100);
+  --padx: clamp(18px, var(--player-unit) * 3.09, 120px);
+  --gapx: clamp(26px, var(--player-unit) * 4.18, 160px);
+  --cov: clamp(150px, min(var(--player-unit) * 36.4, 54vh, 100vh - 300px), 980px);
+  --lnfs: calc(clamp(15px, var(--player-unit) * 2.09, 56px) * var(--font-scale) * var(--lyric-scale, 1));
+  --lnon: calc(clamp(23px, var(--player-unit) * 3.27, 92px) * var(--font-scale) * var(--lyric-scale, 1));
+  --trfs: calc(clamp(11px, var(--player-unit) * 1.59, 44px) * var(--font-scale) * var(--lyric-scale, 1));
+}
 #dLib .dr-head h3, #dSet .dr-head h3 { font-size: 20px; }
 #dLib .dr-head .x, #dSet .dr-head .x { width: 56px; height: 34px; background: var(--card); }
 #dLib .dr-body { min-height: 0; padding: 0 6px 8px; }
@@ -2248,9 +2333,17 @@ body.low-motion .cover-tilt > .rhy-ring { transition: none; }
 .share-dialog::backdrop { background:#0006; }
 .source-options, .multi-row, .shared-colors { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:12px 0; }
 .source-options label, .source-options input { cursor:pointer; }
-.source-results { max-height:55vh; overflow:auto; color:var(--fg2); }
+#dLib.aggregating #multiResults ~ * { display:none !important; }
+#dLib .search #q { min-width:0; }
+#openMulti { flex-shrink:0; }
+.source-results { color:var(--fg2); padding:8px 0; }
+.source-results strong { color:var(--fg); }
+.multi-row .ghost { font-size:13px; padding:8px; }
 .source-results section { padding:12px 0; border-top:1px solid var(--border-subtle); }
+#dLib .search-selected { background: var(--track); border-radius: 10px; }
+#dLib [data-search-album] { flex: none; padding: 4px 6px; }
 .multi-row { gap:6px; margin:6px 0; }
+.multi-row button:not(:first-child) { flex:none; }
 .multi-row button:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
 .shared-colors div { flex:1; padding:14px; border-radius:10px; }
 .shared-colors span { display:block; margin-top:8px; padding:10px; border-radius:8px; }

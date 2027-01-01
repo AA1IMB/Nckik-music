@@ -53,6 +53,7 @@ internal fun PlaylistDetailSheet(
     com.nckik.music.ui.theme.GlassRegion("library") {
         val tokens = LocalNckikTheme.current
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val tabletPage = com.nckik.music.ui.components.useTabletPage()
         val scope = rememberCoroutineScope()
         var closing by remember { mutableStateOf(false) }
         var addingTrack by remember(detail.card) { mutableStateOf<LocalTrack?>(null) }
@@ -61,7 +62,7 @@ internal fun PlaylistDetailSheet(
             if (closing) return
             closing = true
             action()
-            scope.launch {
+            if (tabletPage) viewModel.dismissPlaylistDetail() else scope.launch {
                 try {
                     sheet.hide()
                 } finally {
@@ -139,6 +140,7 @@ internal fun LibraryTrackRow(
     quality: String? = null,
     onArtist: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onAlbum: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
@@ -168,6 +170,10 @@ internal fun LibraryTrackRow(
                     Icon(NckikIcons.More, "曲目操作", tint = tokens.ctl)
                 }
                 GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    if (onAlbum != null && track.album.isNotBlank()) GlassDropdownMenuItem("查看专辑") {
+                        expanded = false
+                        onAlbum()
+                    }
                     if (onArtist != null && track.artist.isNotBlank()) GlassDropdownMenuItem("查看歌手") {
                         expanded = false
                         onArtist()

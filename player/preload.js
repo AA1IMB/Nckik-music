@@ -109,6 +109,7 @@ contextBridge.exposeInMainWorld('api', {
   getStats: () => ipcRenderer.invoke('stats:get'),
   recordStatsEvent: (ev) => ipcRenderer.invoke('stats:record', ev),
   recordStatsEventSync: (ev) => ipcRenderer.sendSync('stats:record-sync', ev),
+  reviewStats: (token, accept) => ipcRenderer.invoke('stats:review', token, accept),
   clearStats: () => ipcRenderer.invoke('stats:clear'),
   saveStatsImage: (opts) => ipcRenderer.invoke('stats:saveImage', opts),
   exportBackup: (opts) => ipcRenderer.invoke('backup:export', opts),

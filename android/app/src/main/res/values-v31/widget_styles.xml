@@ -1,0 +1,5 @@
+<resources>
+    <style name="CoverWidgetFrame">
+        <item name="android:clipToOutline">true</item>
+    </style>
+</resources>

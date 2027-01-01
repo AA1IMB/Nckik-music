@@ -158,6 +158,7 @@ internal class RadioSession(
 
     private val resumeStore = AppPreferencesStore(vm.getApplication<android.app.Application>().noBackupFilesDir)
     private var launchQueue: PlaybackUiState? = null
+    private var automaticRequest = false
 
     private fun restoreLaunchQueue(play: Boolean) {
         val original = launchQueue ?: return
@@ -174,7 +175,16 @@ internal class RadioSession(
                 vm.uiState.first { !it.loading && it.playback.isConnected }
             } ?: return@launch
             if (ready.playback.queue.isNotEmpty()) return@launch
-            val snapshot = withContext(Dispatchers.IO) { resumeStore.loadResume() }
+            val snapshot = withContext(Dispatchers.IO) {
+                val saved = resumeStore.loadResume() ?: return@withContext null
+                // 旧版队列没有封面，按同源完整 ID 从收藏和历史补回，不按同名曲目猜测。
+                val artwork = (ready.userLists.rows("favorites") + ready.userLists.rows("history"))
+                    .mapNotNull { it.toOnlinePlayableTrack() }
+                    .mapNotNull { item -> item.coverUrl?.let { item.id to it } }.toMap()
+                saved.copy(tracks = saved.tracks.map { item ->
+                    if (item.coverUrl.isNullOrBlank() && item.id in artwork) item.copy(coverUrl = artwork[item.id]) else item
+                })
+            }
             if (playback.state.value.queue.isNotEmpty()) return@launch
             val settings = vm.uiState.value.settings
             launchQueue = snapshot?.let {
@@ -199,6 +209,14 @@ internal class RadioSession(
     fun settingsChanged() {
         if (key.isNotEmpty() && identity(vm.uiState.value) != key) {
             val retry = starting.value
+            // 自动选曲时切换账号或来源，取消旧请求并静默恢复，不能按手动电台重试。
+            if (retry && automaticRequest) {
+                request?.cancel()
+                restoreLaunchQueue(false)
+                cancelStart()
+                key = identity(vm.uiState.value)
+                return
+            }
             request?.cancel()
             cancelStart()
             skipped.clear()
@@ -299,6 +317,7 @@ internal class RadioSession(
         key = identity(state)
         val sourceKey = key
         val source = MusicSourceId.entries.find { it.id == key.substringBefore(':') } ?: return
+        automaticRequest = automatic
         starting.value = initial
         val skipIds = skipped.toSet()
         request = scope.launch(start = CoroutineStart.LAZY) {

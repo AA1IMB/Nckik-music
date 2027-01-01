@@ -35,6 +35,37 @@ class AppPreferencesIntegrationTest {
     }
 
     @Test
+    fun clearHistorySurvivesRestartAndLateSync() {
+        val fixture = Json.parseToJsonElement(File("../../player/core/fixtures/daily-294.json").readText())
+        val old = ListeningStats.normalizeStatsStore(fixture).events.first { it.id == "record294_0" }
+            .copy(playedAt = System.currentTimeMillis() - 60000)
+        store.recordPlayEvent(old)
+        val cleared = store.clearListeningStats()
+        val fresh = old.copy(id = "new_record295", playedAt = cleared.updatedAt + 1000)
+        val remote = ListeningStats.StatsStore(events = listOf(old, fresh))
+        val reboot = store
+        assertTrue(reboot.recordPlayEvent(old).events.isEmpty())
+        assertEquals(listOf(fresh), reboot.mergeListeningStats(remote).events)
+        val first = requireNotNull(reboot.statsReview.value)
+        assertEquals(1, first.count)
+        reboot.mergeListeningStats(remote)
+        assertEquals(null, reboot.reviewHistory(first.token, true))
+        reboot.reviewHistory(requireNotNull(reboot.statsReview.value).token, false)
+        assertEquals(1, store.loadListeningStats().events.size)
+        reboot.mergeListeningStats(remote)
+        reboot.reviewHistory(requireNotNull(reboot.statsReview.value).token, true)
+        assertEquals(2, reboot.mergeListeningStats(remote).events.size)
+        assertEquals(null, reboot.statsReview.value)
+        reboot.clearListeningStats()
+        reboot.mergeListeningStats(remote.copy(events = listOf(old, fresh.copy(playedAt = System.currentTimeMillis() + 3600000))))
+        val stale = requireNotNull(reboot.statsReview.value)
+        assertEquals(2, stale.count)
+        reboot.clearListeningStats()
+        assertEquals(null, reboot.reviewHistory(stale.token, true))
+        assertTrue(store.loadListeningStats().events.isEmpty())
+    }
+
+    @Test
     fun startupMigratesLegacyRadioWithoutOverwritingExplicitChoice() {
         val settings = File(directory.root, "settings.json")
         assertFalse(store.loadSettings().startupAutoplay)
@@ -55,12 +86,19 @@ class AppPreferencesIntegrationTest {
         val local = LocalTrack("cue", "content://local/test", "测试", "甲", "合辑", 150.0,
             startSec = 30.0, endSec = 180.0, queueEntryId = 77)
         val online = local.copy(id = "ne:1", sourceId = "netease", uri = "https://example.invalid/secret", coverUrl = "secret")
+        val artwork = online.copy(coverUrl = "https://example.invalid/album.jpg?token=secret")
+        val covers = ResumeQueue(listOf(artwork, artwork.copy(id = "nd:1")), ResumePosition("art", 0, "ne:1", 0, "seq")).forStorage()
+        assertEquals("https://example.invalid/album.jpg", covers.tracks[0].coverUrl)
+        assertEquals(null, covers.tracks[1].coverUrl)
         val point = ResumePosition("first", 2, local.id, 83000, "shuffle")
         val queue = ResumeQueue(listOf(local, online, local), point)
         assertEquals(null, store.loadResume())
         store.saveResume(queue, true)
         val saved = requireNotNull(store.loadResume())
         assertEquals(point, saved.position)
+        assertEquals(point, saved.withPosition(point.copy(positionMs = Long.MAX_VALUE))?.position)
+        assertEquals(point, saved.withPosition(point.copy(playMode = "broken"))?.position)
+        assertEquals(null, saved.copy(position = point.copy(revision = "")).withPosition(null))
         assertEquals(0L, saved.tracks[2].queueEntryId)
         assertEquals(30.0, saved.tracks[2].startSec)
         assertFalse(File(directory.root, "resume_queue.json").readText().contains("secret"))

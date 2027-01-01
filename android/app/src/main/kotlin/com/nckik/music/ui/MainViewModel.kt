@@ -403,7 +403,8 @@ class MainViewModel(
     private var appUpdateDownload: Job? = null
     private var queueRequest: Job? = null
     internal val radio by lazy { RadioSession(this, playback, store, viewModelScope) }
-    internal val albumTrack = MutableStateFlow<LocalTrack?>(null)
+    internal data class AlbumRequest(val track: LocalTrack, val candidates: List<LocalTrack> = emptyList())
+    internal val albumRequest = MutableStateFlow<AlbumRequest?>(null)
     internal val artistTrack = MutableStateFlow<LocalTrack?>(null)
     internal fun filterStats(tracks: Set<String>, sources: Set<String>) {
         mutableState.update { it.copy(hiddenStatsTracks = tracks, hiddenStatsSources = sources) }
@@ -854,7 +855,7 @@ class MainViewModel(
     }
 
     internal fun playablePlaylist(tracks: List<LocalTrack>): List<LocalTrack> =
-        tracks.filter { it.isOnline || (it.playable && it.uri.isNotBlank()) }
+        tracks.filter { it.canEnterPlaylist() }
 
     internal fun playAll(tracks: List<LocalTrack>) {
         val playable = playablePlaylist(tracks)
@@ -1377,6 +1378,7 @@ class MainViewModel(
 
     fun clearListeningStats() = operation("清空听歌统计失败") {
         val empty = io { store.clearListeningStats() }
+        com.nckik.music.audio.PlaybackService.resetStatsSession()
         mutableState.update { it.copy(listeningStats = empty) }
         notify("已清空全部本地听歌统计")
     }
@@ -1570,7 +1572,7 @@ class MainViewModel(
                 FileType.Backup -> {
                     val summary = PlaylistCodec.backupSummary(PlaylistCodec.decodeBackup(text))
                     val statsNote = summary.text("statsEvents").takeIf { it.isNotBlank() && it != "0" }
-                        ?.let { "和 $it 条听歌统计" }.orEmpty()
+                        ?.let { "和 $it 条听歌统计（含清空前的记录）" }.orEmpty()
                     "将合并 ${summary.text("favorites")} 首红心曲目、${summary.text("playlists")} 个歌单、" +
                         "${summary.text("history")} 条播放历史$statsNote，并应用备份中的兼容设置。"
                 }
@@ -1928,15 +1930,27 @@ class MainViewModel(
         }
     }
 
+    internal val statsReview = store.statsReview
+
+    internal fun reviewHistory(token: String, accept: Boolean) = operation("处理听歌记录失败") {
+        val result = io { store.reviewHistory(token, accept) }
+        if (result == null) notify("记录已更新或过期，请重新同步")
+        else mutableState.update { it.copy(listeningStats = result) }
+    }
+
     internal suspend fun syncListeningStats(): Long = syncLock.withLock {
-        val merged = io {
-            val target = privateLibrary.target(uiState.value.settings)
-            val remote = LanLinkClient.syncStats(target, store.loadListeningStats())
-            // 网络往返期间可能刚好切歌，合并时在锁内重读最新记录。
-            store.mergeListeningStats(remote)
+        val settings = uiState.value.settings
+        val remote = io {
+            val target = privateLibrary.target(settings)
+            LanLinkClient.syncStats(target, store.loadListeningStats())
         }
-        mutableState.update { it.copy(listeningStats = merged) }
-        merged.events.sumOf { it.listenedSec.toLong() }
+        // 网络等待期间允许清空，收到响应后以本机最新状态为准。
+        writes.withLock {
+            check(uiState.value.settings.lanServer == settings.lanServer) { "已切换电脑，请重新同步" }
+            val merged = io { store.mergeListeningStats(remote) }
+            mutableState.update { it.copy(listeningStats = merged) }
+            merged.events.sumOf { it.listenedSec.toLong() }
+        }
     }
 
     private fun receiveHandoff(payload: LanHandoffPayload) {
@@ -2076,7 +2090,7 @@ class MainViewModel(
             (portableTrackIds(lists) - portableTrackIds(rebound)).size
         }
         val statsLine = summary.text("statsEvents").takeIf { it.isNotBlank() && it != "0" }
-            ?.let { "\n听歌记录 $it 条，重复记录只计一次" }.orEmpty()
+            ?.let { "\n听歌记录 $it 条，含清空前的记录，重复记录只计一次" }.orEmpty()
         return "红心 ${summary.text("favorites")} 首\n播放历史 ${summary.text("history")} 条\n" +
             "自建歌单 ${summary.text("playlists")} 个\n设置 ${summary.text("settingsKeys")} 项$statsLine\n" +
             "本地曲目重绑命中 $bound 首"

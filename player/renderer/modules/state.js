@@ -520,6 +520,11 @@ function qTrack(qi, lookup = resolveTrack) {
   if (!row.t) {
     row.t = lookup(row.id) || synthNetTrack(row.item) || synthBilTrack(row.item) || synthUpTrack(row.item);
   }
+  // 曲库索引可能早于队列缓存，恢复同一首歌时补齐缺失的封面信息。
+  if (row.t && row.item) {
+    if (!row.t.coverUrl && row.item.coverUrl) row.t.coverUrl = row.item.coverUrl;
+    if (!row.t.albumMid && row.item.albumMid) row.t.albumMid = row.item.albumMid;
+  }
   return row.t;
 }
 

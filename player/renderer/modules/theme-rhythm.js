@@ -631,8 +631,9 @@ function sizeRhythmCanvas() {
     column.left >= $('.covercol').getBoundingClientRect().right - 1;
   // 歌词与紧凑频谱共用左边界。没有歌词列时，沿用单栏居中布局。
   const anchor = dual ? $('#lnInner').getBoundingClientRect().left : 0;
-  const widthLimit = dual ? Math.min(column.right - anchor, 580) : Math.min(innerWidth * .46, 460);
-  canvas.style.setProperty('--wave-left', dual ? anchor + 'px' : '50%');
+  const player = !dual && document.body.classList.contains('library-docked') && $('.app').getBoundingClientRect();
+  const widthLimit = dual ? Math.min(column.right - anchor, 580) : Math.min((player ? player.width : innerWidth) * .46, 460);
+  canvas.style.setProperty('--wave-left', dual ? anchor + 'px' : player ? (player.left + player.width / 2) + 'px' : '50%');
   canvas.style.setProperty('--wave-shift', dual ? '0%' : '-50%');
   canvas.style.setProperty('--wave-base', Math.max(1, widthLimit) + 'px');
   const { width, height } = canvas.getBoundingClientRect();

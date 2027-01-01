@@ -133,7 +133,36 @@ class PlaybackService : MediaSessionService() {
     private val cacheStore by lazy { sharedCache(applicationContext) }
     private val cacheLimits = Channel<StreamCacheLimit>(Channel.CONFLATED)
     @Volatile private var streamCacheLimit = StreamCacheLimit.Mb512
+    private var widgetSource: Bitmap? = null
     private var widgetCover: Bitmap? = null
+    private var widgetBackdrop: Bitmap? = null
+    private var widgetTextureJob: Job? = null
+
+    private fun refreshWidgetTexture() {
+        widgetTextureJob?.cancel()
+        widgetBackdrop = null
+        val source = widgetSource ?: return
+        if (!PlaybackWidgetProvider.needsCover) return
+        val background = PlaybackWidgetProvider.needsBackdrop
+        val cached = widgetCover
+        val config = settings
+        widgetTextureJob = scope.launch {
+            // 只为已添加的组件生成图像，播放、暂停时复用同一份小图。
+            val (cover, backdrop) = withContext(Dispatchers.Default) {
+                val small = cached ?: runCatching { PlaybackWidgetProvider.roundedCover(source) }.getOrNull()
+                val texture = if (!background || !isActive) null else runCatching {
+                    com.nckik.music.widget.widgetTexture(source, config.flowBlur, config.flowStrength, config.flowingLight)
+                }.getOrNull()
+                small to texture
+            }
+            if (widgetSource === source && isActive) {
+                widgetCover = cover
+                widgetBackdrop = backdrop
+                updateWidget()
+            }
+        }
+    }
+
     private var lastWidget: PlaybackWidgetSnapshot? = null
     @Volatile private var outputLabel = ""
     private val outputCallback = object : AudioDeviceCallback() {
@@ -997,7 +1026,7 @@ class PlaybackService : MediaSessionService() {
         val snapshot = PlaybackWidgetSnapshot(
             title = track?.title.orEmpty(), artist = track?.artist.orEmpty(), album = track?.album.orEmpty(),
             sourceLabel = if (track == null) "" else if (track.isOnline) "在线" else "本地",
-            isPlaying = player.isPlaying, hasTrack = track != null, cover = widgetCover,
+            isPlaying = player.isPlaying, hasTrack = track != null, cover = widgetCover, backdrop = widgetBackdrop,
         )
         if (snapshot == lastWidget) return
         lastWidget = snapshot
@@ -1276,7 +1305,9 @@ class PlaybackService : MediaSessionService() {
         coverRetry?.cancel()
         currentArtworkUri = uri
         sessionCover = artworkLoader.publishCover(null)
+        widgetSource = null
         widgetCover = null
+        refreshWidgetTexture()
         islandPresenter.updateArtwork(uri, null)
         if (uri != null) loadCurrentCover(uri, 0)
     }
@@ -1296,10 +1327,11 @@ class PlaybackService : MediaSessionService() {
                 }
                 return@addListener
             }
-            widgetCover = bitmap
+            widgetSource = bitmap
             sessionCover = artworkLoader.publishCover(uri)
             islandPresenter.updateArtwork(uri, bitmap)
             updateWidget()
+            refreshWidgetTexture()
             publishCardMetadata()
         }, mainExecutorCompat)
     }
@@ -1592,6 +1624,9 @@ class PlaybackService : MediaSessionService() {
                 if (finishPause) service.player.pause()
             }
             service.settings = next
+            if (old.flowBlur != next.flowBlur || old.flowStrength != next.flowStrength || old.flowingLight != next.flowingLight) {
+                service.refreshWidgetTexture()
+            }
             service.refreshCard()
             sceneSettings.value = null
             if (!old.deviceProfilesEnabled && next.deviceProfilesEnabled) {
@@ -1862,6 +1897,21 @@ class PlaybackService : MediaSessionService() {
             service.timerJob?.cancel()
             service.timer.boundary()
             return true
+        }
+
+        internal fun resetStatsSession() {
+            activeService?.apply {
+                statsTickJob?.cancel()
+                statsSession = null
+                if (player.isPlaying) startOrResumeStatsSession()
+            }
+        }
+
+        internal fun onWidgetAdded(needsBackdrop: Boolean) {
+            val service = activeService ?: return
+            if (service.widgetCover == null || (needsBackdrop && service.widgetBackdrop == null)) {
+                service.refreshWidgetTexture()
+            }
         }
 
         internal fun checkpointNow() { activeService?.checkpoint() }

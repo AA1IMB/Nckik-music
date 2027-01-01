@@ -701,6 +701,7 @@ window.PersonalMusic = (() => {
     const artist = t => String(t.albumArtist || t.artist || '').trim().toLowerCase();
     const found = new Map();
     const pool = [...results, ...S.tracks, ...plItems()];
+    if (provider !== 'local' && track.sourceLocked) pool.unshift(track);
     if (!pool.some(t => idOf(t) === idOf(track) && (provider !== 'local' || t.path))) pool.unshift(track);
     for (const item of pool) {
       const id = idOf(item);
@@ -716,7 +717,7 @@ window.PersonalMusic = (() => {
     return [...found.values()].sort(albumOrder);
   }
 
-  async function readAlbum(track, provider) {
+  async function readAlbum(track, provider, groupTracks) {
     if (provider === 'netease') {
       let id = Number(track.albumId);
       if (!(id > 0)) {
@@ -732,10 +733,10 @@ window.PersonalMusic = (() => {
           ? new Date(result.published + 28800000).toISOString().slice(0, 10) : '' };
     }
     const remote = await searchArtist(provider, track.album);
-    return remote.length ? { rows: albumCandidates(track, provider, remote) } : null;
+    return remote.length ? { rows: albumCandidates(track, provider, [...remote, ...groupTracks]) } : null;
   }
 
-  async function showAlbum(track, libraryRows) {
+  async function showAlbum(track, libraryRows, groupTracks = []) {
     if (!track?.album?.trim()) return;
     const panel = $('#artistPanel'), songs = $('#artistSongs'), play = $('#artistPlay');
     const provider = sourceOf(idOf(track)), token = ++artistRevision;
@@ -765,7 +766,7 @@ window.PersonalMusic = (() => {
     if (!panel.open) panel.showModal();
     const retry = $('#albumRetry'), notice = $('#albumNotice');
     const online = ['netease', 'qqapp', 'kugou', 'bilibili'].includes(provider);
-    let page = { rows: libraryRows && !online ? libraryRows.slice().sort(albumOrder) : albumCandidates(track, provider, []) };
+    let page = { rows: libraryRows && !online ? libraryRows.slice().sort(albumOrder) : albumCandidates(track, provider, groupTracks) };
     async function refresh() {
       retry.hidden = true;
       notice.hidden = !online;
@@ -775,7 +776,7 @@ window.PersonalMusic = (() => {
       if (online) {
         let timeout;
         try {
-          const next = await Promise.race([readAlbum(track, provider),
+          const next = await Promise.race([readAlbum(track, provider, groupTracks),
             new Promise(resolve => { timeout = setTimeout(() => resolve(null), 12000); })]);
           if (!next || (page.total && (!next.total || next.rows.length < page.rows.length))) failed = true;
           else page = next;
@@ -799,13 +800,14 @@ window.PersonalMusic = (() => {
       retry.hidden = !failed && !missing;
       play.textContent = partial ? '播放 ' + available.length + ' 首' : '播放全部';
       $('#albumEnqueue').textContent = partial ? '加入队列（' + available.length + ' 首）' : '加入队列';
-      renderSongs(panel, songs, play, rows, true);
+      renderSongs(panel, songs, play, rows, true, track.sourceLocked === true);
     }
     retry.onclick = refresh;
     await refresh();
   }
 
-  function renderSongs(panel, songs, play, entries, album = false) {
+  function renderSongs(panel, songs, play, entries, album = false, locked = false) {
+    const queueItem = t => locked ? { ...plToItem(t), sourceLocked:true } : plToItem(t);
     if (!entries.length) { songs.textContent = '暂无可播放的歌曲'; return; }
     const rows = album ? entries.filter(usable) : entries;
     const multiDisc = album && entries.some(t => discOf(t) > 1);
@@ -813,11 +815,11 @@ window.PersonalMusic = (() => {
       panel.close();
       closePops();
       restore(false);
-      S.settings.playlist = list.map(plToItem);
+      S.settings.playlist = list.map(queueItem);
       plSave();
       rebuildQueue();
       renderPl();
-      void playAt(index);
+      void playAt(index, { ignoreFallback: locked });
     };
     play.hidden = !rows.length;
     play.onclick = () => start(0);
@@ -834,7 +836,7 @@ window.PersonalMusic = (() => {
       $('#albumEnqueue').onclick = () => {
         const current = plItems(), queued = new Map();
         for (const t of current) queued.set(t.id, (queued.get(t.id) || 0) + 1);
-        const added = rows.map(plToItem).filter(t => {
+        const added = rows.map(queueItem).filter(t => {
           if (!queued.get(t.id)) return true;
           queued.set(t.id, queued.get(t.id) - 1);
           return false;
@@ -877,8 +879,8 @@ window.PersonalMusic = (() => {
       switch (button.dataset.operation) {
         case 'play': start(index); break;
         case 'like': toggleFavorite(t); draw(); break;
-        case 'next': cancelStart(); plPlayNext(t); break;
-        case 'add': cancelStart(); plAppend(t); break;
+        case 'next': cancelStart(); plPlayNext(t, locked); break;
+        case 'add': cancelStart(); plAppend(t, locked); break;
       }
     };
   }
@@ -990,6 +992,7 @@ window.PersonalMusic = (() => {
   }
 
   function accountChanged(provider) {
+    window.aggregateSearch?.accountChanged?.(provider);
     if (!provider || provider === 'net') unavailable.clear();
     artistRevision++;
     if ($('#artistPanel').open) $('#artistPanel').close();

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -221,15 +222,15 @@ internal fun GlassBadge(text: String, modifier: Modifier = Modifier, tinted: Boo
 }
 
 @Composable
-internal fun GlassCircleButton(image: ImageVector, label: String, onClick: () -> Unit, tint: Color) {
+internal fun GlassCircleButton(image: ImageVector, label: String, onClick: () -> Unit, tint: Color, compact: Boolean = false) {
     val source = remember { MutableInteractionSource() }
     IconButton(onClick = onClick, interactionSource = source, modifier = Modifier.size(48.dp)) {
         Box(
-            Modifier.size(NckikSpacing.hero).interactiveGlass(CircleShape, source)
+            Modifier.size(if (compact) 32.dp else NckikSpacing.hero).interactiveGlass(CircleShape, source)
                 .glassSurface(CircleShape, level = GlassLevel.Control),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(image, label, Modifier.size(22.dp), tint = tint)
+            Icon(image, label, Modifier.size(if (compact) 18.dp else 22.dp), tint = tint)
         }
     }
 }
@@ -309,6 +310,14 @@ private fun glassWindowFill(level: GlassLevel): Color {
     return panelFill(fill, blurred, tokens.isDark)
 }
 
+// 宽窗口用独立的居中页面，手机横屏仍沿用原来的底部面板。
+@Composable
+internal fun useTabletPage(): Boolean {
+    val window = androidx.compose.ui.platform.LocalConfiguration.current
+    return window.smallestScreenWidthDp >= 600 ||
+        (window.screenWidthDp >= 840 && window.screenHeightDp >= 520)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GlassModalSheet(
@@ -316,9 +325,33 @@ internal fun GlassModalSheet(
     sheetState: SheetState,
     handleDragOnly: Boolean = true,
     onHandleDismiss: (() -> Unit)? = null,
+    tabletWidth: Dp = 720.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
+    if (useTabletPage()) {
+        // 长列表在窗口内滚动，避免横屏下的末项被系统导航栏遮挡。
+        val maxPageHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * .88f
+        Dialog(
+            onDismissRequest = onDismissRequest,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect { window?.setDimAmount(tokens.glassScrim.alpha) }
+            val fill = glassWindowFill(GlassLevel.Elevated)
+            CompositionLocalProvider(LocalContentColor provides tokens.fg, LocalGlassPanel provides tokens.isLiquidGlass,
+                LocalLiquidBackdrop provides null) {
+                Column(
+                    Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+                        .widthIn(max = tabletWidth).heightIn(max = maxPageHeight).fillMaxWidth()
+                        .glassSurface(tokens.dialogShape, fill, level = GlassLevel.Elevated, backdrop = null)
+                        .padding(vertical = NckikSpacing.sm),
+                    content = content,
+                )
+            }
+        }
+        return
+    }
     val shape = tokens.sheetTopShape
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }

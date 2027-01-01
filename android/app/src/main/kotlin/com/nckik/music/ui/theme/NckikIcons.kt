@@ -52,6 +52,7 @@ object NckikIcons {
     val ImportDoc = icon("ImportDoc", "M12 3v11m-4-4 4 4 4-4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5")
     val ExportDoc = icon("ExportDoc", "M12 15V4m-4 4 4-4 4 4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5")
     val Refresh = icon("Refresh", "M20 11a8 8 0 1 0-1.6 6M20 5v6h-6")
+    val Fullscreen = icon("Fullscreen", "M4 9V5a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4")
     val ChevronRight = icon("ChevronRight", "m9 6 6 6-6 6")
     val MusicNote = icon("MusicNote", "M10 17V5l10-2v12m-10 2c0 1.4-1.6 2.6-3.5 2.6S3 18.4 3 17s1.6-2.6 3.5-2.6S10 15.6 10 17Zm10-2c0 1.4-1.6 2.6-3.5 2.6S13 16.4 13 15s1.6-2.6 3.5-2.6S20 13.6 20 15Z")
     val BarChart = icon("BarChart", "M5 19V11M12 19V5M19 19V8.5")

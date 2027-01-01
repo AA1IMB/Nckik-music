@@ -11,6 +11,107 @@ import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 
+test('迷你进度条校验分轨偏移、不可定位区间、换曲及拖动手势', () => {
+  const source = fs.readFileSync(new URL('../renderer/p2.js', import.meta.url), 'utf8');
+  const bar = { classList: { add() {}, remove() {} }, getBoundingClientRect: () => ({ left: 0, width: 200 }) };
+  const tip = { style: {}, offsetWidth: 50 };
+  const seeks = [];
+  const ctx = createContext({
+    el: id => id === '#miniSeek' ? bar : tip, P2: { mini: true }, loadSeq: 1,
+    S: {}, window: { addEventListener() {}, api: {} }, switchingStream: false,
+    audio: { readyState: 2, seekable: { length: 1, start: () => 100, end: () => 150 } },
+    sharedCue: { start: 100 }, heldPosition: () => null,
+    pbDuration: () => 100, pbSeek: value => seeks.push(value), fmt: String,
+    clamp: (n, lo, hi) => Math.min(hi, Math.max(lo, n)),
+  });
+  runInContext(source.slice(source.indexOf('  const miniSeek ='), source.indexOf('  function applyMiniState(')), ctx);
+  ctx.bindMiniSeek();
+  const e = { button: 0, pointerId: 1, clientX: 60, clientY: 2 };
+  bar.onpointermove(e);
+  assert.equal(tip.textContent, '30');
+  bar.onpointerdown(e);
+  bar.onpointermove({ ...e, clientX: 85 });
+  bar.onpointerup(e);
+  bar.onpointerdown(e);
+  ctx.loadSeq++;
+  bar.onpointerup(e);
+  assert.deepEqual(seeks, []);
+  bar.onpointerdown(e);
+  bar.onpointerup(e);
+  assert.deepEqual(seeks, [30]);
+  assert.equal(ctx.miniTarget(150, 200), null);
+  ctx.S.excl = { active: true };
+  assert.equal(ctx.miniTarget(150, 200), null);
+  ctx.window.api.exclSeek = () => {};
+  assert.equal(ctx.miniTarget(150, 200), 75);
+  ctx.pbDuration = () => Infinity;
+  assert.equal(ctx.miniTarget(150, 200), null);
+});
+
+test('全屏闲置时按实际控件高度居中，拖动、菜单、暂停和退出均恢复', () => {
+  const code = fs.readFileSync(new URL('../renderer/modules/settings-shell.js', import.meta.url), 'utf8');
+  let tick, blocked = false, offset, now = 0, timers = 0;
+  const classes = new Set();
+  const ctx = createContext({
+    S: { playing: true, seekDrag: false },
+    performance: { now: () => now },
+    setTimeout(fn, ms) { timers++; tick = () => { now += ms; fn(); }; return 1; },
+    clearTimeout() { tick = null; },
+    document: {
+      querySelector: () => blocked,
+      body: {
+        classList: { contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name) },
+        style: { setProperty: (_, value) => { offset = value; } },
+      },
+    },
+    $: () => ({ getBoundingClientRect: () => ({ height: 157 }) }),
+  });
+  runInContext(code.slice(code.indexOf('let isFs ='), code.indexOf('function applyFs(')), ctx);
+  runInContext('isFs = true; resetFullscreenIdle()', ctx);
+  const first = tick;
+  for (now = 1; now <= 500; now++) ctx.resetFullscreenIdle();
+  assert.equal(timers, 1);
+  now = 0;
+  first();
+  assert.equal(classes.size, 0);
+  assert.equal(timers, 2);
+  ctx.S.seekDrag = true;
+  tick();
+  assert.equal(classes.size, 0);
+  assert.equal(now, 10500);
+  ctx.S.seekDrag = false;
+  blocked = true;
+  tick();
+  assert.equal(classes.size, 0);
+  blocked = false;
+  tick();
+  assert.ok(classes.has('fs-idle'));
+  assert.equal(offset, '78.5px');
+  ctx.S.playing = false;
+  ctx.resetFullscreenIdle();
+  assert.equal(classes.size, 0);
+  assert.equal(tick, null);
+  runInContext('S.playing = true; isFs = false; resetFullscreenIdle()', ctx);
+  assert.equal(tick, null);
+});
+
+test('冷启动等待加载时系统暂停会取消待播放请求，空曲库不覆盖断点', () => {
+  const code = fs.readFileSync(new URL('../renderer/modules/playback-engine.js', import.meta.url), 'utf8');
+  const env = createContext({
+    S: { q: [], settings: { playPos: { id: 'local', t: 83 } }, playing: false },
+    window: {}, loadSeq: 7, switchingStream: true, startupResume: { seq: 7, autoplay: true },
+    clearPendingQueue() {}, audio: { pause() {} }
+  });
+  runInContext(code.slice(code.indexOf('function pausePlayback()'), code.indexOf('function togglePlay()')) +
+    code.slice(code.indexOf('function persistPos('), code.indexOf('function seek(delta)')), env);
+  runInContext('pausePlayback()', env);
+  assert.equal(env.startupResume.autoplay, false);
+  assert.equal(env.loadSeq, 8);
+  assert.equal(env.switchingStream, false);
+  runInContext('startupResume = null; restorePos(true); persistPos(true)', env);
+  assert.equal(env.S.settings.playPos.t, 83);
+});
+
 test('同步预览只有一张长歌单时也能搜索，两列分别定位，筛选时不发送选择', async () => {
   const element = tag => ({
     tag, children: [], dataset: {}, scrollTop: 0, value: '',
@@ -411,6 +512,15 @@ test('局域网预加载桥接、旁挂歌词、遥控、配对码轮换和停�
     assert.equal(reply.stats.events.reduce((n, e) => n + e.listenedSec, 0), 101);
     assert.deepEqual(reply.stats, stats.readStatsStore());
   }
+  // 旧客户端继续发送完整历史，清空端仅接收新记录，不将本机保护信息发给对方。
+  const cleared = await stats.clearStats();
+  const fresh = { ...incoming, id: 'android_after_clear', playedAt: cleared.updatedAt + 1000 };
+  for (let i = 0; i < 2; i++) {
+    const reply = await (await send({ version: 1, events: [incoming, event, fresh] })).json();
+    assert.deepEqual(reply.stats.events.map(row => row.id), [fresh.id]);
+    assert.equal('clearedAt' in reply.stats || 'review' in reply.stats, false);
+    assert.deepEqual(reply.stats, stats.readStatsStore());
+  }
   // 在已通过校验的请求到达渲染进程后撤销授权，最后一次同步写盘仍必须拒绝。
   const request = (op, extra) => syncSession.exchange('device', { version: 2, op, ...extra },
     { valid: () => allowed, paths: new Map(), lists: false });
@@ -795,6 +905,22 @@ function queueHarness(mode = 'seq') {
   const click = id => element('#' + id).onclick();
   return { state, run, click, element, order, positions, notices, saves, loads };
 }
+
+test('续听优先补齐队列封面，旧队列按同源编号回查历史', () => {
+  const { state, run, loads } = queueHarness();
+  state.tracks = [{ path:'ne:123', title:'重复标题' }];
+  state.settings.playlist = [{ id:'ne:123', coverUrl:'https://example.org/new.jpg' }];
+  state.settings.playPos = { id:'ne:123', index:0, t:83 };
+  state.history = [{ id:'qq:123', coverUrl:'https://example.org/wrong.jpg' },
+    { id:'ne:123', coverUrl:'https://example.org/old.jpg' }];
+  run('rebuildLibIndex(); rebuildQueue(); restorePos(false)');
+  assert.equal(run('qTrack(0).coverUrl'), 'https://example.org/new.jpg');
+  delete state.tracks[0].coverUrl;
+  delete state.settings.playlist[0].coverUrl;
+  run('rebuildQueue(); restorePos(true)');
+  assert.equal(run('qTrack(0).coverUrl'), 'https://example.org/old.jpg');
+  assert.deepEqual(Array.from(loads.at(-1)), [0,83,true]);
+});
 
 test('多源选定的音源限制在队列重读时保留，普通曲目和非法标志不受影响', () => {
   const { run } = queueHarness();

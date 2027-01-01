@@ -127,11 +127,13 @@ internal fun MarqueeText(
     repeatDelayMillis: Long = 2200L,
     gap: Dp = 48.dp,
     edgeFadeWidth: Dp = 18.dp,
+    centered: Boolean = false,
 ) {
     val singleLine = remember(text) { text.replace('\r', ' ').replace('\n', ' ') }
     if (!enabled) {
         Text(
             text = singleLine,
+            textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else null,
             modifier = modifier,
             color = color,
             fontSize = fontSize,
@@ -205,7 +207,7 @@ internal fun MarqueeText(
         }
     }
 
-    val measurePolicy = remember(preferredGapPx, scrollRtl, offsetPx) {
+    val measurePolicy = remember(preferredGapPx, scrollRtl, offsetPx, centered) {
         object : MeasurePolicy {
             override fun MeasureScope.measure(
                 measurables: List<Measurable>,
@@ -241,7 +243,7 @@ internal fun MarqueeText(
                 val cycleDistance = next.cycleDistancePx.toFloat()
                 return layout(layoutWidth, layoutHeight) {
                     if (!shouldScroll) {
-                        primary.placeRelative(0, 0)
+                        primary.placeRelative(if (centered) (layoutWidth - contentWidth) / 2 else 0, 0)
                     } else if (!scrollRtl) {
                         primary.placeWithLayer(0, 0) {
                             translationX = -offsetPx.value.coerceIn(0f, cycleDistance)

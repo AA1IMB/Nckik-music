@@ -6,6 +6,17 @@ import org.junit.Test
 
 class PlaybackWidgetStateTest {
     @Test
+    fun coverGradientMatchesPlayerStrength() {
+        val normal = com.nckik.music.ui.components.artworkShade(34, true, true)
+        org.junit.Assert.assertArrayEquals(floatArrayOf(.71f, .62f, .74f), normal, .001f)
+        val bright = com.nckik.music.ui.components.artworkShade(50, true, true)
+        val dim = com.nckik.music.ui.components.artworkShade(15, true, true)
+        for (i in normal.indices) {
+            org.junit.Assert.assertTrue(bright[i] < normal[i] && normal[i] < dim[i])
+        }
+    }
+
+    @Test
     fun titleTrimsWhitespaceAndFallsBackToAppName() {
         assertEquals("夜曲", PlaybackWidgetSnapshot(title = "  夜曲\n").displayTitle())
         assertEquals("Nckik's music", PlaybackWidgetSnapshot(title = " \t").displayTitle())
@@ -46,6 +57,8 @@ class PlaybackWidgetStateTest {
 
     @Test
     fun unrelatedOrMissingActionsAreIgnored() {
+        assertNull(parseWidgetCommand(OPEN_WIDGET_PLAYER))
+        assertNull(parseWidgetCommand("android.appwidget.action.APPWIDGET_UPDATE_OPTIONS"))
         assertNull(parseWidgetCommand(null))
         assertNull(parseWidgetCommand(""))
         assertNull(parseWidgetCommand("android.appwidget.action.APPWIDGET_UPDATE"))

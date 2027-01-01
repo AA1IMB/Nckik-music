@@ -6,10 +6,12 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -57,7 +59,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -158,6 +159,23 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+// 以扣除系统栏后的窗口为准，分屏或放大字号时先保证两侧的操作空间。
+internal fun libraryPaneWidth(width: Dp, height: Dp, fontScale: Float): Dp {
+    val extra = (fontScale - 1f).coerceAtLeast(0f)
+    val minimum = 360.dp + 100.dp * extra
+    val playerMinimum = 420.dp + 100.dp * extra
+    if (width < maxOf(840.dp, minimum + playerMinimum) || height < 520.dp + 100.dp * extra) return 0.dp
+    return (width * .42f).coerceIn(minimum, minOf(maxOf(480.dp, minimum), width - playerMinimum))
+}
+
+// 触摸事件只更新截止时间，连续滑动不重启协程，也不逐帧触发页面重组。
+internal class StageIdleClock {
+    private var deadline = 0L
+    var pressed = false
+    fun touch(now: Long) { deadline = now + 10_000L }
+    fun remaining(now: Long): Long = if (pressed) 10_000L else (deadline - now).coerceAtLeast(0L)
+}
+
 private enum class StageOverlay { PeqSettings, PeqOutput, Queue, Settings, StatsReport, LanTransfer, Navidrome, WebDav, Output, SourceAccount, SleepTimer }
 
 @Composable
@@ -166,6 +184,8 @@ fun PlayerStageScreen(
     rhythmFrame: () -> RhythmFrame,
     viewModel: MainViewModel,
     settingsActions: SettingsActions,
+    openFromWidget: Boolean = false,
+    onWidgetOpened: () -> Unit = {},
 ) {
     val tokens = LocalNckikTheme.current
     val playback = state.playback
@@ -224,14 +244,19 @@ fun PlayerStageScreen(
     }
     val toggleDesktopLyrics = { viewModel.toggleDesktopLyrics(settingsActions.onRequestOverlayPermission) }
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
+    var fullPlayer by rememberSaveable { mutableStateOf(false) }
+    val collapsePlayer = {
+        fullPlayer = false
+        playerExpanded = false
+    }
     val playlistDetail by viewModel.playlistDetail.collectAsState()
     val lyricMatch by viewModel.lyricMatch.collectAsState()
     val editingTags by viewModel.editingTags.collectAsState()
     var trackMenuOpen by remember { mutableStateOf(false) }
     val overlayVisible = overlay != null || lyricMatch != null
     val artistTrack by viewModel.artistTrack.collectAsState()
-    val albumTrack by viewModel.albumTrack.collectAsState()
-    val anyPopupVisible = albumTrack != null || artistTrack != null || overlayVisible || trackMenuOpen || addingTrack != null ||
+    val albumRequest by viewModel.albumRequest.collectAsState()
+    val anyPopupVisible = albumRequest != null || artistTrack != null || overlayVisible || trackMenuOpen || addingTrack != null ||
         editingTags != null || playlistDetail != null || loginSource != null || state.importPreview != null
     val playerProgress = animateFloatAsState(
         targetValue = if (playerExpanded) 1f else 0f,
@@ -244,32 +269,27 @@ fun PlayerStageScreen(
     val inLyricsMode by remember(pager) { derivedStateOf { pager.lyricsProgress >= .85f } }
     val canReturnToPlayer by remember(pager) { derivedStateOf { pager.lyricsProgress >= .05f } }
     var controlsVisible by remember { mutableStateOf(true) }
-    var lastInteractionToken by remember { mutableLongStateOf(0L) }
+    val idleClock = remember { StageIdleClock() }
     val noteInteraction: () -> Unit = remember {
         {
             controlsVisible = true
-            lastInteractionToken++
+            idleClock.touch(SystemClock.uptimeMillis())
         }
     }
     LaunchedEffect(track?.id) { noteInteraction() }
-    LaunchedEffect(inLyricsMode, lastInteractionToken, overlayVisible) {
-        controlsVisible = true
-        if (inLyricsMode && !overlayVisible) {
-            delay(10_000L)
-            controlsVisible = false
-        }
-    }
-    val showControls = !inLyricsMode || overlayVisible || controlsVisible
-    val controlsAlpha by animateFloatAsState(
-        targetValue = if (showControls) 1f else 0f,
-        animationSpec = if (lowMotion) snap() else tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing),
-        label = "播放控制栏透明度",
-    )
     val onSeek: (Long) -> Unit = {
         noteInteraction()
         viewModel.seekTo(it)
     }
     val preview by viewModel.colorPreview.collectAsState()
+    LaunchedEffect(openFromWidget) {
+        if (openFromWidget) {
+            overlay = null
+            playerExpanded = true
+            pager.scrollToPage(0)
+            onWidgetOpened()
+        }
+    }
     LaunchedEffect(preview) {
         if (preview != null) {
             overlay = null
@@ -277,14 +297,51 @@ fun PlayerStageScreen(
             pager.scrollToPage(0)
         }
     }
-    val playerCanGoBack = playerExpanded && !overlayVisible && addingTrack == null && loginSource == null &&
-        playlistDetail == null && state.importPreview == null
-    BackHandler(enabled = playerCanGoBack) {
-        if (canReturnToPlayer) returnToPlayer() else playerExpanded = false
-    }
-    Box(Modifier.fillMaxSize().clipToBounds().background(Color.Black)) {
-        Box(Modifier.fillMaxSize().layout { measurable, constraints ->
-            val progress = playerProgress.value.coerceIn(0f, 1f)
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().background(Color.Black)) {
+        val density = LocalDensity.current
+        val safe = WindowInsets.safeDrawing.asPaddingValues()
+        val direction = LocalLayoutDirection.current
+        val left = safe.calculateLeftPadding(direction)
+        val right = safe.calculateRightPadding(direction)
+        val pane = libraryPaneWidth(maxWidth - left - right,
+            maxHeight - safe.calculateTopPadding() - safe.calculateBottomPadding(),
+            density.fontScale * tokens.fontScale)
+        val wide = pane > 0.dp
+        val split = wide && !fullPlayer
+        val idleEnabled = if (wide) playback.isPlaying && playback.error == null && !anyPopupVisible
+            else inLyricsMode && !overlayVisible
+        LaunchedEffect(idleEnabled, split, wide) { noteInteraction() }
+        LaunchedEffect(idleEnabled, split, wide, controlsVisible) {
+            if (!idleEnabled || !controlsVisible) return@LaunchedEffect
+            while (true) {
+                val remaining = idleClock.remaining(SystemClock.uptimeMillis())
+                if (remaining == 0L) break
+                delay(remaining)
+            }
+            controlsVisible = false
+        }
+        val controlsAlpha by animateFloatAsState(
+            targetValue = if (!idleEnabled || controlsVisible) 1f else 0f,
+            animationSpec = when {
+                lowMotion -> snap()
+                !wide -> tween(NckikMotion.SheetDurationMs, easing = FastOutSlowInEasing)
+                idleEnabled && !controlsVisible -> tween(480)
+                else -> tween(360, delayMillis = 390)
+            },
+            label = "播放控制栏透明度",
+        )
+        val divider = if (split) left + pane else 0.dp
+        val playerCanGoBack = (split || playerExpanded) && !anyPopupVisible
+        BackHandler(enabled = playerCanGoBack && (!split || canReturnToPlayer)) {
+            when {
+                wide && fullPlayer -> collapsePlayer()
+                canReturnToPlayer -> returnToPlayer()
+                else -> collapsePlayer()
+            }
+        }
+        // 两栏切换只改变约束，保留两侧的组合、列表位置与歌词页。
+        Box(Modifier.fillMaxSize().absolutePadding(right = if (split) maxWidth - divider else 0.dp).layout { measurable, constraints ->
+            val progress = if (split) 0f else playerProgress.value.coerceIn(0f, 1f)
             // 保留首页和舞台的组合状态；完全隐藏时跳过测量与绘制，降低布局开销。
             if (progress >= 1f) return@layout layout(constraints.maxWidth, constraints.maxHeight) {}
             val placeable = measurable.measure(constraints)
@@ -312,10 +369,11 @@ fun PlayerStageScreen(
                 onScan = settingsActions.onScan,
                 onManageLocal = { openQueue(true) },
                 onExpand = { playerExpanded = true },
+                split = split,
             )
         }
-        Box(Modifier.fillMaxSize().layout { measurable, constraints ->
-            val progress = playerProgress.value.coerceIn(0f, 1f)
+        Box(Modifier.fillMaxSize().absolutePadding(left = divider).layout { measurable, constraints ->
+            val progress = if (wide) 1f else playerProgress.value.coerceIn(0f, 1f)
             if (progress <= 0f) return@layout layout(constraints.maxWidth, constraints.maxHeight) {}
             val placeable = measurable.measure(constraints)
             layout(placeable.width, placeable.height) {
@@ -340,8 +398,11 @@ fun PlayerStageScreen(
                 darkBackdrop = darkBackdrop,
                 rhythmFrame = rhythmFrame,
                 favorite = favorite,
-                stageActive = stageSettled && !anyPopupVisible,
-                stageHidden = stageHidden,
+                tablet = wide,
+                tabletFullscreen = wide && fullPlayer,
+                wakeOnly = wide && idleEnabled && !controlsVisible,
+                stageActive = (wide || stageSettled) && !anyPopupVisible,
+                stageHidden = !wide && stageHidden,
                 controlsAlpha = controlsAlpha,
                 readLyricPositionSec = viewModel::readLyricPositionSec,
                 externalAudioConnected = outputs.any {
@@ -351,6 +412,7 @@ fun PlayerStageScreen(
                 onSourceAccount = { overlay = StageOverlay.SourceAccount },
                 onSleepTimer = { overlay = StageOverlay.SleepTimer },
                 onInteraction = noteInteraction,
+                idleClock = idleClock,
                 onArtist = { track?.let(viewModel::showArtist) },
                 onFavorite = {
                     noteInteraction()
@@ -374,8 +436,13 @@ fun PlayerStageScreen(
                     viewModel.skipNext()
                 },
                 onReturnToPlayer = returnToPlayer,
-                collapseEnabled = playerCanGoBack && !canReturnToPlayer,
-                onCollapse = { playerExpanded = false },
+                onFullscreen = {
+                    noteInteraction()
+                    playerExpanded = true
+                    fullPlayer = true
+                },
+                collapseEnabled = !split && playerCanGoBack && !canReturnToPlayer,
+                onCollapse = collapsePlayer,
                 onQueue = { openQueue(false) },
                 moreMenu = {
                     TrackMenu(
@@ -386,6 +453,11 @@ fun PlayerStageScreen(
                         onToggleDesktopLyrics = toggleDesktopLyrics,
                         onSettings = openSettings,
                         onExpandedChange = { trackMenuOpen = it },
+                        split = split,
+                        onToggleLayout = if (wide) ({
+                            fullPlayer = split
+                            playerExpanded = split
+                        }) else null,
                         onAddToPlaylist = { addingTrack = it },
                     )
                 },
@@ -611,8 +683,10 @@ fun PlayerStageScreen(
         }
         else -> Unit
     }
-    albumTrack?.let { selected ->
-        com.nckik.music.ui.sheets.AlbumSheet(selected, state, viewModel) { viewModel.albumTrack.value = null }
+    albumRequest?.let { selected ->
+        com.nckik.music.ui.sheets.AlbumSheet(selected.track, state, viewModel, searchRows = selected.candidates) {
+            viewModel.albumRequest.value = null
+        }
     }
     artistTrack?.let { selected ->
         com.nckik.music.ui.sheets.ArtistSheet(selected, state, viewModel) { viewModel.artistTrack.value = null }
@@ -661,6 +735,9 @@ private fun MorphingStage(
     darkBackdrop: Boolean,
     rhythmFrame: () -> RhythmFrame,
     favorite: Boolean,
+    tablet: Boolean,
+    tabletFullscreen: Boolean,
+    wakeOnly: Boolean,
     stageActive: Boolean,
     stageHidden: Boolean,
     controlsAlpha: Float,
@@ -670,6 +747,7 @@ private fun MorphingStage(
     onSourceAccount: () -> Unit,
     onSleepTimer: () -> Unit,
     onInteraction: () -> Unit,
+    idleClock: StageIdleClock,
     onFavorite: () -> Unit,
     onArtist: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -678,6 +756,7 @@ private fun MorphingStage(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onReturnToPlayer: () -> Unit,
+    onFullscreen: () -> Unit,
     collapseEnabled: Boolean,
     onCollapse: () -> Unit,
     onQueue: () -> Unit,
@@ -719,6 +798,30 @@ private fun MorphingStage(
 
     var stageOrigin by remember { mutableStateOf(Offset.Zero) }
     var dockBounds by remember { mutableStateOf(Rect.Zero) }
+    val waitingForTouch by rememberUpdatedState(wakeOnly)
+    // 先收起控件，再移动封面和标题。只在放置时取动画值，歌词不必逐帧重排。
+    val resting = animateFloatAsState(
+        targetValue = if (wakeOnly) 1f else 0f,
+        animationSpec = when {
+            lowMotion || !tablet -> snap()
+            wakeOnly -> tween(1450, delayMillis = 360, easing = CubicBezierEasing(.42f, 0f, .32f, 1f))
+            else -> tween(740, easing = FastOutSlowInEasing)
+        },
+        label = "封面与标题闲置居中",
+    )
+    fun Modifier.centerWhenIdle(distance: Dp) = if (!tablet) this else absoluteOffset {
+        IntOffset(0, (distance.toPx() * resting.value).roundToInt())
+    }
+    // 淡出时保留测量尺寸，完全隐藏时不放置触摸目标。
+    val tabletFade = if (!tablet) Modifier else Modifier.layout { measurable, constraints ->
+        val content = measurable.measure(constraints)
+        layout(content.width, content.height) {
+            if (controlsAlpha > 0f) content.placeRelativeWithLayer(0, 0) {
+                alpha = controlsAlpha
+                translationY = (1f - controlsAlpha) * 8.dp.toPx()
+            }
+        }
+    }
     val currentStageOrigin by rememberUpdatedState(stageOrigin)
     val currentDockBounds by rememberUpdatedState(dockBounds)
 
@@ -755,14 +858,23 @@ private fun MorphingStage(
                         shouldCollapsePlayerStage(total.x, total.y, tracker.calculateVelocity().y, density.density)
                     ) collapse()
                 }
-            }.pointerInput(onInteraction) {
-            awaitPointerEventScope {
-                while (true) {
-                    awaitPointerEvent(PointerEventPass.Initial)
-                    onInteraction()
+            }.pointerInput(onInteraction, tablet) {
+                try {
+                    awaitPointerEventScope {
+                        var waking = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.any { it.pressed && !it.previousPressed }) waking = waitingForTouch
+                            if (waking) event.changes.forEach { it.consume() }
+                            idleClock.pressed = event.changes.any { it.pressed }
+                            onInteraction()
+                            if (!idleClock.pressed) waking = false
+                        }
+                    }
+                } finally {
+                    idleClock.pressed = false
                 }
-            }
-        },
+            },
     ) {
         val safeLeft = insets.calculateLeftPadding(layoutDirection)
         val safeRight = insets.calculateRightPadding(layoutDirection)
@@ -772,14 +884,36 @@ private fun MorphingStage(
         val safeHeight = (maxHeight - safeTop - safeBottom).coerceAtLeast(0.dp)
         val isRtl = layoutDirection == LayoutDirection.Rtl
         val buttonVisualInset = (48.dp - NckikSpacing.hero) / 2
-        if (safeWidth > safeHeight * 1.15f) {
+        if (tabletFullscreen || (!tablet && safeWidth > safeHeight * 1.15f)) {
             val sidePadding = (safeWidth * .035f).coerceIn(12.dp, 32.dp)
             val verticalPadding = (safeHeight * .03f).coerceIn(6.dp, 16.dp)
-            val headerHeight = maxOf(48.dp, with(density) { (42.sp * tokens.fontScale).toDp() })
+            val headerHeight = maxOf(48.dp, with(density) {
+                ((if (tabletFullscreen) 52.sp else 42.sp) * tokens.fontScale).toDp()
+            })
             val utilityHeight = 48.dp
             val columnGap = NckikSpacing.xs
+            // 全屏时先测量标题、进度条和按钮，把余下高度留给正方形封面。
+            var dockSize by remember { mutableStateOf(144.dp) }
+            var coverWidth by remember { mutableStateOf(300.dp) }
+            val controls: @Composable () -> Unit = {
+                // 左右栏分属不同的子组合，切换时旧栏可能尚未释放保存状态。
+                if (track != null) stageState.SaveableStateProvider(if (tabletFullscreen) "tabletControls" else "wideControls") {
+                    Column(
+                        Modifier.widthIn(max = if (tabletFullscreen) coverWidth else 600.dp).fillMaxWidth().then(tabletFade)
+                            .onGloballyPositioned {
+                                dockBounds = it.boundsInRoot()
+                                dockSize = with(density) { it.size.height.toDp() }
+                            },
+                    ) {
+                        playback.error?.let { message -> PlaybackErrorPill(message, ink, onRetry) }
+                        PlayerTimeline(playback, track, ink, rhythmFrame, lowMotion, onSeek, onInteraction)
+                        TransportRow(playback, ink, onMode, onPrevious, onPlayPause, onNext, onQueue, tablet)
+                    }
+                }
+            }
+            val controlsHeight = if (tabletFullscreen && track != null) dockSize + columnGap else 0.dp
             val coverAreaHeight = (safeHeight - verticalPadding * 2 - headerHeight -
-                utilityHeight - columnGap * 2).coerceAtLeast(0.dp)
+                utilityHeight - columnGap * 2 - controlsHeight).coerceAtLeast(0.dp)
 
             PlayerBackdrop(
                 playback.cover, darkBackdrop, rhythmFrame, playback.isPlaying, lowMotion,
@@ -799,13 +933,14 @@ private fun MorphingStage(
                     .padding(horizontal = sidePadding, vertical = verticalPadding),
                 horizontalArrangement = Arrangement.spacedBy(NckikSpacing.md),
             ) {
-                BoxWithConstraints(Modifier.weight(.44f).fillMaxHeight()) {
+                BoxWithConstraints(Modifier.weight(if (tabletFullscreen) .41f else .44f).fillMaxHeight()) {
                     val colWidthPx = constraints.maxWidth
                     val colHeightPx = constraints.maxHeight
                     val headerHeightPx = with(density) { headerHeight.roundToPx() }
                     val utilityHeightPx = with(density) { utilityHeight.roundToPx() }
                     val columnGapPx = with(density) { columnGap.roundToPx() }
-                    val coverBoxHeightPx = (colHeightPx - headerHeightPx - utilityHeightPx - columnGapPx * 2)
+                    val coverBoxHeightPx = (colHeightPx - headerHeightPx - utilityHeightPx - columnGapPx * 2
+                        - with(density) { controlsHeight.roundToPx() })
                         .coerceAtLeast(0)
                     val maxCoverPx = with(density) { 480.dp.roundToPx() }
                     val edgePx = minOf(
@@ -823,15 +958,19 @@ private fun MorphingStage(
                         minWidthPx = with(density) { 240.dp.roundToPx() },
                         isRtl = isRtl,
                     )
+                    // 整列已经垂直居中，移去底部控件后只需补回它们占用高度的一半。
+                    val idleShift = if (tabletFullscreen) (controlsHeight + utilityHeight + columnGap) / 2 else 0.dp
                     Column(
                         Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(columnGap),
+                        verticalArrangement = Arrangement.spacedBy(columnGap, Alignment.CenterVertically),
                     ) {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        BoxWithConstraints(Modifier.weight(1f, fill = !tabletFullscreen).fillMaxWidth().centerWhenIdle(idleShift)) {
+                            val edge = minOf(maxHeight, with(density) { edgePx.toDp() })
                             StageCover(
+                                fixedSize = false,
                                 cover = cover,
-                                edge = with(density) { edgePx.toDp() },
+                                edge = edge,
                                 radius = tokens.coverRadiusDp,
                                 haloAlpha = 1f,
                                 ambientAccent = ambientAccent,
@@ -840,31 +979,36 @@ private fun MorphingStage(
                                 rhythmFrame = rhythmFrame,
                                 lowMotion = lowMotion,
                                 onClick = null,
-                                modifier = Modifier.align(AbsoluteAlignment.CenterLeft)
-                                    .absoluteOffset { IntOffset(coverLeftPx, 0) },
+                                modifier = Modifier.align(Alignment.Center).onSizeChanged {
+                                    coverWidth = with(density) { it.width.toDp() }
+                                },
                             )
                         }
-                        Box(Modifier.fillMaxWidth().height(headerHeight)) {
+                        Box(Modifier.fillMaxWidth().centerWhenIdle(idleShift).then(if (tabletFullscreen) Modifier.heightIn(min = headerHeight) else Modifier.height(headerHeight))) {
                             TrackHeader(
-                                track, ink, favorite, onFavorite, onArtist, moreMenu, 1f,
+                                track, ink, favorite, onFavorite, onArtist, moreMenu, if (tabletFullscreen) .65f else 1f,
+                                centered = tabletFullscreen,
+                                actionModifier = tabletFade,
                                 marqueeEnabled = !lowMotion,
                                 marqueeRunning = stageActive,
                                 marqueeResetToStart = stageHidden,
-                                modifier = Modifier.align(AbsoluteAlignment.CenterLeft)
+                                modifier = if (tabletFullscreen) Modifier.align(Alignment.Center).width(coverWidth)
+                                else Modifier.align(AbsoluteAlignment.CenterLeft)
                                     .absoluteOffset { IntOffset(headerBoundsPx.leftPx, 0) }
                                     .width(with(density) { headerBoundsPx.widthPx.toDp() })
                                     .fillMaxHeight(),
                             )
                         }
+                        if (tabletFullscreen) controls()
                         BottomUtilityBar(
                             state.accounts, state.sleepTimer, externalAudioConnected, ink, tokens.ac,
-                            Modifier.widthIn(max = 420.dp).fillMaxWidth().height(utilityHeight),
-                            onOutput, onSourceAccount, onSleepTimer,
+                            Modifier.widthIn(max = if (tablet) coverWidth else 420.dp).fillMaxWidth().height(utilityHeight).then(tabletFade),
+                            onOutput, onSourceAccount, onSleepTimer, compact = tablet,
                         )
                     }
                 }
                 Column(
-                    Modifier.weight(.56f).fillMaxHeight(),
+                    Modifier.weight(if (tabletFullscreen) .59f else .56f).fillMaxHeight(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     if (track != null) {
@@ -899,18 +1043,7 @@ private fun MorphingStage(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
-                        stageState.SaveableStateProvider("wideControls") {
-                            Column(
-                                Modifier.widthIn(max = 600.dp).fillMaxWidth()
-                                    .onGloballyPositioned { dockBounds = it.boundsInRoot() },
-                            ) {
-                                playback.error?.let { message ->
-                                    PlaybackErrorPill(message, ink, onRetry)
-                                }
-                                PlayerTimeline(playback, track, ink, rhythmFrame, lowMotion, onSeek, onInteraction)
-                                TransportRow(playback, ink, onMode, onPrevious, onPlayPause, onNext, onQueue)
-                            }
-                        }
+                        if (!tabletFullscreen) controls()
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             EmptyStage(state.loading, state.scanning, state.tracks.isNotEmpty(), ink, onScan, onAddFolder, onLibrary)
@@ -930,7 +1063,7 @@ private fun MorphingStage(
 
         val gutter = NckikSpacing.section
         val miniSize = 48.dp
-        val miniTop = NckikSpacing.xs
+        val miniTop = if (tablet) 12.dp else NckikSpacing.xs
         val miniLeft = gutter
         val mainTop = (maxHeight * 0.095f).coerceIn(38.dp, 90.dp)
         val dockBottomMargin = (maxHeight * 0.122f).coerceIn(76.dp, 124.dp)
@@ -943,16 +1076,21 @@ private fun MorphingStage(
         val stageRoom = (safeHeight - mainHeaderHeight - dockHeight).coerceAtLeast(0.dp)
         val variableDockMargin = dockBottomMargin - minimumDockBottom
         // 优先保留进度条宽度，空间不足时先压缩上下留白，再缩小方形封面。
-        val timelineWidth = minOf(540.dp, safeWidth - gutter * 2).coerceAtLeast(1.dp)
+        val timelineWidth = minOf(if (tablet) 460.dp else 540.dp, safeWidth - gutter * 2).coerceAtLeast(1.dp)
         val topSlack = (mainTop - 48.dp).coerceAtLeast(0.dp)
         val gapScale = ((stageRoom - timelineWidth - 48.dp - minimumDockBottom - NckikSpacing.xs) /
             (topSlack + titleGap - NckikSpacing.xs + variableDockMargin + NckikSpacing.sm)).coerceIn(0f, 1f)
-        val coverTop = 48.dp + topSlack * gapScale
-        val headerGap = lerp(NckikSpacing.xs, titleGap, gapScale)
-        val dockBottom = minimumDockBottom + variableDockMargin * gapScale
-        val coverRoom = stageRoom - coverTop - dockBottom - headerGap - NckikSpacing.sm * gapScale
+        // 双栏对称收紧上下留白，保留底部工具栏的完整触控空间。
+        val margin = (safeHeight * .098f).coerceIn(56.dp, 76.dp)
+        val headerGap = if (tablet) 8.dp else lerp(NckikSpacing.xs, titleGap, gapScale)
+        val extraSpace = (stageRoom - timelineWidth - margin * 2 - headerGap).coerceAtLeast(0.dp)
+        val coverTop = if (tablet) margin + extraSpace / 2 else 48.dp + topSlack * gapScale
+        val dockBottom = if (tablet) coverTop else minimumDockBottom + variableDockMargin * gapScale
+        val coverRoom = stageRoom - coverTop - dockBottom - headerGap - (if (tablet) 0.dp else NckikSpacing.sm * gapScale)
         val mainSize = minOf(timelineWidth, coverRoom).coerceAtLeast(1.dp)
         val mainLeft = (safeWidth - timelineWidth) / 2
+        val idleShift = ((safeHeight - mainSize - headerGap - mainHeaderHeight) / 2 - coverTop) * (1f - eased)
+        val controlWidth = if (tablet) minOf(timelineWidth, maxOf(mainSize, safeWidth * .56f, 280.dp)) else 540.dp
 
         val headerBottom = safeTop + miniTop + miniHeaderHeight
         val dockInset = safeBottom + dockBottom + dockHeight
@@ -975,6 +1113,7 @@ private fun MorphingStage(
         // 分页器负责手势和歌词内容，共享元素由外层舞台独立定位。
         HorizontalPager(
             state = pager,
+            userScrollEnabled = !tablet || track != null || pager.currentPage != 0,
             modifier = Modifier.fillMaxSize(),
             reverseLayout = layoutDirection == LayoutDirection.Rtl,
         ) { page ->
@@ -1020,6 +1159,7 @@ private fun MorphingStage(
         }
 
         StageCover(
+            fixedSize = tablet,
             cover = cover,
             edge = lerp(mainSize, miniSize, eased),
             radius = lerp(tokens.coverRadiusDp, tokens.thumbRadiusDp, eased),
@@ -1033,8 +1173,16 @@ private fun MorphingStage(
             modifier = Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
                 x = safeLeft + lerp((safeWidth - mainSize) / 2, miniLeft, eased),
                 y = safeTop + lerp(coverTop, miniTop, eased),
-            ),
+            ).centerWhenIdle(idleShift),
         )
+        if (tablet && lyricsProgress < .5f) {
+            Box(Modifier.fillMaxWidth().absolutePadding(left = safeLeft, right = safeRight, top = safeTop)
+                .height(52.dp).then(tabletFade)) {
+                IconButton(onClick = onFullscreen, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) {
+                    Icon(NckikIcons.Fullscreen, "全屏播放页", tint = ink, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
         if (lyricsProgress < .5f && collapseEnabled) {
             Box(
                 Modifier.align(Alignment.TopCenter).padding(top = safeTop).size(64.dp, 48.dp)
@@ -1057,8 +1205,8 @@ private fun MorphingStage(
         )
         val miniHeaderLeft = miniLeft + miniSize + NckikSpacing.sm
         val miniHeaderWidth = (safeWidth - miniHeaderLeft - gutter).coerceAtLeast(0.dp)
-        val headerLeft = lerp(mainHeaderBounds.leftDp.dp, miniHeaderLeft, eased)
-        val headerWidth = lerp(mainHeaderBounds.widthDp.dp, miniHeaderWidth, eased)
+        val headerLeft = lerp(if (tablet) (safeWidth - controlWidth) / 2 else mainHeaderBounds.leftDp.dp, miniHeaderLeft, eased)
+        val headerWidth = lerp(if (tablet) controlWidth else mainHeaderBounds.widthDp.dp, miniHeaderWidth, eased)
         val pagerSettled by remember(pager) {
             derivedStateOf {
                 val p = pager.lyricsProgress
@@ -1068,14 +1216,17 @@ private fun MorphingStage(
         // 大封面先收拢，标题再向上贴合缩略图，避免文字横穿封面。
         val headerRise = eased * eased * eased * eased
         TrackHeader(
-            track, ink, favorite, onFavorite, onArtist, moreMenu, eased,
+            track, ink, favorite, onFavorite, onArtist, moreMenu, if (tablet) .65f + .35f * eased else eased,
+            centered = tablet && lyricsProgress < .5f,
+            lyricsFullscreen = onFullscreen.takeIf { tablet && lyricsProgress >= .5f },
+            actionModifier = tabletFade,
             marqueeEnabled = !lowMotion,
             marqueeRunning = stageActive && pagerSettled,
             marqueeResetToStart = stageHidden,
             modifier = Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(
                 x = safeLeft + headerLeft,
                 y = safeTop + lerp(coverTop + mainSize + headerGap, miniTop, headerRise),
-            ).width(headerWidth.coerceAtLeast(0.dp))
+            ).centerWhenIdle(idleShift).width(headerWidth.coerceAtLeast(0.dp))
                 .heightIn(min = lerp(mainHeaderHeight, miniHeaderHeight, eased)),
         )
 
@@ -1094,7 +1245,7 @@ private fun MorphingStage(
             ) {
                 stageState.SaveableStateProvider("controls") {
                     Column(
-                        Modifier.widthIn(max = 540.dp).fillMaxWidth()
+                        Modifier.widthIn(max = controlWidth).fillMaxWidth()
                             .onSizeChanged { dockHeight = with(density) { it.height.toDp() } }
                             .then(controlsFade),
                     ) {
@@ -1103,7 +1254,7 @@ private fun MorphingStage(
                                 PlaybackErrorPill(message, ink, onRetry)
                             }
                             PlayerTimeline(playback, track, ink, rhythmFrame, lowMotion, onSeek, onInteraction)
-                            TransportRow(playback, ink, onMode, onPrevious, onPlayPause, onNext, onQueue)
+                            TransportRow(playback, ink, onMode, onPrevious, onPlayPause, onNext, onQueue, tablet)
                         } else {
                             EmptyStage(state.loading, state.scanning, state.tracks.isNotEmpty(), ink, onScan, onAddFolder, onLibrary)
                         }
@@ -1113,7 +1264,7 @@ private fun MorphingStage(
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(start = gutter, end = gutter, bottom = (dockBottom - utilityHeight) / 2)
+                    .padding(start = gutter, end = gutter, bottom = if (tablet) dockBottom - utilityHeight else (dockBottom - utilityHeight) / 2)
                     .then(controlsFade),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1123,10 +1274,11 @@ private fun MorphingStage(
                     externalAudioConnected = externalAudioConnected,
                     ink = ink,
                     accent = tokens.ac,
-                    modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth().height(utilityHeight),
+                    modifier = Modifier.widthIn(max = controlWidth).fillMaxWidth().height(utilityHeight),
                     onOutput = onOutput,
                     onSourceAccount = onSourceAccount,
                     onSleepTimer = onSleepTimer,
+                    compact = tablet,
                 )
             }
         }
@@ -1144,6 +1296,7 @@ private fun BottomUtilityBar(
     onOutput: () -> Unit,
     onSourceAccount: () -> Unit,
     onSleepTimer: () -> Unit,
+    compact: Boolean = false,
 ) {
     val source = accounts.selectedSource()
     val profile = accounts.profiles[source.id]
@@ -1154,7 +1307,7 @@ private fun BottomUtilityBar(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             IconButton(onClick = onOutput) {
                 Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                    Icon(NckikIcons.OutputDevice, contentDescription = "音频输出", tint = ink, modifier = Modifier.size(24.dp))
+                    Icon(NckikIcons.OutputDevice, contentDescription = "音频输出", tint = ink, modifier = Modifier.size(if (compact) 19.dp else 24.dp))
                     if (externalAudioConnected) {
                         Box(Modifier.align(Alignment.TopEnd).size(6.dp).background(accent, CircleShape))
                     }
@@ -1165,12 +1318,17 @@ private fun BottomUtilityBar(
             IconButton(
                 onClick = onSourceAccount,
                 modifier = Modifier.semantics { contentDescription = accountDescription },
-            ) { AccountAvatar(source, profile, ink) }
+            ) {
+                Box(Modifier.graphicsLayer { scaleX = if (compact) .78f else 1f; scaleY = scaleX }) {
+                    AccountAvatar(source, profile, ink)
+                }
+            }
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             IconButton(onClick = onSleepTimer) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(NckikIcons.SleepTimer, contentDescription = "睡眠定时", tint = if (timer.active) accent else ink)
+                    Icon(NckikIcons.SleepTimer, contentDescription = "睡眠定时", tint = if (timer.active) accent else ink,
+                        modifier = Modifier.size(if (compact) 19.dp else 24.dp))
                     if (timer.active) {
                         Text(
                             timer.countdownLabel(),
@@ -1187,6 +1345,7 @@ private fun BottomUtilityBar(
 
 @Composable
 private fun StageCover(
+    fixedSize: Boolean,
     cover: ImageBitmap?,
     edge: Dp,
     radius: Dp,
@@ -1202,7 +1361,7 @@ private fun StageCover(
     val tokens = LocalNckikTheme.current
     val shape = if (radius == tokens.coverRadiusDp) tokens.coverShape else RoundedCornerShape(radius)
     val coverScale = animateFloatAsState(
-        if (cover != null && !playback.playWhenReady) .94f else 1f,
+        if (!fixedSize && cover != null && !playback.playWhenReady) .94f else 1f,
         if (lowMotion) snap() else tween(240), label = "暂停封面缩放",
     )
     val shade = lerpColor(Color.Black, ambientAccent, .32f).copy(alpha = .32f)
@@ -1358,10 +1517,25 @@ private fun TrackHeader(
     marqueeRunning: Boolean,
     marqueeResetToStart: Boolean,
     modifier: Modifier,
+    centered: Boolean = false,
+    actionModifier: Modifier = Modifier,
+    lyricsFullscreen: (() -> Unit)? = null,
 ) {
     val scale = LocalNckikTheme.current.fontScale
+    val actionBox = Modifier.size(48.dp).then(actionModifier)
+    val favoriteButton: @Composable () -> Unit = {
+        if (track != null) {
+            val heartTint = if (!favorite) ink else if (ink == Color.White) Color(0xFFFF789C) else Color(0xFFA51A49)
+            GlassCircleButton(
+                if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
+                if (favorite) "取消红心" else "添加红心", onFavorite, heartTint, compact = centered || lyricsFullscreen != null,
+            )
+        }
+    }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs)) {
+        if (centered) Box(actionBox, contentAlignment = Alignment.Center) { favoriteButton() }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NckikSpacing.xxs),
+            horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
             MarqueeText(
                 text = track?.title?.ifBlank { "未知曲目" } ?: "未播放",
                 color = ink,
@@ -1372,6 +1546,7 @@ private fun TrackHeader(
                 running = marqueeRunning,
                 resetToStart = marqueeResetToStart,
                 resetKey = track?.id,
+                centered = centered,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (track != null) {
@@ -1386,14 +1561,16 @@ private fun TrackHeader(
                 )
             }
         }
-        if (track != null) {
-            val heartTint = if (!favorite) ink else if (ink == Color.White) Color(0xFFFF789C) else Color(0xFFA51A49)
-            GlassCircleButton(
-                if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,
-                if (favorite) "取消红心" else "添加红心", onFavorite, heartTint,
-            )
+        if (centered) Box(actionBox, contentAlignment = Alignment.Center) { moreMenu() }
+        else {
+            Row(actionModifier, verticalAlignment = Alignment.CenterVertically) {
+                favoriteButton()
+                moreMenu()
+                if (lyricsFullscreen != null) {
+                    GlassCircleButton(NckikIcons.Fullscreen, "全屏播放页", lyricsFullscreen, ink, compact = true)
+                }
+            }
         }
-        moreMenu()
     }
 }
 
@@ -1406,6 +1583,8 @@ private fun TrackMenu(
     onToggleDesktopLyrics: () -> Unit,
     onSettings: () -> Unit,
     onExpandedChange: (Boolean) -> Unit,
+    split: Boolean,
+    onToggleLayout: (() -> Unit)?,
     onAddToPlaylist: (LocalTrack) -> Unit,
 ) {
     var practiceOpen by remember { mutableStateOf(false) }
@@ -1417,7 +1596,7 @@ private fun TrackMenu(
     LaunchedEffect(expanded) { reportExpanded(expanded) }
     DisposableEffect(Unit) { onDispose { reportExpanded(false) } }
     Box {
-        GlassCircleButton(NckikIcons.More, "更多操作", { adjusting = false; expanded = true }, ink)
+        GlassCircleButton(NckikIcons.More, "更多操作", { adjusting = false; expanded = true }, ink, compact = onToggleLayout != null)
         GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             if (adjusting && track != null) {
                 // 原地收成一行按钮，连续点击时保持菜单打开，方便对照当前歌词。
@@ -1440,11 +1619,17 @@ private fun TrackMenu(
                     style = MaterialTheme.typography.bodySmall, color = LocalNckikTheme.current.ctl)
                 return@GlassDropdownMenu
             }
+            if (!split && onToggleLayout != null) {
+                GlassDropdownMenuItem("恢复双栏") {
+                    expanded = false
+                    onToggleLayout()
+                }
+            }
             if (track != null) {
                 GlassDropdownMenuItem("倍速与复读") { expanded = false; practiceOpen = true }
                 if (track.album.isNotBlank()) GlassDropdownMenuItem("查看专辑") {
                     expanded = false
-                    viewModel.albumTrack.value = track
+                    viewModel.albumRequest.value = MainViewModel.AlbumRequest(track)
                 }
                 GlassDropdownMenuItem("添加到歌单") {
                     expanded = false
@@ -1515,6 +1700,7 @@ private fun TransportRow(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onQueue: () -> Unit,
+    compact: Boolean,
 ) {
     val (mode, modeLabel) = when (playback.playMode) {
         "loop" -> NckikIcons.ModeLoop to "列表循环"
@@ -1523,15 +1709,17 @@ private fun TransportRow(
         else -> NckikIcons.ModeSeq to "顺序播放"
     }
     val playing = playback.playWhenReady
-    Row(Modifier.fillMaxWidth().padding(top = NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
-        StageIcon(mode, "$modeLabel，切换播放模式", onMode, ink, modifier = Modifier.weight(1f))
-        StageIcon(NckikIcons.SkipPrev, "上一首", onPrevious, ink, 32.dp, Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().padding(top = if (compact) 0.dp else NckikSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+        val small = if (compact) 19.dp else 24.dp
+        val skip = if (compact) 25.dp else 32.dp
+        StageIcon(mode, "$modeLabel，切换播放模式", onMode, ink, small, Modifier.weight(1f))
+        StageIcon(NckikIcons.SkipPrev, "上一首", onPrevious, ink, skip, Modifier.weight(1f))
         StageIcon(
             if (playing) NckikIcons.Pause else NckikIcons.Play,
-            if (playing) "暂停" else "播放", onPlayPause, ink, 48.dp, Modifier.size(56.dp),
+            if (playing) "暂停" else "播放", onPlayPause, ink, if (compact) 36.dp else 48.dp, Modifier.size(if (compact) 48.dp else 56.dp),
         )
-        StageIcon(NckikIcons.SkipNext, "下一首", onNext, ink, 32.dp, Modifier.weight(1f))
-        StageIcon(NckikIcons.Queue, "队列和曲库", onQueue, ink, modifier = Modifier.weight(1f))
+        StageIcon(NckikIcons.SkipNext, "下一首", onNext, ink, skip, Modifier.weight(1f))
+        StageIcon(NckikIcons.Queue, "队列和曲库", onQueue, ink, small, Modifier.weight(1f))
     }
 }
 

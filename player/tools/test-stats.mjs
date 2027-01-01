@@ -172,11 +172,42 @@ try {
     const ev = { returnValue: null };
     syncHandlers.get('stats:record-sync')(ev, {
       id: 'sync_1', trackKey: 'bil:BV1xx411c7mD:1', title: '同步落盘测试', artist: 'UP',
-      playedAt: 1734701000000, listenedSec: 60, durationSec: 120
+      playedAt: Date.now() + 1, listenedSec: 60, durationSec: 120
     });
     assert.equal(ev.returnValue, true);
     assert.equal(statsIpc.readStatsStore().events.length, 1);
     assert.equal(statsCore.normalizeSource('', statsIpc.readStatsStore().events[0].trackKey), 'bilibili');
+  });
+  await check('清空后重启、补报和重复同步均不回流，只有确认才能导入', async () => {
+    const old = { ...require('../core/fixtures/daily-294.json').events[0], playedAt: Date.now() - 60000 };
+    const { store: empty } = await handlers.get('stats:clear')();
+    const fresh = { ...old, id: 'new_record295', playedAt: empty.updatedAt + 1000 };
+    const remote = { events: [old, fresh] };
+    const reboot = createStatsIpc({ paths: { statsPath } });
+    reboot.registerStatsIpc();
+    assert.equal((await reboot.recordEvent(old)).recorded, false);
+    const sync = () => reboot.mergeIncomingStats(remote);
+    const get = handlers.get('stats:get');
+    const review = handlers.get('stats:review');
+    assert.deepEqual((await sync()).events.map(e => e.id), [fresh.id]);
+    assert.equal('clearedAt' in reboot.readStatsStore(), false);
+    const first = (await get()).review;
+    assert.equal(first.count, 1);
+    await sync();
+    assert.equal(await review(null, first.token, true), false);
+    assert.equal(await review(null, (await get()).review.token, false), true);
+    assert.equal((await get()).events.length, 1);
+    await sync();
+    assert.equal(await review(null, (await get()).review.token, true), true);
+    assert.equal((await sync()).events.length, 2);
+    assert.equal((await get()).review, null);
+    await reboot.clearStats();
+    await reboot.mergeIncomingStats({ events: [old, { ...fresh, playedAt: Date.now() + 3600000 }] });
+    const stale = (await get()).review;
+    assert.equal(stale.count, 2);
+    await reboot.clearStats();
+    assert.equal(await review(null, stale.token, true), false);
+    assert.equal((await get()).events.length, 0);
   });
 } finally {
   Module._load = origLoad;

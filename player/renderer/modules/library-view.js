@@ -170,11 +170,22 @@ function itemActions(id, removable = false) {
       + '" title="从歌单移出" aria-label="从歌单移出">' + ROW_IC_MINUS + '</button>' : ''}</div>`;
 }
 
+function searchAlbumAction(track) {
+  return track.album?.trim() ? '<button class="ghost mini" data-search-album aria-label="查看专辑 · ' +
+    esc(track.album) + '">专辑</button>' : '';
+}
+
 function clickItemAction(e, track) {
   const picker = e.target.closest('[data-addpl]');
   if (picker) {
     e.stopPropagation();
     openPlaylistPicker(picker, track);
+    return true;
+  }
+  const album = e.target.closest('[data-search-album]');
+  if (album) {
+    e.stopPropagation();
+    window.aggregateSearch.openAlbum(track, album);
     return true;
   }
   if (e.target.closest('[data-next]')) {
@@ -186,14 +197,14 @@ function clickItemAction(e, track) {
 }
 
 /* 本地 / 网易云 / 哔哩哔哩共用一套行模板：只差右上角的来源角标与封面来源 */
-function itemHTML(t, i) {
+function itemHTML(t, i, resultIndex) {
   const tag = isNet(t)
     ? `<span class="tag">${t.vip ? 'VIP' : '云'}</span>`
     : isBil(t)
       /* 置顶 UP 的内容多一个 VV 标，看列表时能一眼认出是「优先展示」那一组 */
       ? `<span class="tag${t.pinned ? ' vv' : ''}">${t.pinned ? 'VV' : (t.vip ? 'UP' : 'B')}</span>`
       : '';
-  const idx = i == null ? '' : ` data-i="${i}"`;
+  const idx = resultIndex != null ? ` data-result-index="${resultIndex}"` : i == null ? '' : ` data-i="${i}"`;
   const privateKey = isPrivateTrack(t) ? ' data-private-id="' + esc(t.path) + '"' : '';
   const neKey = isNet(t) ? t.netId : '';
   const bilKey = isBil(t) ? bilBvidOf(t) : '';
@@ -204,7 +215,7 @@ function itemHTML(t, i) {
       <div class="d">${i != null && localView.mode === 'hires' ? esc([t.bitsPerSample || t.bitDepth ? (t.bitsPerSample || t.bitDepth) + ' bit' : '', t.sampleRate ? t.sampleRate / 1000 + ' kHz' : '', t.artist].filter(Boolean).join(' · ')) : esc(subOf(t))}</div></div>
       <div class="r"${i == null ? '' : ` data-dur="${i}"`}>${esc(durationText(t))}</div>
       ${i != null && isLocalFile(t) ? '<button data-tags aria-label="曲目操作">•••</button>' : ''}
-      ${itemActions(t.path)}
+      ${resultIndex != null || (i != null && $('#q').value.trim()) ? searchAlbumAction(t) : ''}${itemActions(t.path)}
     </div>`;
 }
 
@@ -463,7 +474,7 @@ async function upSearch(provider, keyword) {
   const st = S.up[provider] || (S.up[provider] = { status: 'idle', items: [], tracks: [] });
   const kw = String(keyword || '').trim();
   if (!st.search) st.search = { q: '', status: 'idle', err: '', items: [], at: 0 };
-  st.search.q = kw;
+  const request = st.search = { ...st.search, q: kw };
   if (!kw) {
     st.search.status = 'idle'; st.search.items = []; st.search.err = '';
     if (S.srcMode === provider) renderUp(provider);
@@ -474,7 +485,7 @@ async function upSearch(provider, keyword) {
   let r;
   try { r = await window.api.accSearch(provider, kw); }
   catch (e) { r = { ok: false, error: { message: String((e && e.message) || e) } }; }
-  if (st.search.q !== kw) return;              /* 期间又改了关键字：丢弃这次结果 */
+  if (st.search !== request || S.up[provider] !== st) return;              /* 期间又改了关键字：丢弃这次结果 */
   if (!r || !r.ok) {
     st.search.status = 'error';
     st.search.err = (r && r.error && r.error.message) || '搜索失败';
@@ -551,7 +562,7 @@ function renderUp(provider) {
           ${thumbHTML(t.title, upArt(t.coverUrl, t.albumMid))}
           <div class="ii"><div class="n">${esc(t.title || '未知曲目')}${t.vip ? '<span class="tag">VIP</span>' : ''}</div>
           <div class="d">${esc(t.artist || '未知歌手')}</div></div>
-            <div class="r">${esc(fmt(Number(t.duration) || 0))}</div>${itemActions(t.path)}</div>`).join('')
+            <div class="r">${esc(fmt(Number(t.duration) || 0))}</div>${searchAlbumAction(t)}${itemActions(t.path)}</div>`).join('')
       : emptyRow('没有找到「' + sr.q + '」');
     fillThumbs(list);
     list.onclick = e => {
@@ -1129,6 +1140,7 @@ function updateRowDuration(t) {
  * 搜索结果不落盘，只有点过的曲目才进 S.tracks（和本地文件一起持久化）。
  */
 function setSource(mode, playlistId = '') {
+  window.aggregateSearch?.reset();
   closePlaylistPicker();
   if (PICKER_SOURCES[mode]) playlistPicker.recent = PICKER_SOURCES[mode];
   if (S.srcMode === 'bil' || mode === 'bil') {

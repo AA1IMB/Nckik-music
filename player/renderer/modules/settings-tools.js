@@ -41,7 +41,7 @@ async function applyAfterBackupFlush(action) {
 function formatBackupSummary(info) {
   return '版本 ' + info.appVersion + ' · ' + new Date(info.exportedAt).toLocaleString()
     + ' · 红心 ' + info.favorites + ' 首 · 自建歌单 ' + info.playlists + ' 个 · 设置 ' + info.settingsKeys + ' 项'
-    + (info.statsEvents ? ' · 听歌统计 ' + info.statsEvents + ' 条' : '');
+    + (info.statsEvents ? ' · 听歌统计 ' + info.statsEvents + ' 条（确认导入将包含清空前的记录）' : '');
 }
 
 function applyImportedBackup(result) {
@@ -820,6 +820,7 @@ async function idnSwitch(provider, accountId) {
   if (r.snapshot) { S.idn.current = r.snapshot.current || provider; S.idn.providers = r.snapshot.providers || []; }
   idnPaint();
   thumbUrl.clear();
+  window.PersonalMusic?.accountChanged(provider === 'ne' ? 'net' : provider);
   try { await window.api.accInvalidate(provider); } catch {}
 
   if (provider === 'ne') {

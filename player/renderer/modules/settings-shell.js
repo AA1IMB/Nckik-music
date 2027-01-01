@@ -226,11 +226,48 @@ function openPop(pop, anchor) {
   }
   popRO.observe(pop);
 }
+// 固定偏好与实际布局分开。左侧 424 像素加 16 像素边距，右侧至少保留 860 像素。
+let libraryPinned = false, libraryDocked = false;
+function updateLibraryDock() {
+  const lib = $('#dLib'), pin = $('#pinLibrary');
+  const wide = window.innerWidth >= 1300;
+  const dock = libraryPinned && wide && !isFs;
+  pin.setAttribute('aria-pressed', String(libraryPinned));
+  pin.querySelector('span').textContent = libraryPinned ? '取消固定' : '固定曲库';
+  pin.title = wide ? pin.textContent.trim() : '窗口宽度达到 1300 像素时并排显示';
+  if (dock === libraryDocked) return;
+  libraryDocked = dock;
+  document.body.classList.toggle('library-docked', dock);
+  const settingsOpen = $('#dSet').classList.contains('show');
+  // 从专辑返回或正在键盘操作时保持抽屉可见，避免焦点落在隐藏行上。
+  const keepOpen = dock || (!settingsOpen && (lib.contains(document.activeElement) ||
+    $('#artistPanel').open || !!$('#q').value.trim()));
+  lib.classList.toggle('show', keepOpen);
+  $('#scrim').classList.toggle('show', settingsOpen || (!dock && keepOpen));
+  const close = lib.querySelector('[data-close]');
+  close.title = dock ? '收起并取消固定' : '关闭曲库';
+  close.setAttribute('aria-label', close.title);
+  requestAnimationFrame(() => {
+    measureScrub();
+    sizeRhythmCanvas();
+    lockLyricMotion();
+    if (libVirt.active) renderLibVirtRows();
+  });
+}
+function setLibraryPin(value) {
+  libraryPinned = value;
+  try { localStorage.setItem('library.pinned', String(value)); }
+  catch { toast('本次固定偏好未能保存'); }
+  updateLibraryDock();
+  if (value && !libraryDocked) toast('已记住固定偏好，窗口加宽后自动并排');
+}
 function closeDrawers() {
   cancelKeyRecording();
   closePlaylistPicker();
   const restoreSettingsFocus = $('#dSet').contains(document.activeElement);
-  $$('.drawer').forEach(d => d.classList.remove('show'));
+  $$('.drawer').forEach(d => {
+    if (!libraryDocked || d.id !== 'dLib') d.classList.remove('show');
+  });
   $('#scrim').classList.remove('show');
   qrStop();                       // 抽屉一关就不再轮询，别让请求在后台空转
   if (restoreSettingsFocus) $('#btnSet').focus();
@@ -258,6 +295,10 @@ function showSettingsPane(secId) {
 }
 function openDrawer(el, settingsPane) {
   closeDrawers();
+  if (libraryDocked && el.id === 'dLib') {
+    $('#q').focus({ preventScroll:true });
+    return;
+  }
   el.classList.add('show');
   $('#scrim').classList.add('show');
   if (el.id === 'dLib') {
@@ -964,14 +1005,53 @@ function frame(now) {
 
 /* ------------------------------------------------------------------ 全屏 */
 let isFs = false, fsTimer = 0;
+let fsIdleTimer = 0, fsPointerHeld = false, fsWasPlaying = false;
+
+// 高频指针移动只延后截止时间，已有定时器到点后再补足剩余时间。
+let fsIdleAt = 0, fsHintAt = 0;
+function resetFullscreenIdle() {
+  fsWasPlaying = S.playing;
+  const enabled = isFs && S.playing && !fsPointerHeld && !document.body.classList.contains('mini');
+  if (enabled) {
+    fsIdleAt = performance.now() + 10000;
+    if (fsIdleTimer) return;
+  }
+  document.body.classList.remove('fs-idle');
+  clearTimeout(fsIdleTimer);
+  fsIdleTimer = enabled ? setTimeout(checkFullscreenIdle, 10000) : 0;
+}
+
+function checkFullscreenIdle() {
+  fsIdleTimer = 0;
+  if (!isFs || !S.playing || fsPointerHeld) return;
+  const left = fsIdleAt - performance.now();
+  if (left > 0) {
+    fsIdleTimer = setTimeout(checkFullscreenIdle, Math.ceil(left));
+    return;
+  }
+  if (S.seekDrag || document.querySelector('body.mini, .drawer.show, .pop.show, .scrim.show, .ctrl :focus-visible, dialog[open]')) {
+    resetFullscreenIdle();
+    return;
+  }
+  // 控件保留网格占位，封面与曲名只需下移控件高度的一半。
+  const height = $('.app .ctrl').getBoundingClientRect().height;
+  document.body.style.setProperty('--fs-rest-offset', height / 2 + 'px');
+  document.body.classList.add('fs-idle');
+}
 
 function applyFs(on) {
   isFs = !!on;
+  // 暂时收起固定曲库，退出全屏后按原偏好恢复。
+  updateLibraryDock();
+  if (isFs) closeDrawers();
   document.body.classList.toggle('fs', isFs);
   $('.app').classList.toggle('fs', isFs);
+  fsPointerHeld = false;
+  resetFullscreenIdle();
   $('#wFs').title = isFs ? '退出全屏 (F11)' : '全屏 (F11)';
+  measureScrub();
   if (isFs) pokeFsHint();
-  else { $('#fsExit').classList.remove('show'); clearTimeout(fsTimer); }
+  else { $('#fsExit').classList.remove('show'); clearTimeout(fsTimer); fsTimer = 0; }
   sizeRhythmCanvas();
   // 封面与字号都随视口变了：先把歌词的过渡锁住并逐帧居中，等窗口尺寸稳定
   // 再交还过渡。锁得比尺寸变化久一点（520ms），避免最后一帧 resize 落在解锁之后。
@@ -982,9 +1062,18 @@ function applyFs(on) {
 function pokeFsHint() {
   const el = $('#fsExit');
   if (!el) return;
+  fsHintAt = performance.now() + 2200;
+  if (fsTimer) return;
   el.classList.add('show');
-  clearTimeout(fsTimer);
-  fsTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  fsTimer = setTimeout(function hideHint() {
+    const left = fsHintAt - performance.now();
+    if (left > 0) {
+      fsTimer = setTimeout(hideHint, Math.ceil(left));
+      return;
+    }
+    fsTimer = 0;
+    el.classList.remove('show');
+  }, 2200);
 }
 
 async function setFullscreen(on) {
@@ -1016,13 +1105,33 @@ function bind() {
   $('#wFs').onclick = () => toggleFullscreen();
   $('#fsExit').onclick = () => setFullscreen(false);
   // 鼠标一动就浮出「退出全屏」，静置 2.2 秒后自动淡出，不长期占画面
-  window.addEventListener('mousemove', () => { if (isFs) pokeFsHint(); });
+  function wakeFullscreen(e) {
+    if (!isFs) return;
+    if (e.type === 'pointerdown') fsPointerHeld = true;
+    if (['pointerup', 'pointercancel', 'blur'].includes(e.type)) fsPointerHeld = false;
+    if (e.type === 'pointermove') fsPointerHeld = !!e.buttons;
+    if (e.type === 'pointermove' || e.type === 'pointerdown') pokeFsHint();
+    if (e.type === 'pointermove' && (!S.playing || fsPointerHeld) && !fsIdleTimer) return;
+    resetFullscreenIdle();
+  }
+  for (const type of ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'keydown', 'wheel', 'resize', 'blur']) {
+    window.addEventListener(type, wakeFullscreen, { capture: true, passive: true });
+  }
 
   // 抽屉
   $('#btnLib').onclick = () => openDrawer($('#dLib'));
   $('#btnSet').onclick = () => openDrawer($('#dSet'));
   $$('[data-close]').forEach(b => b.onclick = closeDrawers);
   $('#scrim').onclick = closeDrawers;
+  try { libraryPinned = localStorage.getItem('library.pinned') === 'true'; } catch {}
+  $('#pinLibrary').onclick = () => setLibraryPin(!libraryPinned);
+  $('#dLib [data-close]').onclick = () => {
+    if (libraryDocked) setLibraryPin(false);
+    closeDrawers();
+    $('#btnLib').focus();
+  };
+  updateLibraryDock();
+  window.addEventListener('resize', updateLibraryDock);
 
   $('#btnAddFiles').onclick = async () => {
     const f = await window.api.pickFiles();
@@ -1039,8 +1148,9 @@ function bind() {
   /* 每敲一个字符就重绘整个列表，在几千首时输入法会掉字；这里加一层防抖。
    * 网易云走网络，防抖拉长到 380ms，避免每个字符都打一次接口。 */
   let qTimer = 0;
-  $('#q').oninput = () => {
+  $('#q').oninput = event => {
     clearTimeout(qTimer);
+    if (window.aggregateSearch?.input(event?.isComposing)) return;
     if (S.srcMode === 'net') {
       const v = ($('#q').value || '').trim();
       // 一有输入就切到搜索结果，清空则回歌单首页：两种状态互斥，不会叠在一起
@@ -1098,9 +1208,10 @@ function bind() {
     }, { passive: true });
   }
   $('#q').onkeydown = e => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
     clearTimeout(qTimer);
+    if (window.aggregateSearch?.submit()) return;
     if (S.srcMode === 'net') neSearch();
     else if (S.srcMode === 'bil') bilSearch();
     else if (S.srcMode === 'qqapp' || S.srcMode === 'kugou') upSearch(S.srcMode, ($('#q').value || '').trim());
@@ -1422,7 +1533,7 @@ function bind() {
       return;
     }
     if (e.code === 'Space' && e.target.closest?.(
-      '[data-fav], [data-next], [data-addpl], [data-qsrc], #popPlPicker button, #libCustomBar button, .lib-action, #plImport, #plExport, #btnLyrMatch, #btnLyrEmptyMatch, #popLyrMatch button, #dSet button'
+      '#pinLibrary, #dLib [data-close], #multiResults button, #openMulti, [data-search-album], [data-fav], [data-next], [data-addpl], [data-qsrc], #popPlPicker button, #libCustomBar button, .lib-action, #plImport, #plExport, #btnLyrMatch, #btnLyrEmptyMatch, #popLyrMatch button, #dSet button'
     )) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     else if (e.code === 'ArrowRight') seek(5);

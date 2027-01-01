@@ -41,6 +41,15 @@ internal fun LanLinkPanel(model: MainViewModel, settings: AppSettingsState, enab
                         }
                     }, modifier = Modifier.fillMaxWidth(), enabled = enabled && !task.busy) { Text("同步听歌记录") }
                     task.Status("stats")
+                    val pending by model.statsReview.collectAsState()
+                    pending?.let { item ->
+                        val date = java.text.DateFormat.getDateInstance()
+                        Text("本次跳过旧记录或时间异常记录 ${item.count} 条（${date.format(java.util.Date(item.from))} 至 ${date.format(java.util.Date(item.to))}），5 分钟内可导入。")
+                        Row {
+                            GlassTextButton(enabled = enabled && !task.busy, onClick = { model.reviewHistory(item.token, true) }) { Text("导入旧记录") }
+                            GlassTextButton(enabled = enabled && !task.busy, onClick = { model.reviewHistory(item.token, false) }) { Text("跳过") }
+                        }
+                    }
                     SwitchRow("自动同步听歌记录", pc.autoStats) { value ->
                         model.updateSettings { it.copy(lanServer = it.lanServer.copy(autoStats = value)) }
                     }

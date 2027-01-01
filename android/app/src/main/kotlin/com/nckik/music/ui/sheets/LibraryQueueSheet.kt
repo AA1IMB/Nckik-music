@@ -232,13 +232,14 @@ fun LibraryQueueSheet(
         )
 
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val tabletPage = com.nckik.music.ui.components.useTabletPage()
         val sheetScope = rememberCoroutineScope()
         var closing by remember { mutableStateOf(false) }
         val playAll: (List<LocalTrack>) -> Unit = { tracks ->
             if (!closing && tracks.isNotEmpty()) {
                 closing = true
                 viewModel.playAll(tracks)
-                sheetScope.launch {
+                if (tabletPage) onDismiss() else sheetScope.launch {
                     try {
                         sheetState.hide()
                     } finally {
@@ -288,6 +289,9 @@ fun LibraryQueueSheet(
                                     maxLines = 1, color = if (selected) tokens.fg else tokens.ctl)
                             }
                         }
+                    if (tabletPage) IconButton(onClick = onDismiss) {
+                        Icon(NckikIcons.Close, "关闭")
+                    }
                 }
                 val selectedOnline = onlinePlaylist
                 if (discovery) {

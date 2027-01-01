@@ -737,7 +737,7 @@ function renderBil() {
     list.onclick = null;
     return;
   }
-  list.innerHTML = st.items.map(t => itemHTML(t, null)).join('');
+  list.innerHTML = st.items.map((t, i) => itemHTML(t, null, i)).join('');
   fillThumbs(list);
   const pinned = st.items.filter(t => t.pinned).length;
   count.textContent = `搜索到 ${st.items.length} 条` + (st.total > st.items.length ? ` / 共 ${st.total}` : '')
@@ -746,8 +746,7 @@ function renderBil() {
   list.onclick = e => {
     const el = e.target.closest('.item');
     if (!el) return;
-    const bvid = el.dataset.bil;
-    const t = st.items.find(x => bilBvidOf(x) === bvid);
+    const t = st.items[el.dataset.resultIndex];
       if (t && !clickItemAction(e, t)) bilOpenItem(t, 'search');
   };
   markedEl = null;
@@ -972,13 +971,13 @@ function renderSearch() {
     list.onclick = null;
     return;
   }
-  list.innerHTML = S.ne.items.map(t => itemHTML(t, null)).join('');
+  list.innerHTML = S.ne.items.map((t, i) => itemHTML(t, null, i)).join('');
   fillThumbs(list);
   count.textContent = `搜索到 ${S.ne.items.length} 条 · 播放后自动加入曲库`;
   list.onclick = e => {
     const el = e.target.closest('.item');
     if (!el) return;
-    const t = S.ne.items.find(x => String(x.netId) === el.dataset.ne);
+    const t = S.ne.items[el.dataset.resultIndex];
     if (t && !clickItemAction(e, t)) playNet(t);
   };
   markedEl = null;
