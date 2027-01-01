@@ -1190,12 +1190,69 @@ function bindLanStream() {
   const devices = $('#lanTrustedDevices');
   const review = createCollectionReview(api);
   let deviceSnapshot = '';
+  let undoColors;
+  const colorFields = ['preset', 'accentMode', 'customBase', 'customPanel', 'accentColor'];
+  const colorPrefs = () => Object.fromEntries(colorFields.map(k => [k, S.settings.customTheme[k]]));
+  const currentColors = () => resolveThemeTokens(S.settings.customTheme, {
+    resolvedMode: document.body.dataset.theme, coverAccent: S.coverAccent
+  });
+  function commitColors(fields) {
+    S.settings.customTheme = normalizeCustomTheme({ ...S.settings.customTheme, ...fields });
+    applyTheme();
+    saveSettings();
+  }
+  function colorButton(text, action) {
+    const b = document.createElement('button');
+    b.className = 'ghost';
+    b.textContent = text;
+    b.onclick = action;
+    return b;
+  }
+  function previewColors({ id, colors }) {
+    const modal = document.createElement('dialog');
+    modal.className = 'share-dialog';
+    modal.setAttribute('aria-label', '比较配色');
+    const cards = document.createElement('div');
+    cards.className = 'shared-colors';
+    const prefs = { preset:'custom', accentMode:'fixed', customBase:colors.base,
+      customPanel:colors.panel, accentColor:colors.accent };
+    for (const [name, theme] of [['当前', currentColors()], ['收到的配色', resolveThemeTokens(prefs)]]) {
+      const card = document.createElement('div');
+      card.textContent = name;
+      card.style.background = theme.base;
+      card.style.color = theme.fg;
+      const sample = document.createElement('span');
+      sample.textContent = '正在播放';
+      sample.style.background = theme.panel;
+      sample.style.borderLeft = '6px solid ' + theme.accent;
+      card.append(sample);
+      cards.append(card);
+    }
+    const finish = apply => refresh(async () => {
+      const next = await api.lanStreamTheme({ id, action:'consume', ticket:colors.ticket });
+      if (apply && modal.open) {
+        undoColors = colorPrefs();
+        commitColors(prefs);
+      }
+      modal.close();
+      return next;
+    });
+    modal.append(cards, colorButton('拒绝', () => finish(false)), colorButton('应用配色', () => finish(true)));
+    modal.onclose = () => modal.remove();
+    document.body.append(modal);
+    modal.showModal();
+  }
   function renderDevices(status) {
     const snapshot = JSON.stringify([status.secure, status.trustedDevices, status.pairUrl, status.expired, status.allowOffline]);
     if (snapshot === deviceSnapshot) return;
     deviceSnapshot = snapshot;
     devices.replaceChildren();
     review.reconcile(status);
+    if (undoColors) devices.append(colorButton('撤销应用配色', e => {
+      commitColors(undoColors);
+      undoColors = null;
+      e.currentTarget.remove();
+    }));
     $('#lanStreamQr').hidden = !status.qrSvg;
     $('#lanStreamQr').innerHTML = status.qrSvg;
     const manual = $('#lanPairManual');
@@ -1244,6 +1301,13 @@ function bindLanStream() {
       permission.onclick = () => refresh(() => api.lanStreamAllowDevice({ id: device.id, enabled: !device.offline }));
       actions.append(permission);
       if (status.allowCollection) review.actions(device, actions, meta);
+      actions.append(colorButton('发送配色', () => refresh(async () => {
+        const { base, panel, accent } = currentColors();
+        const next = await api.lanStreamTheme({ id:device.id, action:'send', base, panel, accent });
+        toast('请在手机上于 5 分钟内接收配色（需 v2.9.4 或更高版本）');
+        return next;
+      })));
+      if (device.colors) actions.append(colorButton('预览配色', () => previewColors(device)));
       actions.append(button);
       row.append(meta, actions);
       devices.append(row);

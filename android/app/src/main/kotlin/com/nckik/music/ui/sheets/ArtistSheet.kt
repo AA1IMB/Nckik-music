@@ -126,22 +126,39 @@ internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewMode
 @Composable
 internal fun ColumnScope.DetailSongs(
     rows: List<LocalTrack>, state: MainUiState, vm: MainViewModel, close: () -> Unit, album: Boolean = false,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val tokens = LocalNckikTheme.current
     val favoriteIds = remember(state.userLists) { state.userLists.rows("favorites").map { it.text("id") }.toSet() }
+    val playable = remember(rows, album) { if (album) rows.filter { it.albumPlayable() } else rows }
+    val positions = remember(rows, album) {
+        var next = 0
+        IntArray(rows.size) { if (!album || rows[it].albumPlayable()) next++ else -1 }
+    }
+    val multiDisc = remember(rows, album) { album && rows.any { it.discNumber > 1 } }
     SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-        items(rows.size, key = { rows[it].id }) { i ->
+        if (header != null) item { header() }
+        items(rows.size, key = { if (album) "$it:${rows[it].id}" else rows[it].id }) { i ->
             val item = rows[i]
             val favorite = item.id in favoriteIds
             var expanded by remember { mutableStateOf(false) }
+            val disc = item.discNumber.coerceAtLeast(1)
+            if (multiDisc && (i == 0 || disc != rows[i-1].discNumber.coerceAtLeast(1))) {
+                Text("第 $disc 碟", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
+            }
             Row(Modifier.fillMaxWidth().trackHighlight(item.id == state.playback.currentTrack?.id)
-                .clickable { vm.playTrackInQueue(rows, i); close() }.padding(vertical = 8.dp),
+                .clickable(enabled = positions[i] >= 0) { vm.playTrackInQueue(playable, positions[i]); close() }.padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                TrackCover(item)
+                if (album) Text(item.albumNumber()?.toString() ?: "–", Modifier.widthIn(min = 26.dp), color = tokens.ctl)
+                else TrackCover(item)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (album) item.artist else item.album.ifBlank { item.artist }, color = tokens.ctl, maxLines = 1,
+                    Text(if (album) item.albumSubtitle() else item.album.ifBlank { item.artist }, color = tokens.ctl, maxLines = 1,
                         style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
+                }
+                if (positions[i] < 0) {
+                    Text("不可播放", color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
+                    return@Row
                 }
                 IconButton(onClick = { vm.toggleFavorite(item) }) {
                     Icon(if (favorite) NckikIcons.HeartFilled else NckikIcons.HeartOutline,

@@ -60,6 +60,13 @@ test('本地五视图、曲目顺序、目录与搜索过滤', () => {
   assert.ok(get('#localDetail').children.some(el => el.textContent.includes('播放文件夹')));
   assert.equal(rows('hires').length, 1);
 });
+test('同一专辑艺人的不同年份分别展示，缺失年份不混入已知版本', () => {
+  const rows = [2020, 2024, null].map((year, id) => ({ id, album: '海', artist: '甲', year }));
+  const groups = run('NckikCore.libraryIndex.groupByAlbums(' + JSON.stringify(rows) + ')');
+  assert.equal(groups.length, 3);
+  assert.ok(groups.every(g => g.trackCount === 1));
+});
+
 test('高分屏波形对称、间隔、透明度及歌词显隐定位', () => {
   const canvas = get('#rhyCanvas'), rects = [];
   const pen = {

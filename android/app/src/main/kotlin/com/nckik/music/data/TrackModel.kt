@@ -77,6 +77,8 @@ data class LocalTrack(
     val albumArtist: String = "",
     val discNumber: Int = 0,
     val offlineOwner: String = "",
+    // 多源搜索选定的来源随队列断点恢复。
+    val sourceLocked: Boolean = false,
     // 仅在当前播放服务内标识同曲的不同位置，不进入备份、曲库文件和接力数据。
     @kotlinx.serialization.Transient val queueEntryId: Long = 0L,
 ) {
@@ -154,6 +156,8 @@ data class AppSettingsState(
     val rgTargetLufs: Int = -18,
     val crossfadeSec: Int = 0,
     val radioEnabled: Boolean = false,
+    // 旧版本只有电台自启选择，首次加载时沿用它决定总开关。
+    val startupAutoplay: Boolean = radioEnabled,
     val radioSource: String = "follow",
     val radioMode: String = "recommend",
     val radioDiscovery: Int = 30,

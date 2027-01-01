@@ -192,6 +192,7 @@ function pbSeek(sec) {
         if (sequence !== loadSeq || revision !== seekRevision || !S.excl?.active) return;
         if (r && r.ok && Number.isFinite(Number(r.pos))) {
           S.excl.pos = Number(r.pos);
+          persistPos(true, false);
           if (playback?.seek === seek) playback.position = S.excl.pos;
           syncClock();
           renderFrameOnce();
@@ -459,6 +460,7 @@ function synthNetTrack(item) {
     path: id,                        // 队列/持久化都以 path 为键，合成曲目也用同一个 id
     source: 'netease',
     netId,
+    albumId: item.albumId,
     title: item.title || '',
     artist: item.artist || '',
     album: item.album || '',
@@ -506,6 +508,7 @@ function synthUpTrack(item) {
     album: item.album || '',
     duration: Number(item.duration || 0) || 0,
     codec: id.startsWith('kg:') ? 'MP3' : 'AAC',
+    albumId: item.albumId,
     albumMid: item.albumMid ? String(item.albumMid) : '',
     coverUrl: item.coverUrl || ''
   };

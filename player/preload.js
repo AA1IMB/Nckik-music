@@ -132,6 +132,7 @@ contextBridge.exposeInMainWorld('api', {
   lanStreamSetOffline: allowed => ipcRenderer.invoke('lanStream:setOffline', allowed),
   lanStreamSetTransfer: arg => ipcRenderer.invoke('lanStream:setTransfer', arg),
   lanStreamAllowCollection: arg => ipcRenderer.invoke('lanStream:allowCollectionDevice', arg),
+  lanStreamTheme: arg => ipcRenderer.invoke('lanStream:theme', arg),
   lanStreamReview: arg => ipcRenderer.invoke('lanStream:reviewCollection', arg),
   commitCollection: arg => ipcRenderer.sendSync('lists:commit-collection', arg),
   lanStreamAllowDevice: arg => ipcRenderer.invoke('lanStream:allowDevice', arg),

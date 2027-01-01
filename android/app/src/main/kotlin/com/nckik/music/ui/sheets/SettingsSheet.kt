@@ -791,35 +791,40 @@ private fun PlaybackSettings(
     onUpdateDesktopLyrics: ((DesktopLyricConfig) -> DesktopLyricConfig) -> Unit,
 ) {
     if (page == Category.Playback) {
-        GlassSection("个性电台", "按听歌记录和红心选歌，自动跳过电台已播歌曲") {
-            SwitchRow("启动时自动播放", settings.radioEnabled) { enabled ->
-                onUpdate { it.copy(radioEnabled = enabled) }
+        GlassSection("启动播放", "关闭时保留上次进度，启动后保持暂停。") {
+            SwitchRow("启动时自动播放", settings.startupAutoplay) { enabled ->
+                onUpdate { it.copy(startupAutoplay = enabled) }
             }
-            if (settings.radioEnabled) {
-                GlassChoiceRow("电台音源", settings.radioSource,
-                    listOf("follow" to "跟随当前音源") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
-                ) { id -> onUpdate { it.copy(radioSource = id) } }
-                GlassChoiceRow("选曲偏好", settings.radioMode, listOf(
-                    "recommend" to "推荐", "explore" to "探索", "revisit" to "重温",
-                    "similar" to "相似歌曲", "artist" to "同歌手",
-                ), columns = 3) { mode -> onUpdate { it.copy(radioMode = mode) } }
-                if (settings.radioMode == "recommend") {
-                    GlassChoiceRow("新歌比例", settings.radioDiscovery.toString(),
-                        listOf("10" to "10%", "30" to "30%", "50" to "50%", "80" to "80%"), columns = 4
-                    ) { value -> onUpdate { it.copy(radioDiscovery = value.toInt()) } }
+            if (settings.startupAutoplay) {
+                GlassChoiceRow("启动时播放", if (settings.radioEnabled) "radio" else "resume",
+                    listOf("resume" to "上次听的歌", "radio" to "个性电台"), columns = 2) { value ->
+                    onUpdate { it.copy(radioEnabled = value == "radio") }
                 }
-                Text("下次选曲时生效。相似歌曲优先选同歌手或同专辑的歌。", style = MaterialTheme.typography.bodySmall,
-                    color = LocalNckikTheme.current.ctl)
-                val source = MusicSourceId.entries.firstOrNull { it.id == settings.radioSource } ?: activeSource
-                var confirm by remember(source) { mutableStateOf(false) }
-                GlassTextButton({ confirm = true }) { Text("重置${source.label}的已播记录") }
-                if (confirm) GlassDialog(onDismissRequest = { confirm = false },
-                    title = { Text("重置${source.label}的已播记录？") },
-                    text = { Text("电台可再次推荐这个音源里听过的歌。其他音源、听歌统计和「不感兴趣」记录会保留。") },
-                    confirmButton = { GlassTextButton(onClick = { confirm = false; onResetRadio(source) }) { Text("重置记录") } },
-                    dismissButton = { GlassTextButton(onClick = { confirm = false }) { Text("取消") } })
-
             }
+        }
+        GlassSection("个性电台", "按听歌记录和红心选歌，自动跳过电台已播歌曲") {
+            GlassChoiceRow("电台音源", settings.radioSource,
+                listOf("follow" to "跟随当前音源") + MusicSourceId.entries.map { it.id to it.label }, columns = 2
+            ) { id -> onUpdate { it.copy(radioSource = id) } }
+            GlassChoiceRow("选曲偏好", settings.radioMode, listOf(
+                "recommend" to "推荐", "explore" to "探索", "revisit" to "重温",
+                "similar" to "相似歌曲", "artist" to "同歌手",
+            ), columns = 3) { mode -> onUpdate { it.copy(radioMode = mode) } }
+            if (settings.radioMode == "recommend") {
+                GlassChoiceRow("新歌比例", settings.radioDiscovery.toString(),
+                    listOf("10" to "10%", "30" to "30%", "50" to "50%", "80" to "80%"), columns = 4
+                ) { value -> onUpdate { it.copy(radioDiscovery = value.toInt()) } }
+            }
+            Text("下次选曲时生效。相似歌曲优先选同歌手或同专辑的歌。", style = MaterialTheme.typography.bodySmall,
+                color = LocalNckikTheme.current.ctl)
+            val source = MusicSourceId.entries.firstOrNull { it.id == settings.radioSource } ?: activeSource
+            var confirm by remember(source) { mutableStateOf(false) }
+            GlassTextButton({ confirm = true }) { Text("重置${source.label}的已播记录") }
+            if (confirm) GlassDialog(onDismissRequest = { confirm = false },
+                title = { Text("重置${source.label}的已播记录？") },
+                text = { Text("电台可再次推荐这个音源里听过的歌。其他音源、听歌统计和「不感兴趣」记录会保留。") },
+                confirmButton = { GlassTextButton(onClick = { confirm = false; onResetRadio(source) }) { Text("重置记录") } },
+                dismissButton = { GlassTextButton(onClick = { confirm = false }) { Text("取消") } })
         }
         GlassSection("在线播放") {
             GlassChoiceRow(

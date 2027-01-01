@@ -76,6 +76,7 @@ jobs:
           node tools/test-tag-writer.mjs
           node tools/test-local-views.mjs
           node tools/test-stats.mjs
+          node tools/test-daily-294.mjs
           node tools/test-v25-loudness.mjs
 
   android-build:

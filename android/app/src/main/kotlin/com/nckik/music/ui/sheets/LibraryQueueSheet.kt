@@ -361,8 +361,7 @@ fun LibraryQueueSheet(
                         shape = tokens.searchShape,
                     )
                     val radioState by viewModel.uiState.collectAsState()
-                    val radioEnabled = radioState.settings.radioEnabled
-                    if (tab == 0 && radioEnabled) {
+                    if (tab == 0) {
                         val active by viewModel.radio.active.collectAsState()
                         val starting by viewModel.radio.starting.collectAsState()
                         Row(horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs)) {

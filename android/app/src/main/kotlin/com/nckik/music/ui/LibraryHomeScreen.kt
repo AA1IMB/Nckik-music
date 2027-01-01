@@ -19,6 +19,8 @@ import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -160,6 +162,8 @@ internal fun LibraryHomeScreen(
         val pager = rememberPagerState(initialPage = accountPage) { librarySources.size }
         val activeSource = librarySources[pager.currentPage]
         val scrollStates = librarySources.map { source -> key(source) { rememberLazyListState() } }
+        var multi by rememberSaveable { mutableStateOf(false) }
+        var chosen by remember { mutableStateOf(emptySet<MusicSourceId>()) }
         var draft by rememberSaveable { mutableStateOf("") }
         var submitted by rememberSaveable { mutableStateOf("") }
         var searchedSource by rememberSaveable { mutableStateOf<MusicSourceId?>(null) }
@@ -183,7 +187,7 @@ internal fun LibraryHomeScreen(
         }
         val submit: () -> Unit = {
             focus.clearFocus()
-            submitted = draft.trim()
+            submitted = if (!multi || chosen.size >= 2) draft.trim() else ""
             searchedSource = activeSource
             searchRevision++
         }
@@ -199,7 +203,7 @@ internal fun LibraryHomeScreen(
         val searching = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val configuration = androidx.compose.ui.platform.LocalConfiguration.current
         val compact = configuration.screenHeightDp < 520 && configuration.screenWidthDp >= 520
-        val controlsHeight = if (compact) MiniPlayerMetrics.height + MiniPlayerMetrics.safeGap else MiniPlayerMetrics.stackHeight
+        val controlsHeight = if (compact || multi) MiniPlayerMetrics.height + MiniPlayerMetrics.safeGap else MiniPlayerMetrics.stackHeight
         val bottomPadding = NckikSpacing.section + if (searching) 0.dp else navigationBottom + controlsHeight
         val listBackdrop = rememberGlassBackdrop()
 
@@ -219,7 +223,8 @@ internal fun LibraryHomeScreen(
                     LibrarySearchBar(
                         source = activeSource,
                         query = draft,
-                        onChange = { draft = it.take(240) },
+                        onChange = { draft = it.take(240); if (multi) submitted = "" },
+                        multi = multi,
                         onSubmit = submit,
                         onClear = {
                             draft = ""
@@ -230,6 +235,13 @@ internal fun LibraryHomeScreen(
                         modifier = modifier,
                     )
                 }
+                val switchMode: @Composable () -> Unit = {
+                    GlassTextButton(onClick = {
+                        multi = !multi
+                        submitted = ""
+                        searchedSource = null
+                    }) { Text(if (multi) "单源" else "多源") }
+                }
                 if (compact) {
                     Row(
                         Modifier.padding(horizontal = NckikSpacing.page),
@@ -237,6 +249,7 @@ internal fun LibraryHomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         searchBar(Modifier.weight(1f))
+                        switchMode()
                         GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
                         GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
                     }
@@ -246,13 +259,26 @@ internal fun LibraryHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(NckikSpacing.xs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        switchMode()
                         Text(greeting, Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, color = tokens.fg)
                         GlassCircleButton(NckikIcons.BarChart, "听歌统计", onStats, tokens.fg)
                         GlassCircleButton(NckikIcons.Settings, "设置", onSettings, tokens.fg)
                     }
                     searchBar(Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page))
                 }
-                ScrollEdgeBlur(
+                if (multi) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = NckikSpacing.sm)) {
+                        librarySources.filter { it != MusicSourceId.LOCAL }.forEach { source ->
+                            GlassTextButton(onClick = {
+                                chosen = if (source in chosen) chosen - source else chosen + source
+                                submitted = ""
+                            }) { Text((if (source in chosen) "✓ " else "＋ ") + source.label) }
+                        }
+                    }
+                    key(searchRevision, chosen, submitted) {
+                        MultiResults(chosen, submitted, bottomPadding, viewModel, onLogin)
+                    }
+                } else ScrollEdgeBlur(
                     activeList, Modifier.weight(1f).fillMaxWidth(),
                     backdrop = listBackdrop,
                 ) {
@@ -318,7 +344,10 @@ internal fun LibraryHomeScreen(
                         onNext = viewModel::skipNext,
                     )
                 }
-                if (compact) {
+                if (multi) {
+                    // 多源模式没有单源分页器，底部只保留播放栏。
+                    Box(controls) { mini() }
+                } else if (compact) {
                     Row(controls, horizontalArrangement = Arrangement.spacedBy(NckikSpacing.sm),
                         verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) { mini() }
@@ -471,6 +500,7 @@ private fun greetingFor(hour: Int) = when (hour) {
 
 @Composable
 private fun LibrarySearchBar(
+    multi: Boolean,
     source: MusicSourceId,
     query: String,
     onChange: (String) -> Unit,
@@ -497,7 +527,7 @@ private fun LibrarySearchBar(
                 IconButton(onClick = onSubmit) { Icon(NckikIcons.Search, "搜索", tint = tokens.ctl) }
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
-                        Text("搜索 ${source.label} 歌曲…", style = MaterialTheme.typography.bodyMedium, color = tokens.ctl)
+                        Text(if (multi) "多源搜索单曲…" else "搜索 ${source.label} 歌曲…", style = MaterialTheme.typography.bodyMedium, color = tokens.ctl)
                     }
                     field()
                 }
@@ -507,6 +537,75 @@ private fun LibrarySearchBar(
             }
         },
     )
+}
+
+@Composable
+private fun MultiResults(
+    chosen: Set<MusicSourceId>, query: String, bottom: Dp, model: MainViewModel,
+    onLogin: (MusicSourceId) -> Unit,
+) {
+    val responses = remember { mutableStateMapOf<MusicSourceId, SourceResult<List<LocalTrack>>>() }
+    val retries = remember { mutableStateMapOf<MusicSourceId, Int>() }
+    val limits = remember { mutableStateMapOf<MusicSourceId, Int>() }
+    var adding by remember { mutableStateOf<LocalTrack?>(null) }
+    val sources = librarySources.filter { it in chosen }
+    // 请求独立于列表可见范围，滚动不会重发关键词。
+    if (query.isNotEmpty() && sources.size >= 2) sources.forEach { source ->
+        LaunchedEffect(source, retries[source]) {
+            val result = try {
+                libraryRequest { model.sourceRegistry.search(source, query, limit = 40) }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                SourceResult(false, code = SourceErrorCode.NETWORK, message = "搜索失败，请重试")
+            }
+            responses[source] = SourceResult(result.ok, result.data?.map { it.toPlayableTrack() }, result.code, result.message)
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(
+        start = NckikSpacing.page, end = NckikSpacing.page, bottom = bottom,
+    )) {
+        if (query.isBlank() || sources.size < 2) {
+            item { LibraryMessage("勾选至少两个音源，点击搜索后才会发送关键词") }
+        } else sources.forEach { source ->
+            val response = responses[source]
+            val tracks = response?.data.orEmpty()
+            val limit = limits[source] ?: 5
+            item { LibrarySectionHeader(source.label) }
+            when {
+                response == null -> item { LibraryMessage("正在搜索…") }
+                !response.ok -> item {
+                    LibraryMessage(response.message.ifBlank { "搜索失败" })
+                    if (response.code in setOf(SourceErrorCode.UNAUTHENTICATED, SourceErrorCode.EXPIRED)) {
+                        GlassTextButton(onClick = { onLogin(source) }) { Text("登录 ${source.label}") }
+                    }
+                    GlassTextButton(onClick = {
+                        responses.remove(source)
+                        retries[source] = (retries[source] ?: 0) + 1
+                    }) { Text("重试 ${source.label}") }
+                }
+                tracks.isEmpty() -> item { LibraryMessage("未找到匹配的曲目") }
+                else -> {
+                    val queue = tracks.filter { it.playable }.map { it.copy(sourceLocked = true) }
+                    var nextPosition = 0
+                    val positions = tracks.map { if (it.playable) nextPosition++ else -1 }
+                    items(minOf(tracks.size, limit)) { row ->
+                        val track = tracks[row]
+                        val index = positions[row]
+                        LibraryTrackRow(track, enabled = index >= 0, onScanGain = { model.scanLoudness(listOf(track)) },
+                            onEdit = { model.editTags(listOf(track)) }, onArtist = { model.showArtist(track) },
+                            onAddToPlaylist = { adding = track }) {
+                            if (index >= 0) model.playTrackInQueue(queue, index, fromDiscovery = true)
+                        }
+                    }
+                    if (tracks.size > limit) item {
+                        GlassTextButton(onClick = { limits[source] = limit + 10 }) { Text("展开更多 · ${source.label}") }
+                    }
+                }
+            }
+        }
+    }
+    adding?.let { AddToPlaylistDialog(it, model, onLogin, onDismiss = { adding = null }) }
 }
 
 @Composable

@@ -253,7 +253,7 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
   const html = fs.readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   assert.deepEqual([...html.matchAll(/src="modules\/(.+?)\.js"/g)].map(m => m[1]), [
     'state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'online-sources',
-    'playback-engine', 'stats-view', 'settings-shell', 'collection-review', 'settings-tools', 'practice', 'health', 'personal-music'
+    'playback-engine', 'stats-view', 'settings-shell', 'collection-review', 'settings-tools', 'practice', 'health', 'personal-music', 'multi-search'
   ]);
   assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
     ['secTheme', 'secPlay', 'secAudio', 'secLyrics', 'secLibrary', 'secAcc', 'secLink', 'secCache', 'secAbout']);
@@ -458,7 +458,7 @@ function radioContext(extra = {}, localStorage) {
     curTrack: () => S.q[S.i], queueIndexOf: id => S.q.findIndex(t => t.id === id),
     plCommitOrder: items => { S.settings.playlist = S.q = items; },
     plToItem: t => ({ ...t, id: t.path || t.id }), syncModeBtn: noop, plSave: noop, renderPl: noop,
-    clearGaplessQueue: noop, restorePos: () => calls.push('恢复'), saveSettings: noop,
+    clearGaplessQueue: noop, restorePos: autoplay => calls.push(autoplay ? '续听' : '恢复'), saveSettings: noop,
     rebuildQueue: () => { S.q = S.settings.playlist; },
     playAt: (i, opts) => { S.i = i; calls.push([S.q[i].id, opts?.seekTo]); }, toast: noop
   });
@@ -468,16 +468,77 @@ function radioContext(extra = {}, localStorage) {
   return { app, S, $, calls };
 }
 
+test('独立启动开关默认续听，关闭时静默恢复且手动电台仍可用', async () => {
+  for (const enabled of [false, true]) {
+    const { app, S, $, calls } = radioContext();
+    S.settings.radioEnabled = false;
+    $('#startupAutoplay').onchange({ target: { checked: enabled } });
+    assert.equal($('#startupTarget').value, 'resume');
+    assert.equal($('#startupTargetRow').hidden, !enabled);
+    assert.equal($('#radioQueue').hidden, false);
+    assert.deepEqual(calls, []);
+    const h = radioContext();
+    h.S.settings.radioEnabled = false;
+    h.S.settings.startupAutoplay = enabled;
+    await h.app.coldStart();
+    await h.app.coldStart();
+    assert.deepEqual(h.calls, [enabled ? '续听' : '恢复']);
+  }
+  const old = radioContext();
+  assert.equal(old.$('#startupAutoplay').checked, true);
+  assert.equal(old.$('#startupTarget').value, 'radio');
+  old.S.settings.startupAutoplay = false;
+  await old.app.coldStart();
+  assert.deepEqual(old.calls, ['恢复']);
+});
+
 test('专辑区分同名版本，按音轨排序，整张入队可重复点击', async () => {
   const { app, S, $ } = radioContext();
   const seed = { path: 'b', title: '第二首', artist: '甲', album: '海', trackNumber: '2/10', year: 2024, duration: 60 };
   S.tracks = [seed, { ...seed, path: 'a', trackNumber: '1', title: '第一首' },
     { ...seed, path: 'c', artist: '乙' }, { ...seed, path: 'd', year: 2010 }, { ...seed, path: 'e', isTrial: true }];
   await app.showAlbum(seed);
-  assert.equal($('#artistCategory').textContent, '甲 · 2024 · 2 首 · 2 分 0 秒');
+  assert.equal($('#artistCategory').textContent, '甲 · 2024 · 已找到 3 首 · 2分0秒');
+  assert.match($('#albumStatus').textContent, /1 首不可播放/);
+  assert.equal($('#artistPlay').textContent, '播放 2 首');
   $('#albumEnqueue').onclick();
   $('#albumEnqueue').onclick();
   assert.deepEqual(Array.from(S.settings.playlist, t => t.id), ['原队列', 'a', 'b']);
+});
+
+test('按专辑编号取双碟曲序，重试不丢失已载入项，重复位置独立入队', async () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('../core/fixtures/album-294.json', import.meta.url)));
+  const ne = require('../netease').createNeteaseApi({ fetch: async url => {
+    assert.equal(new URL(url).pathname, '/api/v1/album/27');
+    return Response.json(fixture);
+  } });
+  let attempt = 0;
+  const { app, $, S, calls } = radioContext({
+    neSongs: async () => ({ tracks: [{ path: 'ne:11', albumId: 27 }] }),
+    neAlbum: async id => {
+      if (++attempt === 2) throw new Error('断线');
+      return { ok: true, ...await ne.albumDetail(id) };
+    }
+  });
+  await app.showAlbum({ path: 'ne:11', artist: '甲', album: '海' });
+  assert.equal($('#artistCategory').textContent, '群星 · 2024-01-01 · 已载入 5 / 6 首 · 4分0秒');
+  assert.match($('#albumStatus').textContent, /1 首不可播放/);
+  const html = $('#artistSongs').innerHTML;
+  assert.match(html, /第 1 碟.*序曲.*暂缺.*第 2 碟.*潮汐.*再会.*未编号/);
+  assert.doesNotMatch(html, /其他版本/);
+  await $('#albumRetry').onclick();
+  assert.equal($('#artistSongs').innerHTML, html);
+  assert.match($('#albumStatus').textContent, /保留/);
+  fixture.songs[5].al.id = 27;
+  await $('#albumRetry').onclick();
+  assert.equal($('#albumRetry').hidden, true);
+  $('#albumEnqueue').onclick();
+  $('#albumEnqueue').onclick();
+  assert.deepEqual(Array.from(S.settings.playlist, t => t.id), ['原队列','ne:11','ne:15','ne:14','ne:11','ne:13']);
+  assert.deepEqual(calls, []);
+  delete fixture.album.size;
+  await app.showAlbum({ path: 'ne:11', albumId: 27, album: '海' });
+  assert.match($('#artistCategory').textContent, /已找到 6 首/);
 });
 
 test('电台偏好切换保留探索比例，当前歌手的反馈可撤销', async () => {
@@ -513,7 +574,9 @@ test('电台重启后排除全部已播曲目，候选耗尽时停止，手动�
   assert.equal(first.S.q.length, 1);
   const second = radioContext(api, storage);
   await second.app.coldStart();
-  assert.equal(second.calls.length, 0);
+  assert.deepEqual(second.calls, ['恢复']);
+  assert.equal(second.app.active, false);
+  assert.equal(second.S.settings.playPos.t, 17);
   second.$('#radioReset').onclick();
   assert.equal(second.$('#radioResetAsk').hidden, false);
   second.$('#radioResetCancel').onclick();
@@ -626,7 +689,7 @@ test('选曲完成前暂停、切歌、退出账号或关闭开关均使结果�
     const job = app.coldStart();
     await Promise.resolve();
     await Promise.resolve();
-    if (action === '关闭') $('#radioEnabled').onchange({ target: { checked: false } });
+    if (action === '关闭') $('#startupAutoplay').onchange({ target: { checked: false } });
     else if (action === '退出账号') app.accountChanged();
     else if (action === '下一首') app.manual(1);
     else app.cancelStart();
@@ -732,6 +795,13 @@ function queueHarness(mode = 'seq') {
   const click = id => element('#' + id).onclick();
   return { state, run, click, element, order, positions, notices, saves, loads };
 }
+
+test('多源选定的音源限制在队列重读时保留，普通曲目和非法标志不受影响', () => {
+  const { run } = queueHarness();
+  const flags = run(`plNormalize([{id:'ne:1',sourceLocked:true},{id:'ne:1'},{id:'qq:2',sourceLocked:'false'}])
+    .map(item => item.sourceLocked === true)`);
+  assert.deepEqual(Array.from(flags), [true, false, false]);
+});
 
 test('队列按行多选和批量排序，重复项、暂停进度、重启定位与撤销均保留', () => {
   const { state, run, click, order, positions, saves, loads } = queueHarness();

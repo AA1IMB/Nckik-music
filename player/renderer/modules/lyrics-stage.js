@@ -283,7 +283,6 @@ function currentLineIndex(t = pbTime()) {
   return findActiveLyricIndex(S.lyrics, t, S.lastLy);
 }
 
-let lyricPadTop;
 function centerLine(i) {
   const box = $('#lnInner');
   const col = box.parentElement;
@@ -295,18 +294,23 @@ function centerLine(i) {
   // transition 管、transform 有 0.55s 过渡，两者叠在一起，切行时能看见
   // 歌词「先跳一下再滑过去」。固定半高后只有 transform 在动。
   const height = col.clientHeight;
+  if (!height) return;
   const pad = Math.max(0, Math.round(height / 2));
   if (box.dataset.pad !== String(pad)) {
     box.style.paddingTop = pad + 'px';
     box.style.paddingBottom = pad + 'px';
     box.dataset.pad = String(pad);
-    lyricPadTop = undefined;
   }
-  // offsetTop 从列的 padding 盒算起，而中轴要的是整列（含 padding）的中线，
-  // 少补这一项，窗口模式下每一句都会整体偏低 8px（列有 padding-top: 8px）
-  lyricPadTop ??= parseFloat(getComputedStyle(col).paddingTop) || 0;
-  const y = el.offsetTop + el.offsetHeight / 2 + lyricPadTop - height / 2;
+  // 取布局坐标，包含歌词列顶部留白，不受正在进行的切行动画影响。
+  const y = box.offsetTop + el.offsetTop + el.offsetHeight / 2 - height / 2;
   box.style.transform = 'translateY(' + (-y) + 'px)';
+}
+
+// 字体加载或译文折行可能只改变歌词内容高度，外层窗口尺寸不变。
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => {
+    if (S.lnNodes.length) centerLine(Math.max(0, S.lastLy));
+  }).observe($('#lnInner'));
 }
 
 // 切换字号前记录邻近行的可见位置，布局只更新一次，再用合成层消化位移。
@@ -833,8 +837,9 @@ function showPlaybackLyrics(track, ly, seq, atPosition, lyrics = buildLyrics(ly)
   if (atPosition) renderFrameOnce();
   else {
     window.P2?.syncDlyr();
-    if (lyrics.length && !isPlayerWindowBackground()) {
-      setTimeout(() => { if (seq === loadSeq && S.lyrics === lyrics && !isPlayerWindowBackground()) centerLine(0); }, 60);
+    if (seq === loadSeq && lyrics.length && !isPlayerWindowBackground()) {
+      // 首次定位同步完成，避免延迟回调覆盖已经切换的当前行。
+      centerLine(0);
     }
   }
   renderFmtPopover();

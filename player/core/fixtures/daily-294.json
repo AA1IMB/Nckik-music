@@ -1,0 +1,68 @@
+{
+  "nowMs": 1798689600000,
+  "events": [
+    {
+      "id": "record294_0",
+      "playedAt": 1798646340000,
+      "trackKey": "ne:1",
+      "title": "ne:1",
+      "listenedSec": 90,
+      "durationSec": 200,
+      "device": "windows"
+    },
+    {
+      "id": "record294_1",
+      "playedAt": 1798646460000,
+      "trackKey": "ne:2",
+      "title": "ne:2",
+      "listenedSec": 120,
+      "durationSec": 200,
+      "device": "android"
+    },
+    {
+      "id": "record294_2",
+      "playedAt": 1798678800000,
+      "trackKey": "ne:2",
+      "title": "ne:2",
+      "listenedSec": 70,
+      "durationSec": 200,
+      "device": "unknown"
+    },
+    {
+      "id": "record294_3",
+      "playedAt": 1798084800000,
+      "trackKey": "ne:1",
+      "title": "ne:1",
+      "listenedSec": 110,
+      "durationSec": 200,
+      "device": "windows"
+    },
+    {
+      "id": "record294_4",
+      "playedAt": 1798681800000,
+      "trackKey": "ne:3",
+      "title": "ne:3",
+      "listenedSec": 180,
+      "durationSec": 200,
+      "device": "android"
+    },
+    {
+      "id": "record294_5",
+      "playedAt": 1798683000000,
+      "trackKey": "ne:4",
+      "title": "ne:4",
+      "listenedSec": 2,
+      "durationSec": 200,
+      "device": "windows"
+    },
+    {
+      "id": "record294_1",
+      "playedAt": 1798646460000,
+      "trackKey": "ne:2",
+      "title": "ne:2",
+      "listenedSec": 120,
+      "durationSec": 200,
+      "device": "android"
+    }
+  ]
+}

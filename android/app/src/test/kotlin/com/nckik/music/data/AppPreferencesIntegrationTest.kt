@@ -35,6 +35,45 @@ class AppPreferencesIntegrationTest {
     }
 
     @Test
+    fun startupMigratesLegacyRadioWithoutOverwritingExplicitChoice() {
+        val settings = File(directory.root, "settings.json")
+        assertFalse(store.loadSettings().startupAutoplay)
+        settings.writeText("""{"radioEnabled":true}""")
+        val radio = store.loadSettings()
+        assertTrue(radio.startupAutoplay && radio.radioEnabled)
+        store.saveSettings(radio.copy(startupAutoplay = false))
+        assertFalse(store.loadSettings().startupAutoplay)
+        assertTrue(store.loadSettings().radioEnabled)
+        settings.writeText("""{"radioEnabled":false}""")
+        store.saveSettings(store.loadSettings().copy(startupAutoplay = true))
+        assertTrue(store.loadSettings().startupAutoplay)
+        assertFalse(store.loadSettings().radioEnabled)
+    }
+
+    @Test
+    fun resumeUsesExactDuplicateAndRejectsStalePositions() {
+        val local = LocalTrack("cue", "content://local/test", "测试", "甲", "合辑", 150.0,
+            startSec = 30.0, endSec = 180.0, queueEntryId = 77)
+        val online = local.copy(id = "ne:1", sourceId = "netease", uri = "https://example.invalid/secret", coverUrl = "secret")
+        val point = ResumePosition("first", 2, local.id, 83000, "shuffle")
+        val queue = ResumeQueue(listOf(local, online, local), point)
+        assertEquals(null, store.loadResume())
+        store.saveResume(queue, true)
+        val saved = requireNotNull(store.loadResume())
+        assertEquals(point, saved.position)
+        assertEquals(0L, saved.tracks[2].queueEntryId)
+        assertEquals(30.0, saved.tracks[2].startSec)
+        assertFalse(File(directory.root, "resume_queue.json").readText().contains("secret"))
+        store.saveResume(queue.copy(position = point.copy(positionMs = 87000)), false)
+        assertEquals(87000L, store.loadResume()?.position?.positionMs)
+        store.saveResume(queue.copy(position = point.copy(revision = "new")), true)
+        assertEquals(83000L, store.loadResume()?.position?.positionMs)
+        assertEquals(null, queue.copy(position = point.copy(index = 1)).withPosition(null))
+        store.clearResume()
+        assertEquals(null, store.loadResume())
+    }
+
+    @Test
     fun radioOptInIsLocalAndSurvivesRestart() {
         assertFalse(store.loadSettings().radioEnabled)
         assertEquals("follow", store.loadSettings().radioSource)

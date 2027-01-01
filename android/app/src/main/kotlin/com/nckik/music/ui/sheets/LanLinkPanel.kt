@@ -8,6 +8,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -43,6 +44,23 @@ internal fun LanLinkPanel(model: MainViewModel, settings: AppSettingsState, enab
                     SwitchRow("自动同步听歌记录", pc.autoStats) { value ->
                         model.updateSettings { it.copy(lanServer = it.lanServer.copy(autoStats = value)) }
                     }
+                    if (pc.pin.isNotEmpty()) {
+                        val palette = com.nckik.music.ui.theme.LocalNckikTheme.current
+                        fun hex(color: androidx.compose.ui.graphics.Color) = "#%06x".format(color.toArgb() and 0xffffff)
+                        Text("共享配色 · 仅背景、面板和强调色", style = MaterialTheme.typography.bodySmall)
+                        GlassTextButton(enabled = enabled && !task.busy, onClick = {
+                            task.runAt("theme") {
+                                model.exchangeColors("send", SharedColors(hex(palette.base), hex(palette.panel), hex(palette.ac)))
+                                task.message = "请在电脑上于 5 分钟内预览配色"
+                            }
+                        }) { Text("发送当前配色到电脑") }
+                        GlassTextButton(enabled = enabled && !task.busy, onClick = {
+                            task.runAt("theme") {
+                                if (model.exchangeColors("peek") == null) task.message = "暂无待接收的配色"
+                            }
+                        }) { Text("在播放页预览电脑配色") }
+                        task.Status("theme")
+                    }
                     CollectionControls(model, pc, enabled, task)
                     if (pc.autoStats || pc.autoCollection || pc.pin.isNotEmpty()) {
                         val status by model.syncStatus.collectAsState()
@@ -58,6 +76,9 @@ internal fun LanLinkPanel(model: MainViewModel, settings: AppSettingsState, enab
                     }
                     task.Status("pair")
                 }
+            }
+            if (model.previousColors.collectAsState().value != null) {
+                GlassTextButton(onClick = model::undoColors) { Text("撤销应用配色") }
             }
             if (scan) Text("请在可信的局域网内扫码配对，或用一次性链接收发备份和主题。",
                 style = MaterialTheme.typography.bodySmall)

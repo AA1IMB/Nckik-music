@@ -160,6 +160,14 @@ class UnplayableTrackPolicyTest {
     }
 
     @Test
+    fun explicitSourceDoesNotFallback() = runBlocking {
+        val track = original.toPlayableTrack().copy(sourceLocked = true)
+        streams[original.id] = failure
+        assertUnplayable(resolver.resolveStreamWithFallback(track, "high", autoFallback = true))
+        assertTrue(searches.isEmpty())
+    }
+
+    @Test
     fun radioKeepsNetworkFailureDistinctFromTrial() = runBlocking {
         val track = original.toPlayableTrack().copy(radioItem = true)
         streams[original.id] = SourceResult(false, code = SourceErrorCode.NETWORK)

@@ -195,6 +195,7 @@ jobs:
           node tools/test-tag-writer.mjs
           node tools/test-local-views.mjs
           node tools/test-stats.mjs
+          node tools/test-daily-294.mjs
           node tools/test-v25-loudness.mjs
 
       - name: 从当前提交编译 x64 音频引擎

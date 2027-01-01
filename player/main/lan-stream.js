@@ -396,6 +396,37 @@ function createLanStreamServer({
   getLibrary, getPlaylists, getPlayerState, runRemoteCommand, exportHandoff, applyHandoff, getTrackMedia,
   appVersion, syncStats, syncCollection, collectionSession, openTrust, allowLoopback = false
 }) {
+  // 每台已配对手机各保留一份待收、待发配色。停止服务时随会话销毁。
+  function pending(session, key) {
+    const item = session.colors?.get(key);
+    if (item && Date.now() < item.expires) return item;
+    session.colors?.delete(key);
+    return null;
+  }
+
+  function exchangeColors(session, id, desktop, body) {
+    const inbox = (desktop ? 'pc:' : 'phone:') + id;
+    const outbox = (desktop ? 'phone:' : 'pc:') + id;
+    if (body?.action === 'send') {
+      const { base, panel, accent } = body;
+      if (![base, panel, accent].every(v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v))) return null;
+      session.colors ??= new Map();
+      session.colors.set(outbox, { base, panel, accent, ticket: crypto.randomUUID(), expires: Date.now() + 300000 });
+    } else if (body?.action === 'consume') {
+      const item = pending(session, inbox);
+      if (!item || item.ticket !== body.ticket) return null;
+      session.colors.delete(inbox);
+    } else if (body?.action !== 'peek') return null;
+    return { ok: true, colors: pending(session, inbox) };
+  }
+
+  function theme(body) {
+    if (!active?.trust?.list().some(d => d.id === body?.id) || !exchangeColors(active, body.id, true, body)) {
+      throw Error('配色已失效，请重新接收');
+    }
+    return status();
+  }
+
   const deviceName = text(os.hostname());
   let active = null;
 
@@ -407,7 +438,7 @@ function createLanStreamServer({
       transfer: active?.transfer ? { ...active.transfer, rateMiB: transferLimit(active) } : null,
       ...(active?.trust && active.secret && Date.now() >= active.expires
         ? { pairUrl: '', qrSvg: '', expired: true } : {}),
-      trustedDevices: (active?.trust?.list() || []).map(d => ({ ...d, sync: collectionSession?.status(d.id) }))
+      trustedDevices: (active?.trust?.list() || []).map(d => ({ ...d, colors: pending(active, "pc:" + d.id), sync: collectionSession?.status(d.id) }))
     };
   }
 
@@ -465,6 +496,8 @@ function createLanStreamServer({
   function revoke(id) {
     if (!active?.trust) throw Error('请先开启加密配对');
     active.trust.revoke(id);
+    active.colors?.delete('pc:' + id);
+    active.colors?.delete('phone:' + id);
     void collectionSession?.forget(id).catch(() => {});
     for (const [socket, device] of active.authorized) if (device.id === id) socket.destroy();
     return status();
@@ -575,15 +608,21 @@ function createLanStreamServer({
     const collection = pathname === '/api/collection/sync' && permitted;
     const delta = pathname === '/api/collection/delta' && collectionSession;
     if (delta && (!device || !permitted)) return reject(res, 403, '请在电脑上允许这台手机同步曲库');
-    const post = req.method === 'POST' && (command || receive || preview || stats || collection || delta);
+    const colors = pathname === '/api/theme';
+    if (colors && !device) return reject(res, 403, '仅已配对设备可共享配色');
+    const post = req.method === 'POST' && (colors || command || receive || preview || stats || collection || delta);
     const mediaRoute = /^\/api\/(stream|cover|lyrics|manifest|download|album)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
     const playlist = /^\/api\/offline-playlists(?:\/([a-f0-9]{24}))?$/.exec(pathname);
     const read = get && (playlist || ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname));
     if (!read && !post && !(mediaRoute && (get || (req.method === 'HEAD' && mediaRoute[1] === 'stream')))) {
       return reject(res, 404, '端点不存在');
     }
-    const body = post ? await readBody(req, res, collection || delta ? 8192 : stats ? 32768 : command ? 64 : 512) : null;
+    const body = post ? await readBody(req, res, colors ? 1 : collection || delta ? 8192 : stats ? 32768 : command ? 64 : 512) : null;
     if (res.writableEnded || !valid()) return;
+    if (colors) {
+      const result = exchangeColors(session, device.id, false, body);
+      return result ? respond(res, 200, result) : reject(res, 409, '配色无效或已过期');
+    }
     if (delta) {
       const copies = body?.copies ?? [];
       if (!Array.isArray(copies) || copies.length > 20000 || !copies.every(k => typeof k === 'string' && LAN_ID.test(k))) {
@@ -638,7 +677,7 @@ function createLanStreamServer({
     if (pathname === '/pair' || pathname === '/api/info') {
       const info = {
         ok: true, schema: 'nckik-lan-link', version: 1, appVersion: text(appVersion), deviceName,
-        capabilities: ['stream', 'remote', 'handoff', ...(exportHandoff && getPlayerState ? ['handoff-preview'] : []), ...(offline ? ['offline'] : []), ...(session.details.allowStats ? ['stats'] : []), ...(permitted ? ['collection'] : []), ...(permitted && device && collectionSession ? ['collection-v2'] : [])], trackCount: tracks.size
+        capabilities: [...(device ? ['theme-v1'] : []), 'stream', 'remote', 'handoff', ...(exportHandoff && getPlayerState ? ['handoff-preview'] : []), ...(offline ? ['offline'] : []), ...(session.details.allowStats ? ['stats'] : []), ...(permitted ? ['collection'] : []), ...(permitted && device && collectionSession ? ['collection-v2'] : [])], trackCount: tracks.size
       };
       const wantsJson = req.headers.accept?.split(',').some(type => type.split(';')[0].trim() === 'application/json');
       if (pathname === '/api/info' || wantsJson) return respond(res, 200, info, { Vary: 'Accept' });
@@ -795,7 +834,7 @@ function createLanStreamServer({
     }
   }
 
-  return { start, stop, status, regenerateToken, setOffline, setTransfer, revoke, allowDevice, allowCollectionDevice, reviewCollection };
+  return { start, stop, status, theme, regenerateToken, setOffline, setTransfer, revoke, allowDevice, allowCollectionDevice, reviewCollection };
 }
 
 module.exports = { createLanStreamServer };

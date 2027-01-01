@@ -217,9 +217,16 @@
       const prev = byId.get(ev.id);
       byId.set(ev.id, prev ? mergeDuplicatePair(prev, ev) : ev);
     }
-    // 同设备、同曲目、5 秒窗口内的重复落盘事件合并，保证双端幂等。
+    // 旧记录沿用平台分组，新记录只合并来自同一安装的重复上报。
+    const origins = new Map();
+    for (const ev of byId.values()) {
+      const prefix = /^(?:and|win)_[0-9a-f]{16}_/.exec(ev.id);
+      if (prefix) origins.set(ev.id, prefix[0]);
+    }
     const sorted = [...byId.values()].sort((a, b) => {
       if (a.device !== b.device) return a.device < b.device ? -1 : 1;
+      const left = origins.get(a.id) || '', right = origins.get(b.id) || '';
+      if (left !== right) return left < right ? -1 : 1;
       if (a.trackKey !== b.trackKey) return a.trackKey < b.trackKey ? -1 : 1;
       if (a.playedAt !== b.playedAt) return a.playedAt - b.playedAt;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -227,7 +234,7 @@
     const merged = [];
     for (const ev of sorted) {
       const last = merged.length ? merged[merged.length - 1] : null;
-      if (last && last.device === ev.device && last.trackKey === ev.trackKey
+      if (last && last.device === ev.device && origins.get(last.id) === origins.get(ev.id) && last.trackKey === ev.trackKey
           && (ev.playedAt - last.playedAt) <= DUPLICATE_WINDOW_MS) {
         merged[merged.length - 1] = mergeDuplicatePair(last, ev);
       } else {
@@ -679,6 +686,26 @@
     };
   }
 
+  // 对比窗口固定为今天及此前 13 个自然日，不受看板月份影响。
+  function dailyReview(events, options) {
+    const { nowMs, tzOffsetMin } = options;
+    const today = localDateParts(nowMs, tzOffsetMin).dayIndex;
+    const days = new Map();
+    let recent = 0, previous = 0;
+    const visible = filterEvents(dedupeEvents(events), { ...options, range: 'all' });
+    for (const ev of filterEvents(visible, options)) {
+      const { dateKey } = localDateParts(ev.playedAt, tzOffsetMin);
+      if (!days.has(dateKey)) days.set(dateKey, []);
+      days.get(dateKey).push(ev);
+    }
+    for (const ev of visible) {
+      const age = today - localDateParts(ev.playedAt, tzOffsetMin).dayIndex;
+      if (age >= 0 && age < 7) recent += ev.listenedSec;
+      else if (age >= 7 && age < 14) previous += ev.listenedSec;
+    }
+    return { days, recent, previous };
+  }
+
   function formatDurationText(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));
     if (s === 0) return '0 分钟';
@@ -711,7 +738,7 @@
     daysFromCivil,
     civilFromDays,
     localDateParts,
-    filterEvents,
+    filterEvents, dailyReview,
     aggregateStats,
     formatDurationText
   };

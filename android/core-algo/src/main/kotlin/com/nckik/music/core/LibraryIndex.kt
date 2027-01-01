@@ -156,9 +156,14 @@ object LibraryIndex {
         val isHiRes = tracks.any(::isHiResTrack)
     }
     fun groupByAlbums(tracks: List<LibraryTrack>): List<Album> {
-        val order = compareBy<LibraryTrack>({ it.num("discNumber") }, { it.num("trackNumber") }).then(byTitle)
+        val order = compareBy<LibraryTrack>({ it.num("discNumber").coerceAtLeast(1.0) },
+            { it.text("trackNumber").substringBefore('/').toIntOrNull()?.takeIf { n -> n > 0 } ?: Int.MAX_VALUE }).then(byTitle)
         // 电脑副本沿用发送端的专辑标识，合辑不按单曲歌手拆分，也不与同名专辑混排。
-        return tracks.groupBy { it.text("offlineAlbum").ifBlank { null } ?: albumKey(it) }.values.map { group ->
+        return tracks.groupBy { it.text("offlineAlbum").ifBlank { null } ?: albumKey(it) }.values.flatMap { group ->
+            val years = group.map { it.text("year") }.filter(String::isNotBlank).distinct()
+            if (group.first().text("offlineAlbum").isBlank() && years.size > 1) group.groupBy { it.text("year") }.values
+            else listOf(group)
+        }.map { group ->
             val items = group.sortedWith(order)
             val first = items.first()
             val key = albumKey(first)

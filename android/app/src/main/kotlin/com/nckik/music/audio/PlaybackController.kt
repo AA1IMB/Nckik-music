@@ -130,7 +130,7 @@ class PlaybackController(
     ),
     private val lyricMatches: LyricMatchStore = LyricMatchStore(context.applicationContext.filesDir),
 ) : AutoCloseable {
-    private data class PendingQueue(val tracks: List<LocalTrack>, val index: Int, val play: Boolean, val positionMs: Long)
+    private data class PendingQueue(val tracks: List<LocalTrack>, val index: Int, val play: Boolean, val positionMs: Long, val resume: Boolean)
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -235,9 +235,9 @@ class PlaybackController(
         return current.copy(positionSec = player.currentPosition.coerceAtLeast(0) / 1000.0, isPlaying = player.isPlaying)
     }
 
-    fun setQueue(tracks: List<LocalTrack>, startIndex: Int = 0, playWhenReady: Boolean = true, positionMs: Long = C.TIME_UNSET) {
+    fun setQueue(tracks: List<LocalTrack>, startIndex: Int = 0, playWhenReady: Boolean = true, positionMs: Long = C.TIME_UNSET, resume: Boolean = false) {
         if (closed) return
-        val request = PendingQueue(tracks.toList(), startIndex, playWhenReady, positionMs)
+        val request = PendingQueue(tracks.toList(), startIndex, playWhenReady, positionMs, resume)
         val player = controller
         if (player == null) pendingQueue = request else PlaybackService.changeQueue {
             if (controller === player && !closed) submitQueue(player, request)
@@ -556,7 +556,8 @@ class PlaybackController(
             return
         }
         val index = request.index.coerceIn(request.tracks.indices)
-        val items = request.tracks.map(PlaybackService::requestItem)
+        if (request.resume && player.mediaItemCount != 0) return
+        val items = request.tracks.mapIndexed { i, track -> PlaybackService.requestItem(track, request.resume && i == index) }
         if (!request.play) player.pause()
         player.setMediaItems(items, index, request.positionMs)
         player.prepare()

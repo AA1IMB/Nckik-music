@@ -269,6 +269,14 @@ fun PlayerStageScreen(
         noteInteraction()
         viewModel.seekTo(it)
     }
+    val preview by viewModel.colorPreview.collectAsState()
+    LaunchedEffect(preview) {
+        if (preview != null) {
+            overlay = null
+            playerExpanded = true
+            pager.scrollToPage(0)
+        }
+    }
     val playerCanGoBack = playerExpanded && !overlayVisible && addingTrack == null && loginSource == null &&
         playlistDetail == null && state.importPreview == null
     BackHandler(enabled = playerCanGoBack) {
@@ -390,6 +398,28 @@ fun PlayerStageScreen(
                     viewModel.retryCurrentTrack()
                 },
             )
+        }
+    }
+
+    preview?.let { colors ->
+        val task = com.nckik.music.ui.sheets.rememberLibraryTask()
+        BackHandler { viewModel.colorPreview.value = null }
+        fun finish(apply: Boolean) = task.run {
+            try {
+                viewModel.finishPreview(colors, apply)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                viewModel.notify("连接已中断或配色已更新，请重新接收")
+            } finally {
+                viewModel.colorPreview.compareAndSet(colors, null)
+            }
+        }
+        Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).fillMaxWidth().background(tokens.panel),
+            horizontalArrangement = Arrangement.SpaceEvenly) {
+            androidx.compose.material3.TextButton(onClick = { viewModel.colorPreview.value = null }) { Text("取消预览") }
+            androidx.compose.material3.TextButton(enabled = !task.busy, onClick = { finish(false) }) { Text("拒绝") }
+            androidx.compose.material3.TextButton(enabled = !task.busy, onClick = { finish(true) }) { Text("应用配色") }
         }
     }
 

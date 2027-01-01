@@ -1,5 +1,7 @@
 package com.nckik.music.ui.sheets
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import android.graphics.Bitmap
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
@@ -134,9 +136,24 @@ fun StatsReportSheet(
     val effectiveYear = if (selectedYear in availableYears) selectedYear else availableYears.first()
     val nowMs = remember(statsStore.updatedAt) { System.currentTimeMillis() }
 
-    val (report, insights) = remember(statsStore.events, range, effectiveYear, hiddenTracks, hiddenSources, tzOffsetMin, nowMs) {
+    var device by rememberSaveable { mutableStateOf("") }
+    var selectedDay by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastDay by rememberSaveable(range, effectiveYear) { mutableStateOf<String?>(null) }
+    val origin = remember(context) { com.nckik.music.data.localStatsPrefix(context) }
+    val events = remember(statsStore.events, device, origin) {
+        when (device) {
+            "" -> statsStore.events
+            "here" -> statsStore.events.filter { it.id.startsWith(origin) }
+            else -> statsStore.events.filter { it.device == device }
+        }
+    }
+    val review = remember(events, range, effectiveYear, hiddenTracks, hiddenSources, tzOffsetMin, nowMs) {
+        ListeningStats.dailyReview(events, ListeningStats.FilterOptions(range = range, year = effectiveYear, nowMs = nowMs, tzOffsetMin = tzOffsetMin,
+            hiddenTracks = hiddenTracks, hiddenSources = hiddenSources))
+    }
+    val (report, insights) = remember(events, range, effectiveYear, hiddenTracks, hiddenSources, tzOffsetMin, nowMs) {
         ListeningStats.dashboard(
-            statsStore.events,
+            events,
             ListeningStats.FilterOptions(
                 range = range,
                 nowMs = nowMs,
@@ -206,6 +223,9 @@ fun StatsReportSheet(
                     columns = 2,
                 ) { picked -> tab = StatsSheetTab.valueOf(picked) }
 
+                GlassChoiceRow("统计设备", device, listOf("" to "全部", "here" to "本机", "windows" to "Windows",
+                    "android" to "Android", "other" to "其他"), columns = 3) { device = it }
+                if (device == "here") Text("仅含本次安装从 2.9.4 起记录的播放。旧记录可按平台查看。", style = MaterialTheme.typography.bodySmall)
                 // 时间范围切换
                 GlassChoiceRow(
                     title = "时间范围",
@@ -256,7 +276,39 @@ fun StatsReportSheet(
                 }
 
                 if (tab == StatsSheetTab.Dashboard) {
+                    val today = LocalDate.parse(ListeningStats.localDateParts(nowMs, tzOffsetMin).dateKey)
+                    val diff = review.recent - review.previous
+                    fun elapsed(n: Long) = if (n < 60) "$n 秒" else ListeningStats.formatDurationText(n)
+                    fun label(n: Long) = today.minusDays(n).toString().takeLast(5)
+                    GlassSection("近 7 天对比", "今天尚未结束") {
+                        Text("${label(6)} 至今天 · ${elapsed(review.recent)}")
+                        Text("${label(13)} 至 ${label(7)} · ${elapsed(review.previous)}")
+                        Text(if (diff == 0L) "与上周持平" else (if (diff > 0) "增加 " else "减少 ") + elapsed(kotlin.math.abs(diff)))
+                    }
+                    selectedDay?.let { date ->
+                        val day = LocalDate.parse(date)
+                        val detail = remember(review, date) {
+                            ListeningStats.dashboard(review.days[date].orEmpty(), ListeningStats.FilterOptions(nowMs = nowMs, tzOffsetMin = tzOffsetMin))
+                        }
+                        UtilitySheet(date, { lastDay = date; selectedDay = null }) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                GlassTextButton({ selectedDay = day.minusDays(1).toString() }) { Text("前一天") }
+                                GlassTextButton({ selectedDay = day.plusDays(1).toString() }, enabled = day < today) { Text("后一天") }
+                            }
+                            Text("${elapsed(detail.report.totalSec)} · ${detail.report.totalPlays} 次有效播放")
+                            detail.insights.devices.forEach { (id, sec) ->
+                                val name = when (id) { "windows" -> "Windows"; "android" -> "Android"; else -> "其他设备" }
+                                Text("$name · ${elapsed(sec)}", color = tokens.ctl)
+                            }
+                            if (detail.report.totalPlays == 0) Text("当天没有听歌记录")
+                            detail.report.topTracks.forEach { track ->
+                                Text(listOf(track.title, track.artist, "${track.plays} 次").filter { it.isNotBlank() }.joinToString(" · "))
+                            }
+                        }
+                    }
                     DashboardContent(
+                        onDay = { selectedDay = it },
+                        lastDay = lastDay,
                         insights = insights,
                         report = report,
                         rankTab = rankTab,
@@ -326,6 +378,8 @@ fun StatsReportSheet(
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun DashboardContent(
+    lastDay: String?,
+    onDay: (String) -> Unit,
     insights: ListeningStats.Insights,
     report: ListeningStats.StatsReport,
     rankTab: StatsRankTab,
@@ -410,7 +464,8 @@ private fun DashboardContent(
 
     // 12 周听歌热力图（Compose 原生 Canvas）
     GlassSection("近 12 周活跃热力图") {
-        HeatmapGridCanvas(report, Modifier.fillMaxWidth().height(126.dp))
+        HeatmapGridCanvas(report, Modifier.fillMaxWidth().height(160.dp), onDay)
+        GlassTextButton({ onDay(lastDay ?: report.heatmap.last().date) }) { Text("查看每日详情") }
     }
 
     // 跨音源足迹
@@ -593,7 +648,7 @@ private fun HourlyCurveCanvas(report: ListeningStats.StatsReport, modifier: Modi
 }
 
 @Composable
-private fun HeatmapGridCanvas(report: ListeningStats.StatsReport, modifier: Modifier = Modifier) {
+private fun HeatmapGridCanvas(report: ListeningStats.StatsReport, modifier: Modifier, onDay: (String) -> Unit) {
     val tokens = LocalNckikTheme.current
     val levels = remember(tokens.acInk, tokens.fg) {
         listOf(
@@ -604,7 +659,15 @@ private fun HeatmapGridCanvas(report: ListeningStats.StatsReport, modifier: Modi
             tokens.acInk,
         )
     }
-    Canvas(modifier) {
+    val currentDayAction by androidx.compose.runtime.rememberUpdatedState(onDay)
+    val bounds = remember(report) { mutableListOf<androidx.compose.ui.geometry.Rect>() }
+    Canvas(modifier.pointerInput(report) {
+        detectTapGestures { point ->
+            val index = bounds.indexOfFirst { it.contains(point) }
+            report.heatmap.getOrNull(index)?.let { currentDayAction(it.date) }
+        }
+    }) {
+        bounds.clear()
         val cols = 12
         val rows = 7
         val gap = 4.dp.toPx()
@@ -620,6 +683,9 @@ private fun HeatmapGridCanvas(report: ListeningStats.StatsReport, modifier: Modi
         report.heatmap.forEachIndexed { idx, item ->
             val col = idx / rows
             val row = idx % rows
+            val x = startX + col * (cell + gap)
+            val y = startY + row * (cell + gap)
+            bounds.add(androidx.compose.ui.geometry.Rect(x, y, x + cell, y + cell).inflate(gap / 2))
             drawRoundRect(
                 color = levels[item.level.coerceIn(0, 4)],
                 topLeft = Offset(startX + col * (cell + gap), startY + row * (cell + gap)),

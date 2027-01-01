@@ -52,7 +52,9 @@ internal class StreamResolver(
             ?.let { it.copy(isTrial = it.isTrial || original.isTrial) }
         if (stream != null && !stream.isTrial) return SourceResult(true, StreamSelection(stream))
 
-        if (action == UnplayableTrackAction.Fallback) {
+        // 多源结果已由用户选定版本，即使全局允许换源也只请求所选来源。
+        if (track.sourceLocked && stream != null) return SourceResult(true, StreamSelection(stream))
+        if (!track.sourceLocked && action == UnplayableTrackAction.Fallback) {
             val fallback = withTimeoutOrNull(24_000) {
                 for (candidate in findS2Fallback(original).data.orEmpty()) {
                     if (!candidate.playable || candidate.isTrial) continue
@@ -142,6 +144,7 @@ class SourceRegistry(
     }
 
     internal suspend fun neteasePerformers(songId: String) = netease.performers(songId)
+    internal suspend fun neteaseAlbum(song: OnlineTrack) = netease.albumDetails(song)
     internal suspend fun neteaseArtist(id: Long) = netease.artistDetails(id)
 
     suspend fun search(source: MusicSourceId, query: String, limit: Int = 20, purpose: String = "play"): SourceResult<List<OnlineTrack>> =

@@ -779,19 +779,26 @@ function localRows(query) {
   if (mode === 'albums' || mode === 'artists') {
     const albums = mode === 'albums';
     groups = albums ? core.groupByAlbums(hits) : core.groupByArtists(hits);
-    const key = g => albums ? JSON.stringify([g.album, g.albumArtist]) : g.artist;
+    const key = g => {
+      if (!albums) return g.artist;
+      const first = g.tracks[0];
+      const id = first.albumMid || first.albumId;
+      if (id && sourceOf(first.path || first.id) !== 'local') return JSON.stringify([sourceOf(first.path || first.id), id, g.year]);
+      return JSON.stringify(g.year ? [g.album, g.albumArtist, g.year] : [g.album, g.albumArtist]);
+    };
     detail = groups.find(g => key(g) === localView.detail);
     if (detail) {
       tracks = detail.tracks;
       button('‹ ' + (detail.album || detail.artist), () => enter(''));
       button(albums ? '播放整张专辑' : '播放全部', () => playGroup(tracks, detail.album || detail.artist));
+      if (albums && tracks[0]?.album?.trim()) button('专辑详情', () => window.PersonalMusic.showAlbum(tracks[0], tracks));
       if (albums) button('扫描专辑响度', () => startLoudnessScan('album', tracks));
       if (albums) button('批量修改专辑标签/封面', () => openTagEditor(tracks, true));
     } else if (groups.length) {
       list.classList.toggle('album-wall', albums);
       list.innerHTML = groups.map((g, i) =>
         '<button class="group-tile" data-group="' + i + '">' + thumbHTML(g.album || g.artist, trackArt(g.tracks[0]))
-        + '<span><b>' + esc(g.album || g.artist) + '</b><small>' + (albums ? esc(g.albumArtist) + ' · ' : '')
+        + '<span><b>' + esc(g.album || g.artist) + '</b><small>' + (albums ? esc(g.albumArtist) + ' · ' + (g.year ? esc(String(g.year)) + ' · ' : '') : '')
         + g.trackCount + ' 首' + (g.isHiRes ? ' <em>Hi-Res</em>' : '') + '</small></span></button>').join('');
       list.onclick = e => {
         const tile = e.target.closest('[data-group]');

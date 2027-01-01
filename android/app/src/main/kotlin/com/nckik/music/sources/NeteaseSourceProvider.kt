@@ -327,6 +327,33 @@ class NeteaseSourceProvider(
         }
     }
 
+    internal suspend fun albumDetails(song: OnlineTrack) = sourceCall {
+        val credential = cookie()
+        val id = song.albumId?.toLongOrNull()?.takeIf { it > 0 }
+            ?: details(listOf(trackId(song)), credential).firstOrNull()?.albumId?.toLongOrNull()?.takeIf { it > 0 }
+            ?: sourceFailure(SourceErrorCode.NOT_FOUND, "未找到专辑编号")
+        parseAlbum(id, get("/api/v1/album/$id", credential))
+    }
+
+    internal fun parseAlbum(id: Long, response: JsonObject): AlbumDetails {
+        val album = response.obj("album")
+        if (album.text("id").toLongOrNull() != id) sourceFailure(SourceErrorCode.NOT_FOUND, "专辑信息不匹配")
+        val songs = response.rows("songs")
+        val rows = songs.mapNotNull { row ->
+            val item = track(row) ?: return@mapNotNull null
+            if (item.albumId != null && item.albumId != id.toString()) return@mapNotNull null
+            val disc = Regex("""[0-9]+""").find(row.text("cd", "disc"))?.value?.toIntOrNull() ?: 0
+            AlbumEntry(item.copy(albumId = id.toString(), album = item.album.ifBlank { album.text("name") },
+                coverUrl = item.coverUrl ?: album.text("picUrl").coverUrl(),
+                playable = row.number("st", "status") >= 0 && row.obj("privilege").number("st") >= 0),
+                disc, row.text("no").toIntOrNull()?.takeIf { it > 0 } ?: 0)
+        }
+        if (rows.isEmpty()) sourceFailure(SourceErrorCode.NOT_FOUND, "未取得专辑曲目")
+        val total = album.text("size").toIntOrNull()?.takeIf { it >= songs.size && it > 0 }
+        return AlbumDetails(rows, total,
+            album.obj("artist").text("name"), album.number("publishTime").toLong())
+    }
+
     internal suspend fun artistDetails(id: Long) = sourceCall {
         require(id > 0)
         val response = get("/api/artist/$id", cookie())

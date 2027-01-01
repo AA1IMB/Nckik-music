@@ -272,6 +272,23 @@ class AppPreferencesStore internal constructor(private val directory: File) {
         write(LIBRARY, trackListSerializer, tracks)
     }
 
+    // 仅在应用的 noBackupFilesDir 使用这两个文件，不进入用户备份或设备同步。
+    internal fun loadResume(): ResumeQueue? = synchronized(lock) {
+        val queue = read("resume_queue.json", ResumeQueue.serializer()) ?: return@synchronized null
+        val latest = read("resume_position.json", ResumePosition.serializer())
+        queue.withPosition(latest)
+    }
+
+    internal fun saveResume(snapshot: ResumeQueue, queueChanged: Boolean) = synchronized(lock) {
+        if (queueChanged) write("resume_queue.json", ResumeQueue.serializer(), snapshot.forStorage())
+        else write("resume_position.json", ResumePosition.serializer(), snapshot.position)
+    }
+
+    internal fun clearResume() = synchronized(lock) {
+        File(directory, "resume_queue.json").delete()
+        File(directory, "resume_position.json").delete()
+    }
+
     fun loadListeningStats(): ListeningStats.StatsStore = synchronized(lock) {
         ListeningStats.normalizeStatsStore(read(LISTENING_STATS, ListeningStats.StatsStore.serializer()))
     }

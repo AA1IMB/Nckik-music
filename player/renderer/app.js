@@ -57,7 +57,7 @@
   renderWatchDirs();
   plSyncBadge();
   applyTransVisibility();               // 先按上次的选择定好译文显隐，再画歌词
-  setSource(S.settings.radioEnabled === true ? window.PersonalMusic.lastSource() : 'local');
+  setSource(window.PersonalMusic.startsRadio ? window.PersonalMusic.lastSource() : 'local');
   // 上次扫过码的话，开机就把歌单在后台取回来：等用户点开「网易云」时已经是现成的
   updateNeNote().then(() => { if (S.ne.loggedIn) neEnsureHome(); }).catch(() => {});
   setAccent(NEUTRAL, false);

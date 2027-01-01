@@ -3,6 +3,8 @@ package com.nckik.music.audio
 import com.nckik.music.core.Peq
 import com.nckik.music.core.DeviceProfiles
 import com.nckik.music.data.AppSettingsState
+import com.nckik.music.data.ResumePosition
+import com.nckik.music.data.ResumeQueue
 import kotlin.math.roundToInt
 import com.nckik.music.core.PeqConfig
 import com.nckik.music.core.EffectivePeq
@@ -371,6 +373,54 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private val resumeWrites = Channel<ResumeQueue?>(Channel.CONFLATED)
+    private var resumeRevision = ""
+    private var resumeEntry: Long? = null
+    private var radioQueue = false
+    private var lastResume: ResumePosition? = null
+
+    private fun checkpoint() {
+        val track = currentTrack() ?: return
+        if (radioQueue || player.playerError != null || resumeRevision.isEmpty()) return
+        if (resumeEntry == track.queueEntryId && player.playbackState != Player.STATE_READY) return
+        val index = player.currentMediaItemIndex
+        val tracks = queueState.value
+        if (tracks.getOrNull(index)?.queueEntryId != track.queueEntryId) return
+        val point = ResumePosition(resumeRevision, index, track.id, player.currentPosition.coerceAtLeast(0), playMode(player))
+        if (point == lastResume) return
+        lastResume = point
+        resumeWrites.trySend(ResumeQueue(tracks, point))
+    }
+
+    private fun startCheckpoints() {
+        val disk = AppPreferencesStore(noBackupFilesDir)
+        // 服务退出时关闭通道，让最后一次写入在后台完成，不阻塞音频线程。
+        CoroutineScope(Dispatchers.IO).launch {
+            var written = ""
+            for (snapshot in resumeWrites) {
+                try {
+                    if (snapshot == null) {
+                        disk.clearResume()
+                        written = ""
+                    } else {
+                        disk.saveResume(snapshot, written != snapshot.position.revision)
+                        written = snapshot.position.revision
+                    }
+                } catch (error: IOException) {
+                    android.util.Log.w("PlaybackService", "保存续听位置失败", error)
+                } catch (error: kotlinx.serialization.SerializationException) {
+                    android.util.Log.w("PlaybackService", "续听队列包含无效数据", error)
+                }
+            }
+        }
+        scope.launch {
+            while (isActive) {
+                delay(5_000L)
+                if (player.isPlaying) checkpoint()
+            }
+        }
+    }
+
     private val historyWrites = Channel<LocalTrack>(Channel.UNLIMITED)
     private var recordedTrack: LocalTrack? = null
     private class StatsSession(
@@ -588,6 +638,11 @@ class PlaybackService : MediaSessionService() {
                     skipGuard.reset()
                     errorDetailState.value = null
                 }
+                if (player.playbackState == Player.STATE_READY) resumeEntry = null
+                if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
+                        Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) checkpoint()
                 syncDesktopPlayback(events.contains(Player.EVENT_MEDIA_METADATA_CHANGED))
                 updateArtwork()
                 updateWidget()
@@ -616,6 +671,9 @@ class PlaybackService : MediaSessionService() {
                 queueState.value = items.map { item ->
                     checkNotNull(item.localConfiguration?.tag as? LocalTrack)
                 }
+                if (items.isEmpty() && resumeRevision.isNotEmpty() && !radioQueue) resumeWrites.trySend(null)
+                radioQueue = queueState.value.any { it.radioItem }
+                resumeRevision = if (items.isEmpty() || radioQueue) "" else java.util.UUID.randomUUID().toString()
                 queuedArtworkTracks = items.associate { item ->
                     checkNotNull(item.mediaMetadata.artworkUri) to checkNotNull(item.localConfiguration?.tag as? LocalTrack)
                 }
@@ -656,6 +714,11 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayerError(error: PlaybackException) {
                 val root = error.cause
                 val track = currentTrack()
+                if (resumeEntry != null && resumeEntry == track?.queueEntryId) {
+                    player.pause()
+                    errorDetailState.value = "无法续听，已保留进度。请检查文件、网络或登录状态后重试"
+                    return
+                }
                 if (track?.isOnline == true) {
                     val resolution = generateSequence(root) { it.cause }.filterIsInstance<StreamResolutionException>().firstOrNull()
                     if ((track.radioItem || unplayableAction == UnplayableTrackAction.Skip) &&
@@ -712,6 +775,7 @@ class PlaybackService : MediaSessionService() {
             .setCallback(SessionCallback())
             .build()
         activeService = this
+        startCheckpoints()
         refreshButtons()
         scope.launch {
             userListsRevision.collect {
@@ -1041,12 +1105,15 @@ class PlaybackService : MediaSessionService() {
     private class StreamResolutionException(message: String) : IOException(message)
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        checkpoint()
         val active = gapJob != null ||
             (player.playWhenReady && (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY))
         if (!active) pauseAllPlayersAndStopSelf()
     }
 
     override fun onDestroy() {
+        checkpoint()
+        resumeWrites.close()
         timer.cancel()
         sceneSettings.value = null
         setLoop()
@@ -1142,6 +1209,8 @@ class PlaybackService : MediaSessionService() {
         statsWrites.trySend(event)
     }
 
+    private val statsOrigin by lazy { com.nckik.music.data.localStatsPrefix(this) }
+
     private fun startOrResumeStatsSession() {
         val track = currentTrack() ?: return
         val existing = statsSession
@@ -1150,7 +1219,7 @@ class PlaybackService : MediaSessionService() {
         }
         val active = statsSession ?: run {
             val startedAt = System.currentTimeMillis()
-            val id = "and_${startedAt}_${ListeningStats.fnv1a32(track.id)}"
+            val id = "${statsOrigin}${startedAt}_${ListeningStats.fnv1a32(track.id)}"
             StatsSession(
                 eventId = id,
                 track = track,
@@ -1453,6 +1522,7 @@ class PlaybackService : MediaSessionService() {
                 val items = mediaItems.map { item ->
                     val raw = requireNotNull(item.requestMetadata.extras?.getString(TRACK_EXTRA))
                     val track = Json.decodeFromString(LocalTrack.serializer(), raw).copy(queueEntryId = ++nextQueueEntryId)
+                    if (item.requestMetadata.extras?.getBoolean("resumeEntry") == true) resumeEntry = track.queueEntryId
                     val uri = if (track.isOnline) {
                         Uri.parse("$ONLINE_SCHEME://${Uri.encode(track.id)}").buildUpon()
                             .appendQueryParameter("item", (++nextStreamId).toString()).build()
@@ -1794,9 +1864,14 @@ class PlaybackService : MediaSessionService() {
             return true
         }
 
-        internal fun requestItem(track: LocalTrack): MediaItem = MediaItem.Builder()
+        internal fun checkpointNow() { activeService?.checkpoint() }
+
+        internal fun requestItem(track: LocalTrack): MediaItem = requestItem(track, false)
+
+        internal fun requestItem(track: LocalTrack, resume: Boolean): MediaItem = MediaItem.Builder()
             .setMediaId(track.id)
             .setRequestMetadata(MediaItem.RequestMetadata.Builder().setExtras(Bundle().apply {
+                if (resume) putBoolean("resumeEntry", true)
                 putString(TRACK_EXTRA, Json.encodeToString(LocalTrack.serializer(), track))
             }).build())
             .build()

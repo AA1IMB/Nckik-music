@@ -361,14 +361,27 @@ function createNeteaseApi(deps = {}) {
     const j = await getJSON('/api/v1/album/' + aid);
     const al = j.album || {};
     const songs = Array.isArray(j.songs) ? j.songs : [];
+    if (Number(al.id) !== aid) throw new NeError('专辑信息不匹配', 'NE_BAD_ID');
     if (!songs.length && !al.name) throw new NeError('专辑不存在或已下架', 'NE_NO_ALBUM');
     return {
       id: aid,
       kind: 'album',
       name: deent(al.name) || '专辑',
       coverUrl: coverUrl(al.picUrl, 500),
-      count: songs.length,
-      tracks: songs.map(s => mapSong(s, { albumName: al.name, albumCover: al.picUrl, albumId: aid })).filter(Boolean)
+      count: Math.max(songs.length, num(al.size)),
+      // 只有平台声明的总量能证明曲目已经取齐。
+      total: Number.isSafeInteger(Number(al.size)) && Number(al.size) >= songs.length && Number(al.size) > 0
+        ? Number(al.size) : null,
+      artist: deent(al.artist?.name),
+      published: num(al.publishTime),
+      tracks: songs.map(s => {
+        const item = mapSong(s, { albumName: al.name, albumCover: al.picUrl, albumId: aid });
+        if (!item || Number(item.albumId) !== aid) return null;
+        item.discNumber = Number(String(s.cd || s.disc || '').match(/[0-9]+/)?.[0]) || 0;
+        item.trackNumber = num(s.no);
+        if (Number(s.st ?? s.status) < 0 || Number(s.privilege?.st) < 0) item.playable = false;
+        return item;
+      }).filter(Boolean)
     };
   }
 

@@ -389,6 +389,9 @@ object LocalLibraryScanner {
             fun tag(key: Int) = cleanMetadata(m.extractMetadata(key))
             fallback.copy(
                 year = tag(MediaMetadataRetriever.METADATA_KEY_YEAR),
+                albumArtist = tag(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
+                discNumber = tag(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+                    .substringBefore('/').trim().toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 trackNumber = tag(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER),
                 sampleRate = if (fallback.sampleRate == 0 && Build.VERSION.SDK_INT >= 31)
                     tag(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE).toIntOrNull() ?: 0 else fallback.sampleRate,

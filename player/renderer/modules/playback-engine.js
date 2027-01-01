@@ -7,6 +7,8 @@
  * 被当成"无法播放"弹出来（连点下一首时必现）。
  */
 let loadSeq = 0;
+// 续听没有成功前不让加载中的零位置覆盖已保存的断点。
+let startupResume = null;
 let pendingQueueIndex = -1, pendingQueueItem = null;
 let pendingQueueId = '';
 let switchingStream = false;  // 提交游标后，旧音频仍可能在新地址返回前发出结束或错误事件
@@ -604,11 +606,12 @@ async function handleExclusivePower(event) {
 
 async function playAt(qi, opts = {}) {
   window.PersonalMusic?.cancelStart();
-  if (window.PersonalMusic?.active) opts = { ...opts, ignoreFallback: true };
+  if (window.PersonalMusic?.active || S.q[qi]?.item?.sourceLocked) opts = { ...opts, ignoreFallback: true };
   if (!Number.isInteger(qi) || qi < 0 || qi >= S.q.length) return;
   cancelCrossfade();
   cancelOutputRecovery();
   const seq = ++loadSeq;
+  startupResume = opts.startup ? { seq, autoplay: opts.autoplay } : null;
   if (opts.resumeOutput) opts.resumeOutput.loading = seq;
   pendingQueueIndex = qi;
   pendingQueueItem = S.q[qi].item;
@@ -631,7 +634,8 @@ async function playAt(qi, opts = {}) {
 
 async function loadQueueTrack(qi, opts, seq) {
   const k = qTrack(qi);
-  if (!k) return opts.resumeOutput ? undefined : skipDead(qi, opts);
+  if (!k) return opts.startup ? toast('上次的歌曲不可用，请检查文件后重试')
+    : opts.resumeOutput ? undefined : skipDead(qi, opts);
   const autoplay = opts.autoplay !== false;
   const originalPath = k.path;
   const origId = favoriteId(originalPath);
@@ -670,7 +674,7 @@ async function loadQueueTrack(qi, opts, seq) {
     qi = pendingQueueIndex;
     if (isCue && !mergeCueDetail(k, localDetail)) {
       toast(`无法播放：${k.title}（CUE 分轨或关联音频不可用）`);
-      if (!opts.resumeOutput) skipFailedPreflight(qi, opts);
+      if (!opts.startup && !opts.resumeOutput) skipFailedPreflight(qi, opts);
       return;
     }
     mergeTrackRg(k, localDetail);
@@ -698,7 +702,7 @@ async function loadQueueTrack(qi, opts, seq) {
     if (S.settings.playMode === 'shuffle') markShufFail(k.path);
     toast(`无法播放：${k.title}（${opts._fbMemoryFailed ? '已记住的换源失效，原源' : ''}${reason}）`, 3600);
     if (S.i === qi) paintMeta();
-    if (!opts.resumeOutput && code !== 'E_AUTH_REQUIRED') skipFailedPreflight(qi, opts);
+    if (!opts.startup && !opts.resumeOutput && code !== 'E_AUTH_REQUIRED') skipFailedPreflight(qi, opts);
     return;
   }
 
@@ -823,6 +827,7 @@ async function loadQueueTrack(qi, opts, seq) {
       switchingStream = false;
       usedExcl = true;
       S.excl.active = true;
+      if (opts.startup && startupResume?.seq === seq) startupResume = null;
       S.excl.playing = !resume && !!autoplay;
       S.excl.queuedKey = '';
       S.excl.queuedIndex = -1;
@@ -898,8 +903,8 @@ async function loadQueueTrack(qi, opts, seq) {
         updateLyric();
       };
       // 元数据就绪前写入默认起点，避免音频就绪时短暂从整轨开头出声。
-      if (cue && audio.readyState < 1) {
-        try { audio.currentTime = cue.start + Math.min(seekTo, cue.dur); } catch {}
+      if (audio.readyState < 1) {
+        try { audio.currentTime = cue ? cue.start + Math.min(seekTo, cue.dur) : seekTo; } catch {}
       }
       if (audio.readyState >= 1) apply();
       else audio.addEventListener('loadedmetadata', apply, { once: true });
@@ -922,6 +927,7 @@ async function loadQueueTrack(qi, opts, seq) {
          * 不这么做的话就一直停在「正在加载封面…」，用户只能重启软件。 */
         if (recoverFallbackStream(k)) return;
         audio.pause();
+        if (opts.startup) { toast('续听超时，已保留进度，请重试'); return; }
         toast(`加载超时，已跳过：${k.title || '该曲目'}`);
         if (S.q.length > 1 && errStreak < 3) {
           errStreak++;
@@ -1483,6 +1489,18 @@ function togglePlay() {
   window.PersonalMusic?.cancelStart();
   cancelCrossfade();
   if (!S.q.length) { toast(S.settings.playlist.length ? '曲库中找不到这些歌曲，请重新导入' : '播放列表为空，请先添加歌曲'); return; }
+  if (startupResume && !S.playing) {
+    const cancel = startupResume.autoplay && (switchingStream || (!audio.paused && !audio.error));
+    if (cancel) {
+      ++loadSeq;
+      clearPendingQueue();
+      switchingStream = false;
+      audio.pause();
+      startupResume.autoplay = false;
+      toast('已取消自动播放');
+    } else void restorePos(true);
+    return;
+  }
   if (S.i < 0) { playAt(0); return; }
   if (S.excl && S.excl.active) {
     if (S.playing || exclusivePlayPending()) {
@@ -1686,7 +1704,7 @@ function syncModeBtn() {
 /* 播放位置：只记「哪首 + 到哪秒」，5 秒节流，暂停和关窗时补一次。 */
 let posClock = 0;
 function persistPos(force, writeSettings = true) {
-  if (window.PersonalMusic?.active) return;
+  if (window.PersonalMusic?.active || startupResume) return;
   const k = curTrack();
   if (!k) {
     S.settings.playPos = null;
@@ -1704,15 +1722,19 @@ function persistPos(force, writeSettings = true) {
   if (force && writeSettings) saveSettings();
 }
 
-/* 启动时把播放头摆到上次的位置，但不出声：自动播放会跟用户的预期打架，
- * 也容易和系统媒体控件抢焦点。 */
-function restorePos() {
+// 仅显式冷启动允许出声。旧记录缺少下标时再按曲目标识查找。
+function restorePos(autoplay = false) {
   if (!S.q.length) { S.i = -1; return; }
   const pos = S.settings.playPos;
-  let qi = pos?.id && Number.isInteger(pos.index) && S.q[pos.index]?.id === pos.id ? pos.index : pos?.id ? queueIndexOf(pos.id) : -1;
-  const seekTo = qi >= 0 ? (Number(pos.t) || 0) : 0;
-  if (qi < 0) qi = 0;
-  return playAt(qi, { autoplay: false, seekTo });
+  if (!pos?.id) return;
+  const qi = Number.isInteger(pos.index) && S.q[pos.index]?.id === pos.id ? pos.index : queueIndexOf(pos.id);
+  if (qi < 0 || !qTrack(qi)) {
+    startupResume = { seq: loadSeq, autoplay: false };
+    toast('上次的歌曲不可用，请检查曲库后重试');
+    return;
+  }
+  const seekTo = Number.isFinite(Number(pos.t)) ? Math.max(0, Number(pos.t)) : 0;
+  return playAt(qi, { autoplay, seekTo, startup: true });
 }
 
 function seek(delta) {
@@ -1727,6 +1749,7 @@ function seek(delta) {
 /* 列表空了 / 全部失效：停下来并把界面摆回「没有曲目」的样子，
  * 但不能只 pause —— src 还指着旧文件，点播放会又响起来。 */
 function stopPlayback() {
+  startupResume = null;
   window.Practice?.reset();
   cancelCrossfade();
   ++loadSeq;                              // 丢掉还在路上的加载

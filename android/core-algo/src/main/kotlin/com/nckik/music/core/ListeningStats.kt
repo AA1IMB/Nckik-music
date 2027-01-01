@@ -363,6 +363,8 @@ object ListeningStats {
         )
     }
 
+    private val installationPrefix = Regex("^(?:and|win)_[0-9a-f]{16}_")
+
     fun dedupeEvents(list: Iterable<PlayEvent>, maxEvents: Int = MAX_EVENTS): List<PlayEvent> {
         val byId = LinkedHashMap<String, PlayEvent>()
         for (raw in list) {
@@ -371,13 +373,15 @@ object ListeningStats {
             byId[ev.id] = if (prev != null) mergeDuplicatePair(prev, ev) else ev
         }
         if (byId.isEmpty()) return emptyList()
+        // 相同系统平台可能有多台设备，五秒内的同曲播放只在同一安装内合并。
+        val origins = byId.keys.associateWith { installationPrefix.find(it)?.value.orEmpty() }
         val sorted = byId.values.sortedWith(
-            compareBy<PlayEvent>({ it.device }, { it.trackKey }, { it.playedAt }, { it.id }),
+            compareBy<PlayEvent>({ it.device }, { origins[it.id] }, { it.trackKey }, { it.playedAt }, { it.id }),
         )
         val merged = ArrayList<PlayEvent>(sorted.size)
         for (ev in sorted) {
             val last = merged.lastOrNull()
-            if (last != null && last.device == ev.device && last.trackKey == ev.trackKey &&
+            if (last != null && last.device == ev.device && origins[last.id] == origins[ev.id] && last.trackKey == ev.trackKey &&
                 (ev.playedAt - last.playedAt) <= DUPLICATE_WINDOW_MS
             ) {
                 merged[merged.lastIndex] = mergeDuplicatePair(last, ev)
@@ -614,6 +618,24 @@ object ListeningStats {
     )
 
     data class Insights(val devices: Map<String, Long>, val peakDate: String?, val peakSec: Long)
+    data class DailyReview(val days: Map<String, List<PlayEvent>>, val recent: Long, val previous: Long)
+
+    fun dailyReview(events: List<PlayEvent>, options: FilterOptions): DailyReview {
+        val today = localDateParts(options.nowMs, options.tzOffsetMin).dayIndex
+        var recent = 0L
+        var previous = 0L
+        val visible = filterEvents(dedupeEvents(events), options.copy(range = "all"))
+        val days = filterEvents(visible, options).groupBy { localDateParts(it.playedAt, options.tzOffsetMin).dateKey }
+        visible.forEach {
+            val parts = localDateParts(it.playedAt, options.tzOffsetMin)
+            when (today - parts.dayIndex) {
+                in 0L..6L -> recent += it.listenedSec
+                in 7L..13L -> previous += it.listenedSec
+            }
+        }
+        return DailyReview(days, recent, previous)
+    }
+
     data class Dashboard(val report: StatsReport, val insights: Insights)
 
     fun aggregateStats(rawEvents: Iterable<PlayEvent>, options: FilterOptions = FilterOptions()): StatsReport =

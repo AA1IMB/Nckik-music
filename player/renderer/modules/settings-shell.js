@@ -1233,9 +1233,19 @@ function bind() {
     S.playing = false; syncPlayIcon(); stopFrame(); renderFrameOnce();
   });
   onTransport('seeking', () => setHistoryPosition(false, null));
-  onTransport('seeked', () => setHistoryPosition(false, pbTime()));
+  onTransport('loadedmetadata', () => {
+    if (startupResume?.seq === loadSeq && !startupResume.autoplay && !S.settings.playPos?.t) startupResume = null;
+  });
+  onTransport('seeked', () => {
+    setHistoryPosition(false, pbTime());
+    if (!switchingStream && !S.excl.active) {
+      startupResume = null;
+      persistPos(true, false);
+    }
+  });
   onTransport('waiting', () => { clock.stalled = true; });
   onTransport('playing', () => {
+    startupResume = null;
     clock.stalled = false;
     errStreak = 0;
     S.playing = true;
@@ -1353,6 +1363,12 @@ function bind() {
   onTransport('error', () => {
     if (!audio.src || switchingStream || S.excl.active) return;
     stopRhythm();
+    if (startupResume) {
+      S.playing = false;
+      syncPlayIcon();
+      toast('无法续听上次的歌曲，已保留进度，请重试');
+      return;
+    }
     const k = curTrack();
     if (recoverFallbackStream(k)) return;
     const name = (k && k.title) || '该曲目';

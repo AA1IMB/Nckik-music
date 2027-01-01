@@ -162,7 +162,9 @@ class MainActivity : ComponentActivity() {
             }
             val rhythmFrame = remember { { collected.value.rhythmFrame } }
             val customFontFamily by viewModel.customFontFamily.collectAsState()
-            NckikTheme(state.settings, state.playback.coverAccent, customFontFamily = customFontFamily) {
+            val preview by viewModel.colorPreview.collectAsState()
+            val display = preview?.let { state.settings.copy(customTheme = it.applyTo(state.settings.customTheme)) } ?: state.settings
+            NckikTheme(display, state.playback.coverAccent, customFontFamily = customFontFamily) {
                 PlayerStageScreen(state, rhythmFrame, viewModel, actions)
                 state.importPreview?.let { message ->
                     GlassDialog(
@@ -194,6 +196,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        com.nckik.music.audio.PlaybackService.checkpointNow()
         viewModel.setUiVisible(false)
         super.onStop()
     }

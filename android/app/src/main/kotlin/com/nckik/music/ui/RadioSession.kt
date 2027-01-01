@@ -156,23 +156,48 @@ internal class RadioSession(
         return "$source:${state.accounts.profiles[source]?.updatedAtMs}"
     }
 
+    private val resumeStore = AppPreferencesStore(vm.getApplication<android.app.Application>().noBackupFilesDir)
+    private var launchQueue: PlaybackUiState? = null
+
+    private fun restoreLaunchQueue(play: Boolean) {
+        val original = launchQueue ?: return
+        launchQueue = null
+        if (playback.state.value.queue.isNotEmpty()) return
+        playback.setPlayMode(original.playMode)
+        playback.setQueue(original.queue, original.currentIndex, play,
+            (original.positionSec * 1000).toLong(), resume = true)
+    }
+
     fun launchFromHome() {
         startup = scope.launch {
             val ready = withTimeoutOrNull(15000) {
                 vm.uiState.first { !it.loading && it.playback.isConnected }
             } ?: return@launch
-            if (!ready.settings.radioEnabled || ready.playback.queue.isNotEmpty()) return@launch
+            if (ready.playback.queue.isNotEmpty()) return@launch
+            val snapshot = withContext(Dispatchers.IO) { resumeStore.loadResume() }
+            if (playback.state.value.queue.isNotEmpty()) return@launch
+            val settings = vm.uiState.value.settings
+            launchQueue = snapshot?.let {
+                val point = it.position
+                PlaybackUiState(queue = it.tracks, currentIndex = point.index, currentTrack = it.tracks[point.index],
+                    playMode = point.playMode, positionSec = point.positionMs / 1000.0)
+            }
+            if (!settings.startupAutoplay || !settings.radioEnabled) {
+                restoreLaunchQueue(settings.startupAutoplay)
+                return@launch
+            }
             if (identity(ready).startsWith("local:") && ready.tracks.isEmpty()) {
                 withTimeoutOrNull(4000) { vm.uiState.first { it.tracks.isNotEmpty() } }
             }
-            if (playback.state.value.queue.isEmpty()) start()
+            startup = null
+            val latest = vm.uiState.value.settings
+            if (!latest.startupAutoplay || !latest.radioEnabled) restoreLaunchQueue(false)
+            else if (playback.state.value.queue.isEmpty()) start(automatic = true) else launchQueue = null
         }
     }
 
-    fun settingsChanged(enabled: Boolean) {
-        if (!enabled && !vm.uiState.value.loading) {
-            if (active.value) restore() else cancelStart()
-        } else if (key.isNotEmpty() && identity(vm.uiState.value) != key) {
+    fun settingsChanged() {
+        if (key.isNotEmpty() && identity(vm.uiState.value) != key) {
             val retry = starting.value
             request?.cancel()
             cancelStart()
@@ -194,6 +219,7 @@ internal class RadioSession(
     }
 
     fun cancelStart() {
+        launchQueue = null
         startup?.cancel()
         startup = null
         if (starting.value) request?.cancel()
@@ -233,11 +259,12 @@ internal class RadioSession(
         if (skipped.size > 20) skipped.removeFirst()
     }
 
-    fun start() {
-        if (active.value || starting.value || !vm.uiState.value.settings.radioEnabled) return
+    fun start(automatic: Boolean = false) {
+        if (active.value || starting.value) return
+        startup?.cancel()
         startup = null
         unavailable.clear()
-        fetch(true)
+        fetch(true, automatic)
     }
 
     fun onPlayback(state: PlaybackUiState) {
@@ -265,7 +292,7 @@ internal class RadioSession(
         fetch(false)
     }
 
-    private fun fetch(initial: Boolean) {
+    private fun fetch(initial: Boolean, automatic: Boolean = false) {
         request?.cancel()
         val state = vm.uiState.value
         val before = playback.state.value
@@ -284,7 +311,10 @@ internal class RadioSession(
                     } else online(source, state, before, skipIds, initial)
                 }
                 ensureActive()
-                if (identity(vm.uiState.value) != sourceKey || !vm.uiState.value.settings.radioEnabled) return@launch
+                val latest = vm.uiState.value
+                // 手动电台不受启动开关影响。自动选曲等待期间若用户改变主意，不再起播。
+                if (automatic && (!latest.settings.startupAutoplay || !latest.settings.radioEnabled)) return@launch
+                if (identity(latest) != sourceKey) return@launch
                 val now = playback.state.value
                 if (initial && (now.queue != before.queue || now.currentIndex != before.currentIndex ||
                         now.playWhenReady != before.playWhenReady)) return@launch
@@ -302,12 +332,14 @@ internal class RadioSession(
                     return@launch
                 }
                 if (initial) {
-                    saved = now.copy(cover = null, lyrics = emptyList())
+                    com.nckik.music.audio.PlaybackService.checkpointNow()
+                    saved = launchQueue ?: now.copy(cover = null, lyrics = emptyList())
+                    launchQueue = null
                     startupRefill = source != MusicSourceId.LOCAL && picked.size < RADIO_BATCH_SIZE
                     expected = picked.first().id
                     active.value = true
-                    playback.setPlayMode("seq")
                     playback.setQueue(picked)
+                    playback.setPlayMode("seq")
                 } else if (active.value) {
                     if (playback.insertTracks(picked)) playback.trimRadioHistory()
                 }
@@ -322,6 +354,7 @@ internal class RadioSession(
                     starting.value = false
                     request = null
                     if (initial && active.value) onPlayback(playback.state.value)
+                    else if (initial) restoreLaunchQueue(false)
                 }
             }
         }

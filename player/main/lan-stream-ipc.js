@@ -119,7 +119,7 @@ function registerLanStreamIpc(ctx) {
     interfaces: () => listLanInterfaces(), start: ({ host, secure, allowOffline, allowStats, allowCollection, rateMiB, sharePlaylists }) =>
       server.start({ host, secure, allowOffline, allowStats, allowCollection, rateMiB, sharePlaylists }),
     setTransfer: server.setTransfer, allowCollectionDevice: server.allowCollectionDevice,
-    reviewCollection: server.reviewCollection,
+    theme: server.theme, reviewCollection: server.reviewCollection,
     stop, status: server.status, regenerate: server.regenerateToken, setOffline: server.setOffline, revoke: server.revoke, allowDevice: server.allowDevice
   };
   for (const [name, fn] of Object.entries(actions)) {

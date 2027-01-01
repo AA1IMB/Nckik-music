@@ -4,6 +4,8 @@ import com.nckik.music.storage.AccountProfile
 import com.nckik.music.storage.MusicSourceId
 import kotlinx.serialization.Serializable
 
+internal data class AlbumEntry(val song: OnlineTrack, val disc: Int, val number: Int)
+internal data class AlbumDetails(val entries: List<AlbumEntry>, val total: Int?, val artist: String, val published: Long)
 internal data class ArtistIdentity(val name: String, val id: Long? = null)
 internal data class ArtistDetails(val avatar: String?, val hotSongs: List<OnlineTrack>)
 

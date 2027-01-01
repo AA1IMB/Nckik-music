@@ -72,9 +72,30 @@ function statsAvailableYears(events) {
   return [...years].sort((a, b) => b - a);
 }
 
+// 仅使用本次安装生成的随机标记，避免将机器名或硬件编号写入同步记录。
+let localStatsPrefix;
+function statsOrigin() {
+  if (!localStatsPrefix) {
+    const key = 'statsOrigin294';
+    let id;
+    try { id = localStorage.getItem(key); } catch {}
+    if (!/^[a-f0-9]{16}$/.test(id || '')) {
+      id = crypto.randomUUID().replaceAll('-', '').slice(0, 16);
+      try { localStorage.setItem(key, id); } catch {}
+    }
+    localStatsPrefix = 'win_' + id + '_';
+  }
+  return localStatsPrefix;
+}
+
+function deviceEvents(events) {
+  if (statsUi.device === 'here') return events.filter(ev => ev.id.startsWith(statsOrigin()));
+  return statsUi.device ? events.filter(ev => ev.device === statsUi.device) : events;
+}
+
 function buildStatsReport(overrides = {}) {
   const store = currentStatsStore();
-  return statsCore.aggregateStats(store.events, {
+  return statsCore.aggregateStats(deviceEvents(store.events), {
     range: overrides.range ?? statsUi.range,
     year: overrides.year ?? statsUi.year,
     nowMs: Date.now(),
@@ -189,7 +210,7 @@ function startStatsSession(track) {
   const keyHash = statsCore.fnv1a32(String(track.path || track.title || ''));
   statsSession = {
     track,
-    eventId: `win_${startedAt}_${keyHash}`,
+    eventId: `${statsOrigin()}${startedAt}_${keyHash}`,
     startedAt,
     listenedSec: 0,
     durationSec: Number(track.duration) || 0,
@@ -1045,9 +1066,48 @@ function renderStatsModal() {
 
   if (statsUi.mode === 'dashboard') {
     renderDashboardPane(report);
+    renderDailyReview();
   } else {
     renderCardPane(report);
   }
+}
+
+function shiftStatsDate(date, delta) {
+  return new Date(Date.parse(date + 'T00:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
+}
+
+function renderDailyReview() {
+  const nowMs = Date.now(), tzOffsetMin = statsTzOffsetMin();
+  const today = statsCore.localDateParts(nowMs, tzOffsetMin).dateKey;
+  const review = statsCore.dailyReview(deviceEvents(currentStatsStore().events), {
+    nowMs, tzOffsetMin, range: statsUi.range, year: statsUi.year, hiddenTracks: [...statsUi.hiddenTracks], hiddenSources: [...statsUi.hiddenSources]
+  });
+  statsUi.review = review;
+  const diff = review.recent - review.previous;
+  const span = n => shiftStatsDate(today, n).slice(5);
+  const fmt = s => s < 60 ? s + ' 秒' : statsCore.formatDurationText(s);
+  $('#statsCompare').textContent = '近 7 天（' + span(-6) + ' 至今天，今日未结束）' + fmt(review.recent) +
+    ' · 前 7 天（' + span(-13) + ' 至 ' + span(-7) + '）' + fmt(review.previous) +
+    ' · ' + (diff ? (diff > 0 ? '增加 ' : '减少 ') + fmt(Math.abs(diff)) : '持平');
+  if (statsUi.day) showStatsDay(statsUi.day, false);
+}
+
+function showStatsDay(date, focus = true) {
+  const box = $('#statsDay');
+  const nowMs = Date.now(), tzOffsetMin = statsTzOffsetMin();
+  const today = statsCore.localDateParts(nowMs, tzOffsetMin).dateKey;
+  if (date > today) return;
+  statsUi.day = date;
+  box.hidden = false;
+  $('#dayTitle').textContent = date;
+  $('#dayNext').disabled = date >= today;
+  const day = statsCore.aggregateStats(statsUi.review.days.get(date) || [], { nowMs, tzOffsetMin, includeInsights: true });
+  const names = {windows:'Windows',android:'Android',other:'其他设备'};
+  const elapsed = sec => sec < 60 ? sec + ' 秒' : statsCore.formatDurationText(sec);
+  const devices = Object.entries(day.insights.devices).map(([id, sec]) => names[id] + ' ' + elapsed(sec));
+  $('#dayRows').innerHTML = '<p>' + [elapsed(day.totalSec), day.totalPlays + ' 次有效播放', ...devices].join(' · ') + '</p>' +
+    (day.topTracks.map(t => `<div class="stats-rank-row"><span class="stats-rank-main">${esc([t.title, t.artist].filter(Boolean).join(" · "))}</span><span>${t.plays} 次</span></div>`).join('') || '当天没有听歌记录');
+  if (focus) { box.scrollIntoView({block:'nearest'}); box.focus({preventScroll:true}); }
 }
 
 function renderPrivacyPanel() {
@@ -1297,6 +1357,26 @@ function bindStatsUi() {
   const heatCanvas = $('#statsHeatCanvas');
   const heatTip = $('#statsHeatTip');
   if (heatCanvas && heatTip) {
+    $('#statsDevice').onchange = e => { statsUi.device = e.target.value; renderStatsModal(); };
+    heatCanvas.tabIndex = 0;
+    heatCanvas.onclick = e => {
+      const r = heatCanvas.getBoundingClientRect();
+      const hit = statsUi.heatCells.find(c => Math.abs(e.clientX - r.left - c.x - c.size/2) <= c.size/2 + 2 &&
+        Math.abs(e.clientY - r.top - c.y - c.size/2) <= c.size/2 + 2);
+      if (hit) showStatsDay(hit.cell.date);
+    };
+    heatCanvas.onkeydown = e => {
+      const date = statsUi.day || statsUi.heatCells.at(-1)?.cell.date;
+      if (e.key === 'Enter' && date) showStatsDay(date);
+    };
+    $('#dayClose').onclick = () => { $('#statsDay').hidden = true; statsUi.day = null; heatCanvas.focus(); };
+    $('#dayPrev').onclick = () => showStatsDay(shiftStatsDate(statsUi.day, -1));
+    $('#dayNext').onclick = () => showStatsDay(shiftStatsDate(statsUi.day, 1));
+    $('#statsDay').onkeydown = e => {
+      if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+      e.preventDefault(); e.stopPropagation();
+      showStatsDay(shiftStatsDate(statsUi.day, e.key === 'ArrowLeft' ? -1 : 1));
+    };
     heatCanvas.addEventListener('mousemove', e => {
       const r = heatCanvas.getBoundingClientRect();
       const x = e.clientX - r.left;
@@ -1304,9 +1384,9 @@ function bindStatsUi() {
       const hit = statsUi.heatCells.find(c => x >= c.x && x <= c.x + c.size && y >= c.y && y <= c.y + c.size);
       heatTip.textContent = hit
         ? `${hit.cell.date} · ${hit.cell.plays} 次 · ${statsCore.formatDurationText(hit.cell.sec)}`
-        : '悬停方格查看每日详情';
+        : '点击方格查看每日详情';
     });
-    heatCanvas.addEventListener('mouseleave', () => { heatTip.textContent = '悬停方格查看每日详情'; });
+    heatCanvas.addEventListener('mouseleave', () => { heatTip.textContent = '点击方格查看每日详情'; });
   }
 
   // 保存与复制高清 PNG

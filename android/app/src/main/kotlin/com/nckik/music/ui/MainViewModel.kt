@@ -17,6 +17,7 @@ import com.nckik.music.data.CollectionPlan
 import com.nckik.music.data.CollectionDelta
 import com.nckik.music.data.CollectionJournal
 import com.nckik.music.data.PhoneCollection
+import com.nckik.music.data.SharedColors
 import com.nckik.music.data.LanLinkTarget
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
@@ -131,6 +132,17 @@ typealias SleepTimerState = com.nckik.music.audio.SleepTimerState
 
 internal fun MainUiState.visibleStats() = listeningStats.events.filterNot {
     it.trackKey in hiddenStatsTracks || it.source in hiddenStatsSources
+}
+
+// 专辑按同曲出现次数补齐，其他批量入口沿用每首只加入一次的规则。
+internal fun queueAdditions(tracks: List<LocalTrack>, queue: List<LocalTrack>, album: Boolean): List<LocalTrack> {
+    val queued = queue.groupingBy { it.id }.eachCount()
+    val seen = mutableMapOf<String, Int>()
+    return tracks.filter {
+        val count = (seen[it.id] ?: 0) + 1
+        seen[it.id] = count
+        (album || count == 1) && count > (queued[it.id] ?: 0)
+    }.map { it.copy(radioItem = false, queueEntryId = 0L) }
 }
 
 data class MainUiState(
@@ -402,9 +414,8 @@ class MainViewModel(
         return tracks.associate { it.id to (counts[store.portableStatsKey(it)] ?: 0) }
     }
     internal fun showArtist(track: LocalTrack) { artistTrack.value = track }
-    internal fun enqueueAll(tracks: List<LocalTrack>) {
-        val queued = playback.state.value.queue.mapTo(hashSetOf()) { it.id }
-        val items = playablePlaylist(tracks).filter { queued.add(it.id) }.map { it.copy(radioItem = false) }
+    internal fun enqueueAll(tracks: List<LocalTrack>, album: Boolean = false) {
+        val items = queueAdditions(playablePlaylist(tracks), playback.state.value.queue, album)
         if (items.isEmpty()) return notify("歌曲已在播放队列中")
         radio.cancelStart()
         if (!playback.insertTracks(items)) return notify("播放服务尚未连接")
@@ -472,9 +483,7 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
-            uiState.map { it.settings.radioEnabled to radio.identity(it) }.distinctUntilChanged().collect {
-                radio.settingsChanged(it.first)
-            }
+            uiState.map { radio.identity(it) }.distinctUntilChanged().collect { radio.settingsChanged() }
         }
         val filter = IntentFilter(UsbUacEngine.ACTION_USB_PERMISSION).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
@@ -829,7 +838,7 @@ class MainViewModel(
         if (bvid != null && (fromDiscovery || track.pageCount > 1 || (video.cid ?: 0) <= 0) && track.playable) {
             queueRequest = viewModelScope.launch {
                 val result = withTimeoutOrNull(15_000) { sourceRegistry.resolveMultiPages(bvid) }
-                val pages = result?.data.orEmpty().map { it.copy(pageCount = 1).toPlayableTrack() }
+                val pages = result?.data.orEmpty().map { it.copy(pageCount = 1).toPlayableTrack().copy(sourceLocked = track.sourceLocked) }
                 if (pages.size == 1) {
                     submitTrackQueue(tracks.mapIndexed { i, queued -> if (i == index) pages.single() else queued }, index)
                 } else if (pages.isNotEmpty()) {
@@ -1103,7 +1112,10 @@ class MainViewModel(
         playback.previous()
     }
 
-    fun seekTo(ms: Long) = playback.seekTo(ms / 1000.0)
+    fun seekTo(ms: Long) {
+        radio.cancelStart()
+        playback.seekTo(ms / 1000.0)
+    }
 
     internal fun readLyricPositionSec(trackId: String, revision: Long): Double? =
         playback.readLyricPositionSec(trackId, revision)
@@ -1681,6 +1693,42 @@ class MainViewModel(
 
     private val collectionJournal = CollectionJournal(application.noBackupFilesDir)
     @Volatile private var reviewingCollection = false
+
+    internal val colorPreview = MutableStateFlow<SharedColors?>(null)
+    internal val previousColors = MutableStateFlow<com.nckik.music.core.CustomTheme?>(null)
+    private var previewPin = ""
+
+    internal suspend fun exchangeColors(action: String, colors: SharedColors? = null): SharedColors? {
+        val settings = uiState.value.settings
+        val pin = settings.lanServer.pin
+        if (pin.isBlank() || (action == "consume" && pin != previewPin)) throw LanTransferException("请重新配对并接收")
+        val result = withContext(Dispatchers.IO) {
+            LanLinkClient.exchangeColors(privateLibrary.target(settings), action, colors)
+        }
+        if (pin != uiState.value.settings.lanServer.pin) throw LanTransferException("配对已变更")
+        if (action == "peek" && result != null) {
+            previewPin = pin
+            colorPreview.value = result
+        }
+        return result
+    }
+
+    internal suspend fun finishPreview(colors: SharedColors, apply: Boolean) {
+        exchangeColors("consume", colors)
+        if (!colorPreview.compareAndSet(colors, null) || !apply) return
+        updateSettings { settings ->
+            if (settings.lanServer.pin != previewPin) return@updateSettings settings
+            previousColors.value = settings.customTheme
+            settings.copy(customTheme = colors.applyTo(settings.customTheme))
+        }
+    }
+
+    internal fun undoColors() = updateSettings { settings ->
+        val old = previousColors.value ?: return@updateSettings settings
+        previousColors.value = null
+        settings.copy(customTheme = settings.customTheme.copy(preset = old.preset, accentMode = old.accentMode,
+            customBase = old.customBase, customPanel = old.customPanel, accentColor = old.accentColor))
+    }
 
     private fun collectionBridge(target: LanLinkTarget): CollectionBridge {
         fun checkTarget() {

@@ -4,12 +4,50 @@ import com.nckik.music.data.LocalTrack
 import com.nckik.music.data.indexEntry
 import com.nckik.music.audio.canWriteGain
 import com.nckik.music.ui.sheets.albumSongs
+import com.nckik.music.ui.sheets.toPage
+import com.nckik.music.sources.NeteaseSourceProvider
+import com.nckik.music.sources.SourceHttpClient
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class AlbumSheetTest {
     private val seed = LocalTrack("b", "b", "歌", "甲", "海", 120.0, year = "2024", trackNumber = "2/10")
+
+    @Test fun albumResponsePreservesPositionsAndExcludesOtherEditions() {
+        val json = Json.parseToJsonElement(File("../../player/core/fixtures/album-294.json").readText()).jsonObject
+        val page = NeteaseSourceProvider(SourceHttpClient()) { "" }.parseAlbum(27, json).toPage()
+        assertEquals("群星", page.artist)
+        assertEquals("2024-01-01", page.date)
+        assertEquals("已载入 5 / 6 首 · 1 首不可播放 · 4分0秒", page.summary)
+        assertEquals(listOf("序曲", "暂缺", "潮汐", "再会", "未编号"), page.rows.map { it.title })
+        assertEquals(listOf("ne:11", "ne:14", "ne:11", "ne:13"), page.playable.map { it.id })
+    }
+
+    @Test fun repeatedQueueActionFillsOnlyMissingPositions() {
+        val tracks = listOf(seed, seed.copy(id = "x"), seed.copy(queueEntryId = 99))
+        val existing = listOf(seed)
+        val extra = queueAdditions(tracks, existing, album = true)
+        assertEquals(listOf("x", "b"), extra.map { it.id })
+        assertEquals(0L, extra.last().queueEntryId)
+        assertEquals(emptyList<LocalTrack>(), queueAdditions(tracks, existing + extra, album = true))
+        assertEquals(listOf("x"), queueAdditions(tracks, existing, album = false).map { it.id })
+    }
+
+    @Test fun unknownAlbumSizeDoesNotPromiseCompleteList() {
+        val json = Json.parseToJsonElement("""{"album":{"id":27},"songs":[{"id":1,"name":"甲"}]}""").jsonObject
+        val page = NeteaseSourceProvider(SourceHttpClient()) { "" }.parseAlbum(27, json).toPage()
+        assertEquals("已找到 1 首", page.summary)
+        assertEquals(true, page.partial)
+    }
+
+    @Test fun separateLibraryEditionsWhenYearsConflict() {
+        val tracks = listOf(seed, seed.copy(id = "new", year = "2025"), seed.copy(id = "unknown", year = ""))
+        assertEquals(3, localRows(tracks.map { it.indexEntry() }, 1, null).albums.size)
+    }
 
     @Test fun separatesEditionsAndSortsNumbers() {
         val first = seed.copy(id = "a", trackNumber = "1")

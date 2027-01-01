@@ -147,9 +147,18 @@
     return { tracks, trackCount: tracks.length, isHiRes: tracks.some(isHiResTrack), coverTrackId: cover.id ?? null };
   }
   function groupByAlbums(tracks) {
-    return groups(tracks, albumKey).map(items => {
-      items.sort((a, b) => number(a.discNumber) - number(b.discNumber) ||
-        number(a.trackNumber) - number(b.trackNumber) || byTitle(a, b));
+    // 同名专辑只有出现多个明确年份时才拆分，避免单曲缺少年份导致拆散合辑。
+    return groups(tracks, t => {
+      const source = /^(ne|qq|kg|nd|wd):/.exec(t.path || t.id || '')?.[1];
+      const id = t.albumMid || t.albumId;
+      return source && id ? source + ':' + id : albumKey(t);
+    }).flatMap(items => {
+      const years = new Set(items.map(t => clean(t.year)).filter(Boolean));
+      return years.size > 1 ? groups(items, t => clean(t.year)) : [items];
+    }).map(items => {
+      const position = t => parseInt(t.trackNumber, 10) || Infinity;
+      items.sort((a, b) => (number(a.discNumber) || 1) - (number(b.discNumber) || 1) ||
+        position(a) - position(b) || byTitle(a, b));
       const name = album(items[0]);
       return { album: name, albumArtist: albumArtist(items[0]), letter: pinyinInitial(name),
         ...summary(items), totalDuration: items.reduce((sum, t) => sum + number(t.duration), 0),

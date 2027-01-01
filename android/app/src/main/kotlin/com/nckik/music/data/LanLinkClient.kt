@@ -20,6 +20,16 @@ data class LanLinkTarget(val host: String, val port: Int, val token: String, val
     override fun toString() = "LanLinkTarget(host=$host, port=$port)"
 }
 
+internal data class SharedColors(val base: String, val panel: String, val accent: String, val ticket: String = "") {
+    init {
+        require(listOf(base, panel, accent).all { Regex("#[0-9a-fA-F]{6}").matches(it) })
+    }
+
+    fun applyTo(theme: com.nckik.music.core.CustomTheme) = theme.copy(
+        preset = "custom", accentMode = "fixed", customBase = base, customPanel = panel, accentColor = accent,
+    )
+}
+
 @Serializable
 data class LanLinkInfo(
     val appVersion: String, val deviceName: String, val capabilities: List<String>, val trackCount: Int,
@@ -339,6 +349,30 @@ object LanLinkClient {
 
     private fun invalid(): Nothing = throw LanTransferException("电脑端返回的数据无效")
 
+    internal fun exchangeColors(target: LanLinkTarget, action: String, colors: SharedColors?): SharedColors? {
+        if (target.pin.isBlank()) throw LanTransferException("请先加密配对")
+        val body = buildJsonObject {
+            put("action", action)
+            if (action == "send" && colors != null) {
+                put("base", colors.base)
+                put("panel", colors.panel)
+                put("accent", colors.accent)
+            }
+            if (action == "consume") put("ticket", colors?.ticket.orEmpty())
+        }
+        val reply = request(target, "/api/theme", body.toString(), 2048)
+        if (reply["ok"]?.jsonPrimitive?.booleanOrNull != true) throw LanTransferException("共享失败")
+        val row = reply["colors"] as? JsonObject ?: return null
+        return try {
+            SharedColors(row.getValue("base").jsonPrimitive.content, row.getValue("panel").jsonPrimitive.content,
+                row.getValue("accent").jsonPrimitive.content, row.getValue("ticket").jsonPrimitive.content.also {
+                    require(it.length in 1..64)
+                })
+        } catch (_: Exception) {
+            throw LanTransferException("配色无效，请重新发送")
+        }
+    }
+
     internal fun collectionDelta(target: LanLinkTarget, body: JsonObject): JsonObject {
         if (target.pin.isBlank()) throw LanTransferException("请扫描电脑上的加密配对码")
         val reply = request(target, "/api/collection/delta", body.toString(), 8 * 1024 * 1024)
@@ -404,7 +438,8 @@ object LanLinkClient {
                         throw LanTransferException("请检查电脑上的歌单共享和保存权限")
                     throw accessDenied(connection)
                 }
-                404 -> if (path == "/api/collection/delta") throw LanTransferException("请更新电脑端并开启曲库同步")
+                404 -> if (path == "/api/theme") throw LanTransferException("请将电脑端更新至 2.9.4 或更高版本")
+                    else if (path == "/api/collection/delta") throw LanTransferException("请更新电脑端并开启曲库同步")
                     else throw LanTransferException("电脑上找不到此内容，请刷新后重试")
                 409 -> if (path.startsWith("/api/handoff/")) throw LanTransferException("电脑队列已变更或为空，请重新预览")
                     else throw LanTransferException("电脑上的内容已变更，请刷新后重试")

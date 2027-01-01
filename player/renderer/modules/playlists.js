@@ -206,6 +206,7 @@ function plToItem(t) {
   };
   /* 上游曲目要带 albumMid：QQ 的封面地址是按「专辑 mid」拼的，丢了就只剩占位图 */
   if (isPrivateTrack(t)) it.codec = String(t.codec || '').slice(0, 16);
+  if (t?.albumId) it.albumId = String(t.albumId).slice(0, 80);
   if (t && t.albumMid) it.albumMid = String(t.albumMid);
   if (t && t.album) it.album = String(t.album).slice(0, 120);
   if (typeof t?.coverUrl === 'string' && /^(?:https?:|privaudio:)?\/\//i.test(t.coverUrl)) {
@@ -230,6 +231,9 @@ function plNormalize(list) {
     };
     /* 落盘的播放列表要能复原上游封面：albumMid 是 QQ 拼封面图的关键字段 */
     if (/^(nd|wd):/.test(id)) it.codec = String(x.codec || '').slice(0, 16);
+    // 多源搜索选定的版本在冷启动和队列重排后仍应保持原音源。
+    if (x.sourceLocked === true) it.sourceLocked = true;
+    if (x?.albumId) it.albumId = String(x.albumId).slice(0, 80);
     if (x.albumMid) it.albumMid = String(x.albumMid).slice(0, 40);
     if (x.album) it.album = String(x.album).slice(0, 120);
     if (typeof x.coverUrl === 'string' && /^(?:https?:|privaudio:)?\/\//i.test(x.coverUrl)) {
@@ -678,7 +682,7 @@ function plMove(i, dir) {
   plReorder(i, i + dir);
 }
 
-function plPlayNext(track) {
+function plPlayNext(track, sourceLocked = false) {
   window.PersonalMusic?.manualItem(track.path || track.id);
   const item = plToItem(track);
   if (!item.id) return;
@@ -691,6 +695,7 @@ function plPlayNext(track) {
   // 前方的条目移除后，当前曲目的下标也向前移一位。
   const to = current ? S.i + 1 - Number(from >= 0 && from < S.i) : 0;
   const queued = from < 0 ? item : list.splice(from, 1)[0];
+  if (sourceLocked) queued.sourceLocked = true;
   list.splice(to, 0, queued);
   plCommitOrder(list);
   toast('已设为下一首播放');

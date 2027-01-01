@@ -6,6 +6,8 @@
 
 - 检查更新和下载安装包会访问 [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)。服务端可收到 IP 地址、请求时间和请求的资源路径。
 - 登录、搜索、在线播放、匹配歌词和获取封面等功能可能向相应平台发送搜索词、曲目信息、资源标识和必要的登录信息。启用跨源匹配后，也可能向其他音源查询歌曲。有关平台的数据处理方式请参阅 [网易云音乐](https://st.music.163.com/official-terms/privacy)、[QQ 音乐](https://privacy.qq.com/document/preview/d9a0c3c02e584a91a3d5f664d0dc6b42)、[哔哩哔哩](https://www.bilibili.com/blackboard/privacy-policy.html) 和 [酷狗音乐](https://activity.kugou.com/privacy/v-d4d14d30/index.html) 的隐私政策。
+- 多源搜索在手动提交后向勾选的音源发送关键词。新版听歌记录的事件编号包含应用随机生成的本机标记，用于筛选本次安装的播放记录。同步或导出这些记录时会保留标记，不读取硬件序列号。
+- 手动共享配色仅面向加密配对的设备，传递背景、面板、强调色以及确认所需的临时编号和过期时间。待确认的配色在电脑服务内存中保留，五分钟后失效。
 - 连接自建服务时，请查看所选 Navidrome 或 WebDAV 服务提供方的政策。启用设备互联后，获授权的设备可按所选范围读取或同步曲库、播放状态、记录及文件。可在设备互联中撤销授权，已下载的副本需要在接收设备上另行删除。
 
 ## 报告漏洞

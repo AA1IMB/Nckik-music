@@ -167,7 +167,8 @@ internal fun LocalLibraryViews(
                             items(currentRows.albums) { album ->
                                 Box {
                                     val tracks = remember(album) { album.tracks.originals() }
-                                    LibraryArtworkCard(album.album, "${album.albumArtist} · ${album.trackCount} 首", null,
+                                    LibraryArtworkCard(album.album, listOfNotNull(album.albumArtist, album.year?.toString(),
+                                        "${album.trackCount} 首").joinToString(" · "), null,
                                         album.album.take(1), edge, tracks) { detail = album.album to tracks }
                                     if (album.isHiRes) Text("Hi-Res", Modifier.padding(8.dp)
                                         .background(tokens.panel, tokens.capsuleShape).padding(7.dp, 3.dp),
@@ -212,8 +213,11 @@ internal fun LocalLibraryViews(
     }
     adding?.let { AddToPlaylistDialog(it, model, login, onDismiss = { adding = null }) }
     detail?.let { (title, tracks) ->
+        var albumOpen by remember(tracks) { mutableStateOf(false) }
         UtilitySheet(title, { detail = null }) {
             PlayAllButton(tracks.size, enabled = true) { model.playAll(tracks); detail = null }
+            if (mode == 1 && tracks.firstOrNull()?.album?.isNotBlank() == true)
+                GlassTextButton({ albumOpen = true }) { Text("专辑详情") }
             if (mode == 1) GlassTextButton({ model.scanLoudness(tracks) }) { Text("扫描专辑响度") }
             if (mode == 1 && tracks.none { it.isPcCopy }) GlassTextButton({ detail = null; model.editTags(tracks, true) }) { Text("批量编辑专辑标签") }
             LazyColumn(Modifier.heightIn(max = 380.dp)) {
@@ -222,6 +226,9 @@ internal fun LocalLibraryViews(
                         onAddToPlaylist = { adding = track }) { model.playTrackInQueue(tracks, index); detail = null }
                 }
             }
+        }
+        if (albumOpen && mode == 1 && tracks.isNotEmpty()) {
+            com.nckik.music.ui.sheets.AlbumSheet(tracks.first(), state, model, tracks) { albumOpen = false }
         }
     }
 }
