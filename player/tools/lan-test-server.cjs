@@ -24,7 +24,7 @@ const server = createLanStreamServer({
     items: [{ private: true }, { id: audio }, { id: 'ne:15' }, { id: 'ne:15' }]
   }),
   applyHandoff: data => ({ applied: data.revision === 'v1', started: data.playing }),
-  allowLoopback: true, appVersion: '2.9.5',
+  allowLoopback: true, appVersion: '2.9.6',
   getLibrary: async () => [{ path: audio, title: '本地', album: '测试', artist: '甲' }],
   getPlaylists: async () => [{ id: 'a', name: '离线测试', tracks: ['ne:1', audio] }],
   getTrackMedia: async () => ({ lrc: '[00:00]测试原文', tr: '[00:00]测试译文' }),

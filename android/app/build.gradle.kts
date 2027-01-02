@@ -38,8 +38,8 @@ android {
         applicationId = "com.nckik.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29005
-        versionName = "2.9.5"
+        versionCode = 29006
+        versionName = "2.9.6"
     }
 
     buildFeatures {
