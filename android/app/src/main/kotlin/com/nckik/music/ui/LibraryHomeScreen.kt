@@ -71,14 +71,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -110,7 +108,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nckik.music.audio.PlaybackUiState
 import com.nckik.music.data.LocalTrack
-import com.nckik.music.data.toPlayableTrack
 import com.nckik.music.sources.OnlinePlaylist
 import com.nckik.music.sources.RecommendationCard
 import com.nckik.music.sources.RecommendationKind
@@ -145,6 +142,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal fun LocalTrack.canEnterPlaylist() = isOnline || (playable && uri.isNotBlank())
 
 internal val librarySources = listOf(MusicSourceId.NETEASE, MusicSourceId.QQ, MusicSourceId.BILIBILI, MusicSourceId.LOCAL)
+internal val aggregateSources = librarySources.filterNot { it == MusicSourceId.LOCAL } + MusicSourceId.KUGOU
 private val sourceLabels = listOf("网易云", "QQ 音乐", "哔哩哔哩", "本地")
 private val sourceIcons = listOf(NckikIcons.SourceCloud, NckikIcons.SourceMusic, NckikIcons.SourceVideo, NckikIcons.SourceLibrary)
 
@@ -169,26 +167,12 @@ internal fun LibraryHomeScreen(
         val pager = rememberPagerState(initialPage = accountPage) { librarySources.size }
         val activeSource = librarySources[pager.currentPage]
         val scrollStates = librarySources.map { source -> key(source) { rememberLazyListState() } }
-        var multi by rememberSaveable { mutableStateOf(false) }
-        val chosen = librarySources.filter { it != MusicSourceId.LOCAL && it.id in state.settings.searchSources }.toSet()
-        var draft by rememberSaveable { mutableStateOf("") }
-        var submitted by rememberSaveable { mutableStateOf("") }
-        var searchedSource by rememberSaveable { mutableStateOf<MusicSourceId?>(null) }
-        var searchRevision by rememberSaveable { mutableIntStateOf(0) }
-        // 搜索结果只保留在本次浏览中。账号切换时丢弃结果、取消选中并关闭旧账号的专辑。
-        val accounts = state.accounts.profiles.mapValues { (_, p) -> Triple(p.uid, p.loggedIn, p.updatedAtMs) }
-        var previousAccounts by remember { mutableStateOf(accounts) }
-        val accountChanged = previousAccounts != accounts && !state.loading
-        LaunchedEffect(accounts, state.loading) {
-            if (!state.loading) {
-                if (accountChanged && draft.isNotBlank()) {
-                    viewModel.albumRequest.value = null
-                    submitted = ""
-                    searchedSource = null
-                    searchRevision++
-                }
-                previousAccounts = accounts
-            }
+        val browsing = viewModel.searchBrowse
+        val multi = browsing.multi
+        val draft = browsing.draft
+        val chosen = aggregateSources.filter { it.id in state.settings.searchSources }
+        LaunchedEffect(chosen) {
+            if (multi && browsing.submitted.isNotBlank() && chosen != browsing.sources) browsing.submit(chosen, true)
         }
         val refreshes = remember { mutableStateMapOf<MusicSourceId, Int>() }
         val playlists = remember { mutableStateMapOf<MusicSourceId, Pair<LibraryPageKey, SourceResult<List<OnlinePlaylist>>>>() }
@@ -209,9 +193,7 @@ internal fun LibraryHomeScreen(
         }
         val submit: () -> Unit = {
             focus.clearFocus()
-            submitted = draft.trim()
-            searchedSource = activeSource
-            searchRevision++
+            browsing.submit(if (multi) chosen else listOf(activeSource), multi)
         }
         val greeting by produceState(greetingFor(LocalTime.now().hour)) {
             while (true) {
@@ -219,9 +201,7 @@ internal fun LibraryHomeScreen(
                 delay(30_000)
             }
         }
-        val browsing = remember(draft.trim(), searchRevision, accounts, multi, chosen) { SearchBrowseState() }
-        val searchStates = key(draft.trim(), searchRevision, accounts) { librarySources.map { rememberLazyListState() } }
-        val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else searchStates[pager.currentPage]
+        val activeList = if (draft.isBlank()) scrollStates[pager.currentPage] else browsing.list(activeSource)
         val navigationBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val searching = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -251,14 +231,11 @@ internal fun LibraryHomeScreen(
                     LibrarySearchBar(
                         source = activeSource,
                         query = draft,
-                        onChange = { draft = it.take(240); if (multi) submitted = ""; if (draft.isBlank()) multi = false },
+                        onChange = { browsing.edit(it, activeSource) },
                         multi = multi,
                         onSubmit = submit,
                         onClear = {
-                            multi = false
-                            draft = ""
-                            submitted = ""
-                            searchedSource = null
+                            browsing.edit("", activeSource)
                             focus.clearFocus()
                         },
                         modifier = modifier,
@@ -287,18 +264,33 @@ internal fun LibraryHomeScreen(
                     searchBar(Modifier.fillMaxWidth().padding(horizontal = NckikSpacing.page))
                 }
                 if (draft.isNotBlank()) {
-                    LibrarySectionHeader("搜索结果", Modifier.padding(horizontal = NckikSpacing.page)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = NckikSpacing.page),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        val categories = SearchKind.entries.filter { category ->
+                            browsing.sources.any { SearchKey(it, category).supported }
+                        }
+                        if (browsing.submitted.isNotEmpty() && (multi || activeSource in browsing.sources) && categories.isNotEmpty()) {
+                            val shape = androidx.compose.foundation.shape.CircleShape
+                            Row(Modifier.weight(1f).padding(end = 12.dp).glassSurface(shape).selectableGroup()) {
+                                categories.forEach { category ->
+                                    val selected = browsing.kind == category
+                                    Text(category.label, Modifier.weight(1f).clip(shape)
+                                        .background(if (selected) tokens.ac.copy(alpha = .18f) else Color.Transparent)
+                                        .selectable(selected, role = Role.Tab) { browsing.select(category) }
+                                        .padding(vertical = 9.dp),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        color = if (selected) tokens.acInk else tokens.ctl)
+                                }
+                            }
+                        } else Text("搜索结果", Modifier.weight(1f), color = tokens.fg, style = MaterialTheme.typography.headlineSmall)
                         GlassSwitch(multi, { enabled ->
-                            multi = enabled
-                            submit()
+                            focus.clearFocus()
+                            browsing.submit(if (enabled) chosen else listOf(activeSource), enabled)
                         }, Modifier.semantics { contentDescription = "聚合搜索" })
                     }
                 }
                 if (multi) {
-                    key(browsing) {
-                        MultiResults(chosen, submitted.takeUnless { accountChanged || state.loading }.orEmpty(),
-                            bottomPadding, viewModel, onLogin, browsing)
-                    }
+                    SearchResults(null, bottomPadding, viewModel, onLogin)
                 } else ScrollEdgeBlur(
                     activeList, Modifier.weight(1f).fillMaxWidth(),
                     backdrop = listBackdrop,
@@ -312,9 +304,7 @@ internal fun LibraryHomeScreen(
                         val recommendationResult = recommendations[source]?.takeIf { it.first == pageKey }?.second
                         val query = draft.trim()
                         if (query.isNotEmpty()) {
-                            val requested = submitted.takeIf { !accountChanged && !state.loading && searchedSource == source && it == query }.orEmpty()
-                            LibrarySearchResults(source, query, requested, browsing, state.tracks,
-                                bottomPadding, searchStates[page], viewModel, onLogin)
+                            SearchResults(source, bottomPadding, viewModel, onLogin)
                         } else {
                             LaunchedEffect(pageKey, state.loading) {
                                 if (!state.loading && source != MusicSourceId.LOCAL) {
@@ -550,7 +540,7 @@ private fun LibrarySearchBar(
                 IconButton(onClick = onSubmit) { Icon(NckikIcons.Search, "搜索", tint = tokens.ctl) }
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
-                        Text(if (multi) "搜索歌曲…" else "搜索 ${source.label} 歌曲…", style = MaterialTheme.typography.bodyMedium, color = tokens.ctl)
+                        Text(if (multi) "搜索歌曲、专辑或歌手…" else "搜索 ${source.label}…", style = MaterialTheme.typography.bodyMedium, color = tokens.ctl)
                     }
                     field()
                 }
@@ -563,132 +553,84 @@ private fun LibrarySearchBar(
 }
 
 // 身份包含来源与源内行号，同一首歌出现在不同位置时只标记用户打开的那一行。
-internal data class SearchRow(val source: MusicSourceId, val row: Int, val id: String)
-
-internal class SearchBrowseState {
-    val responses = mutableStateMapOf<MusicSourceId, SourceResult<List<LocalTrack>>>()
-    val limits = mutableStateMapOf<MusicSourceId, Int>()
-    var selected by mutableStateOf<SearchRow?>(null)
-    var returning by mutableStateOf(false)
-
-    suspend fun load(source: MusicSourceId, request: suspend () -> SourceResult<List<LocalTrack>>) {
-        if (source in responses) return
-        responses[source] = try {
-            libraryRequest(request)
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            SourceResult(false, code = SourceErrorCode.NETWORK, message = "搜索失败，请重试")
-        }
-    }
-
-    suspend fun search(model: MainViewModel, source: MusicSourceId, query: String, limit: Int) = load(source) {
-        val result = model.sourceRegistry.search(source, query, limit = limit)
-        SourceResult(result.ok, result.data?.map { it.toPlayableTrack() }, result.code, result.message)
-    }
-
-    fun position(sources: List<MusicSourceId>): Int? {
-        val target = selected ?: return null
-        var index = 0
-        for (source in sources) {
-            val result = responses[source]
-            val size = if (result?.ok == true) result.data.orEmpty().size else 0
-            val limit = limits[source] ?: 5
-            index++ // 分组标题
-            if (source == target.source) {
-                return (index + target.row).takeIf {
-                    target.row < limit && result?.data?.getOrNull(target.row)?.id == target.id
-                }
-            }
-            index += minOf(size, limit).coerceAtLeast(1)
-            if (size > limit) index++
-        }
-        return null
-    }
-
-    fun openAlbum(source: MusicSourceId, row: Int, track: LocalTrack, model: MainViewModel) {
-        selected = SearchRow(source, row, track.id)
-        returning = true
-        model.albumRequest.value = MainViewModel.AlbumRequest(track, responses[source]?.data.orEmpty())
-    }
-}
-
-// 旋转后视口可能变矮，仅在选中行不再完整可见时调整位置。
 @Composable
-private fun RestoreSearchRow(state: LazyListState, browsing: SearchBrowseState, model: MainViewModel, index: Int?) {
-    if (!browsing.returning || index == null) return
-    val album by model.albumRequest.collectAsState()
-    LaunchedEffect(album, index) {
-        if (album != null) return@LaunchedEffect
+private fun SearchResults(single: MusicSourceId?, bottom: Dp, model: MainViewModel, onLogin: (MusicSourceId) -> Unit) {
+    val browsing = model.searchBrowse
+    val kind = browsing.kind
+    val state = browsing.list(single)
+    val groups = browsing.sources.filter { single == null || single == it }
+        .map { SearchKey(it, kind) }.filter { it.supported }
+    var adding by remember(state) { mutableStateOf<LocalTrack?>(null) }
+    val selected = browsing.selected
+    val target = browsing.position(groups, if (single == null) 5 else Int.MAX_VALUE) ?: -1
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    LaunchedEffect(state, target, browsing.stack.isEmpty(), configuration.screenHeightDp, configuration.screenWidthDp) {
+        if (target < 0 || browsing.stack.isNotEmpty() || single != null && single !in browsing.sources) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
         val layout = state.layoutInfo
-        if (layout.visibleItemsInfo.none { it.index == index && it.offset >= 0 &&
+        if (layout.visibleItemsInfo.none { it.key == selected && it.offset >= 0 &&
                 it.offset + it.size <= layout.viewportEndOffset - layout.afterContentPadding }) {
-            state.scrollToItem(index)
-        }
-        browsing.returning = false
-    }
-}
-
-@Composable
-internal fun MultiResults(
-    chosen: Set<MusicSourceId>, query: String, bottom: Dp, model: MainViewModel,
-    onLogin: (MusicSourceId) -> Unit, browsing: SearchBrowseState,
-) {
-    val responses = browsing.responses
-    val retries = remember { mutableStateMapOf<MusicSourceId, Int>() }
-    val limits = browsing.limits
-    var adding by remember { mutableStateOf<LocalTrack?>(null) }
-    val sources = librarySources.filter { it in chosen }
-    val listState = rememberLazyListState()
-    RestoreSearchRow(listState, browsing, model, browsing.position(sources))
-    // 请求独立于列表可见范围，滚动不会重发关键词。
-    if (query.isNotEmpty() && sources.isNotEmpty()) sources.forEach { source ->
-        LaunchedEffect(source, retries[source], query) {
-            browsing.search(model, source, query, 40)
+            state.scrollToItem(target)
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
+    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(
         start = NckikSpacing.page, end = NckikSpacing.page, bottom = bottom,
     )) {
-        if (query.isBlank() || sources.isEmpty()) {
-            item { LibraryMessage(if (sources.isEmpty()) "请在设置 → 曲库中选择搜索音源" else "按搜索键查看结果") }
-        } else sources.forEach { source ->
-            val response = responses[source]
-            val tracks = response?.data.orEmpty()
-            val limit = limits[source] ?: 5
-            item(key = "header:${source.id}") { LibrarySectionHeader(source.label) }
-            when {
-                response == null -> item { LibraryMessage("正在搜索…") }
-                !response.ok -> item {
-                    LibraryMessage(response.message.ifBlank { "搜索失败" })
-                    if (response.code in setOf(SourceErrorCode.UNAUTHENTICATED, SourceErrorCode.EXPIRED)) {
-                        GlassTextButton(onClick = { onLogin(source) }) { Text("登录 ${source.label}") }
+        if (groups.isEmpty()) item {
+            LibraryMessage(if (single == null && browsing.submitted.isNotBlank()) "请在设置 → 曲库中选择搜索音源" else "按搜索键查看结果")
+        }
+        groups.forEach { key ->
+            val source = key.source
+            val page = browsing.page(key)
+            val dependency = key.copy(kind = SearchKind.SONGS)
+            val status = page ?: if (key.derived) browsing.page(dependency) else null
+            val limit = browsing.limits[key] ?: if (single == null) 5 else Int.MAX_VALUE
+            val songs = page?.songs.orEmpty()
+            val queue = songs.filter { it.canEnterPlaylist() && (single != null || it.playable) }
+            var next = 0
+            val positions = songs.map { if (it.canEnterPlaylist() && (single != null || it.playable)) next++ else -1 }
+            item("header:$source") {
+                if (single == null) LibrarySectionHeader(source.label)
+                if (key.derived) Text(if (source == MusicSourceId.BILIBILI) "UP 主 · 来自当前结果" else "来自当前结果",
+                    color = LocalNckikTheme.current.ctl, style = MaterialTheme.typography.bodySmall)
+                if (single != null && kind == SearchKind.SONGS)
+                    PlayAllButton(queue.size, enabled = queue.isNotEmpty()) { model.playAll(queue) }
+            }
+            items(minOf(page?.size ?: 0, limit), key = { "$source:$it" }) { row ->
+                val rowKey = "$source:$row"
+                if (kind == SearchKind.SONGS) {
+                    val track = songs[row]
+                    val index = positions[row]
+                    LibraryTrackRow(track, enabled = index >= 0, current = selected == rowKey,
+                        onAlbum = if (source == MusicSourceId.BILIBILI) null else ({
+                            browsing.openSong(track, songs, SearchKind.ALBUMS, rowKey)
+                        }), onArtist = { browsing.openSong(track, songs, SearchKind.ARTISTS, rowKey) },
+                        onScanGain = { model.scanLoudness(listOf(track)) }, onEdit = { model.editTags(listOf(track)) },
+                        onAddToPlaylist = { adding = track }) {
+                        if (index >= 0) model.playTrackInQueue(queue, index, fromDiscovery = source != MusicSourceId.LOCAL)
                     }
-                    GlassTextButton(onClick = {
-                        responses.remove(source)
-                        retries[source] = (retries[source] ?: 0) + 1
-                    }) { Text("重试 ${source.label}") }
+                } else {
+                    val entry = page!!.entries[row]
+                    CatalogRow(entry, selected == rowKey) { browsing.open(entry, rowKey) }
                 }
-                tracks.isEmpty() -> item { LibraryMessage("未找到匹配的曲目") }
-                else -> {
-                    val queue = tracks.filter { it.playable }.map { it.copy(sourceLocked = true) }
-                    var nextPosition = 0
-                    val positions = tracks.map { if (it.playable) nextPosition++ else -1 }
-                    items(minOf(tracks.size, limit), key = { "${source.id}:$it:${tracks[it].id}" }) { row ->
-                        val track = tracks[row]
-                        val index = positions[row]
-                        LibraryTrackRow(track, enabled = index >= 0,
-                            current = browsing.selected == SearchRow(source, row, track.id),
-                            onAlbum = { browsing.openAlbum(source, row, track.copy(sourceLocked = true), model) },
-                            onScanGain = { model.scanLoudness(listOf(track)) },
-                            onEdit = { model.editTags(listOf(track)) }, onArtist = { model.showArtist(track) },
-                            onAddToPlaylist = { adding = track }) {
-                            if (index >= 0) model.playTrackInQueue(queue, index, fromDiscovery = true)
+            }
+            item("footer:$source") {
+                when {
+                    status == null || status.busy -> LibraryMessage("正在搜索…")
+                    status.failure != null -> {
+                        val login = status.failure in setOf(SourceErrorCode.UNAUTHENTICATED, SourceErrorCode.EXPIRED)
+                        LibraryMessage(if (login) "需要登录或登录已过期" else "搜索失败或超时")
+                        Row {
+                            if (login) GlassTextButton({ onLogin(source) }) { Text("登录") }
+                            GlassTextButton({ browsing.load(if (page == null) dependency else key, true) }) { Text("重试") }
                         }
                     }
-                    if (tracks.size > limit) item {
-                        GlassTextButton(onClick = { limits[source] = limit + 10 }) { Text("展开更多 · ${source.label}") }
-                    }
+                    status.size > limit -> GlassTextButton({ browsing.limits[key] = limit + 10 }) { Text("展开更多 · ${source.label}") }
+                    status.more -> GlassTextButton({
+                        if (single == null) browsing.limits[key] = limit + 30
+                        browsing.load(key, true)
+                    }) { Text("加载更多 · ${source.label}") }
+                    status.size == 0 -> LibraryMessage("未找到匹配的${kind.label}")
                 }
             }
         }
@@ -697,73 +639,18 @@ internal fun MultiResults(
 }
 
 @Composable
-private fun LibrarySearchResults(
-    source: MusicSourceId,
-    query: String,
-    submitted: String,
-    browsing: SearchBrowseState,
-    localTracks: List<LocalTrack>,
-    bottom: Dp,
-    scrollState: LazyListState,
-    viewModel: MainViewModel,
-    onLogin: (MusicSourceId) -> Unit,
-) {
-    var addingTrack by remember { mutableStateOf<LocalTrack?>(null) }
-    // 翻页后返回或从详情返回时复用本次结果，避免再次向平台发送关键词。
-    LaunchedEffect(browsing, source, submitted) {
-        if (source != MusicSourceId.LOCAL && submitted.isNotEmpty()) {
-            browsing.search(viewModel, source, submitted, 30)
+internal fun CatalogRow(entry: SearchEntry, selected: Boolean = false, open: () -> Unit) {
+    val tokens = LocalNckikTheme.current
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (entry.kind == SearchKind.ALBUMS) com.nckik.music.ui.sheets.TrackCover(entry.seed)
+        else RemoteCoverThumbnail(entry.avatar, Modifier.size(44.dp).clip(androidx.compose.foundation.shape.CircleShape)
+            .background(tokens.ac.copy(alpha = .12f))) { Text(String(Character.toChars(entry.name.codePointAt(0))), color = tokens.acInk) }
+        Column(Modifier.weight(1f)) {
+            Text(entry.name, color = if (selected) tokens.acInk else tokens.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (entry.info.isNotBlank()) Text(entry.info, color = tokens.ctl, style = MaterialTheme.typography.bodySmall,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-    }
-    val result = browsing.responses[source].takeIf { submitted.isNotEmpty() }
-    val local = source == MusicSourceId.LOCAL
-    val tracks = if (local) {
-        var matches by remember(localTracks, query) { mutableStateOf(emptyList<LocalTrack>()) }
-        LaunchedEffect(localTracks, query) {
-            matches = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                localSearch(localTracks, query)
-            }
-        }
-        matches
-    } else result?.data.orEmpty()
-    val playable = remember(tracks) { viewModel.playablePlaylist(tracks) }
-    val indices = remember(tracks) {
-        var next = 0
-        IntArray(tracks.size) { if (tracks[it].canEnterPlaylist()) next++ else -1 }
-    }
-    val selected = browsing.selected
-    if (selected?.source == source && tracks.getOrNull(selected.row)?.id == selected.id) {
-        RestoreSearchRow(scrollState, browsing, viewModel, selected.row + 1)
-    }
-    val response = result
-    val message = when {
-        !local && submitted.isEmpty() -> "按搜索键查看结果"
-        !local && response == null -> "正在搜索…"
-        response?.ok == false -> response.message.ifBlank { "搜索失败，请重试" }
-        tracks.isEmpty() -> "未找到匹配的曲目"
-        else -> null
-    }
-    LazyColumn(
-        Modifier.fillMaxSize(), state = scrollState,
-        contentPadding = PaddingValues(start = NckikSpacing.page, end = NckikSpacing.page, top = NckikSpacing.sm, bottom = bottom),
-    ) {
-        item {
-            PlayAllButton(playable.size, enabled = playable.isNotEmpty()) { viewModel.playAll(playable) }
-        }
-        if (message != null) item { LibraryMessage(message) }
-        if (response?.code in setOf(SourceErrorCode.UNAUTHENTICATED, SourceErrorCode.EXPIRED)) {
-            item { GlassTextButton(onClick = { onLogin(source) }) { Text("登录") } }
-        }
-        itemsIndexed(tracks, key = { row, track -> "${source.id}:$row:${track.id}" }) { row, track ->
-            val index = indices[row].takeIf { it >= 0 }
-            LibraryTrackRow(track, enabled = index != null, current = browsing.selected == SearchRow(source, row, track.id),
-                onAlbum = { browsing.openAlbum(source, row, track, viewModel) }, onScanGain = { viewModel.scanLoudness(listOf(track)) }, onEdit = { viewModel.editTags(listOf(track)) }, onArtist = { viewModel.showArtist(track) }, onAddToPlaylist = { addingTrack = track }) {
-                if (index != null) viewModel.playTrackInQueue(playable, index, fromDiscovery = !local)
-            }
-        }
-    }
-    addingTrack?.let { track ->
-        AddToPlaylistDialog(track, viewModel, onLogin, onDismiss = { addingTrack = null })
     }
 }
 
@@ -937,7 +824,7 @@ private fun RecommendationTile(
         RecommendationKind.Scan -> "扫"
         else -> card.title.take(1).ifBlank { "♪" }
     }
-    LibraryArtworkCard(card.title, card.subtitle, cover, monogram, edge, tracks, onClick)
+    LibraryArtworkCard(card.title, card.subtitle, cover, monogram, edge, tracks, onClick = onClick)
 }
 
 @Composable
@@ -948,6 +835,7 @@ internal fun LibraryArtworkCard(
     monogram: String,
     edge: Dp,
     tracks: List<LocalTrack> = emptyList(),
+    status: String? = null,
     onClick: () -> Unit,
 ) {
     val tokens = LocalNckikTheme.current
@@ -980,7 +868,8 @@ internal fun LibraryArtworkCard(
             Text(title, color = tokens.fg, style = MaterialTheme.typography.titleSmall,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = tokens.ctl, style = MaterialTheme.typography.bodySmall,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                maxLines = if (status == null) 1 else 2, overflow = TextOverflow.Ellipsis)
+            if (status != null) Text(status, color = tokens.acInk, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

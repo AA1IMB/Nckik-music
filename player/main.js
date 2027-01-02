@@ -46,6 +46,7 @@ const userDir = app.getPath('userData');
 const settingsPath = path.join(userDir, 'settings.json');
 const libraryPath = path.join(userDir, 'library.json');
 const userListsPath = path.join(userDir, 'user-lists.json');
+const favoriteAlbumsPath = path.join(userDir, 'favorite-albums.json');
 const statsPath = path.join(userDir, 'listening-stats.json');
 const playPosPath = path.join(userDir, 'playpos.json');
 const cacheConfigPath = path.join(userDir, 'cache-config.json');
@@ -193,7 +194,7 @@ const ctx = {
   appVersion: APP_VERSION,
   baseDir: __dirname,
   paths: {
-    userDir, settingsPath, libraryPath, userListsPath, statsPath, playPosPath, cacheConfigPath,
+    userDir, settingsPath, libraryPath, userListsPath, favoriteAlbumsPath, statsPath, playPosPath, cacheConfigPath,
     neAuthPath: path.join(userDir, 'ne-auth.bin'),
     bilAuthPath: path.join(userDir, 'bil-auth.bin'),
     bilFavLogPath: path.join(userDir, 'bil-fav.log'),

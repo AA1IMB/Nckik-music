@@ -145,7 +145,7 @@ class QqMusicSourceProvider(
         }
     }
 
-    override suspend fun search(query: String, limit: Int, purpose: String) = sourceCall {
+    override suspend fun search(query: String, limit: Int, purpose: String, offset: Int, page: Int) = sourceCall {
         if (query.isBlank() || limit <= 0) return@sourceCall emptyList()
         val lyrics = purpose == "lyrics"
         if (lyrics && SystemClock.elapsedRealtime() < lyricsCooldownUntil.get()) {
@@ -158,7 +158,7 @@ class QqMusicSourceProvider(
             put("query", query.trim())
             put("search_type", 7)
             put("num_per_page", limit.coerceAtMost(30))
-            put("page_num", 1)
+            put("page_num", page.coerceAtLeast(1))
             put("highlight", 0)
             put("nqc_flag", 0)
             put("page_id", 1)
@@ -475,17 +475,27 @@ class QqMusicSourceProvider(
     private fun liteHeaders(auth: Session?) =
         mapOf("User-Agent" to "okhttp/3.14.9", "Cookie" to (auth?.header ?: "tmeLoginType=-1"))
 
-    private fun track(row: JsonObject): OnlineTrack? {
+    internal fun track(row: JsonObject): OnlineTrack? {
         val song = row.obj("songInfo").ifEmpty { row }
         val mid = song.text("mid", "songmid").takeIf(MID::matches) ?: return null
         val album = song.obj("album")
-        val albumMid = album.text("mid").takeIf(MID::matches)
+        // 歌单旧格式把专辑字段平铺，推荐接口还可能包一层 songInfo。
+        val albumMid = listOf(song, row).firstNotNullOfOrNull { item ->
+            val info = item.obj("album")
+            listOf(info.text("mid"), item.text("albummid"), item.text("albumMid"),
+                info.text("pmid"), item.text("albumpmid"), item.text("albumPMid"))
+                .firstOrNull(MID::matches)
+        }
         val artist = song.rows("singer").map { it.text("name") }.filter(String::isNotBlank).joinToString("/")
             .ifBlank { song.text("singername") }
         return OnlineTrack("qq:$mid", source.id, Lyrics.decodeHtmlEntities(song.text("title", "name", "songname")),
-            artist, album.text("name", "title"), song.number("interval", "duration"),
-            albumMid?.let { "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg" },
-            albumId = albumMid, vip = song.obj("pay").flag("pay_play"))
+            artist, album.text("name", "title").ifBlank { song.text("albumname", "albumName") }, song.number("interval", "duration"),
+            albumMid?.let(::qqAlbumCover),
+            performers = song.rows("singer").mapNotNull { singer ->
+                singer.text("name").trim().takeIf { it.isNotEmpty() }?.let {
+                    ArtistIdentity(it, mid = singer.text("mid").takeIf(MID::matches).orEmpty())
+                }
+            }, albumId = albumMid, vip = song.obj("pay").flag("pay_play"))
     }
 
     private fun songMid(track: OnlineTrack) = track.id.removePrefix("qq:").takeIf(MID::matches)
@@ -527,3 +537,7 @@ class QqMusicSourceProvider(
     }
 }
 
+
+
+internal fun qqAlbumCover(mid: String): String =
+    "https://y.gtimg.cn/music/photo_new/T002R300x300M000$mid.jpg"

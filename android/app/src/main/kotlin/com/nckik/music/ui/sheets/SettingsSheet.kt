@@ -279,7 +279,7 @@ fun SettingsSheet(
                                 Category.Link -> Unit
                                 Category.Library -> {
                                     GlassSection("聚合搜索", "在搜索结果右侧打开开关，按所选音源搜索。") {
-                                        com.nckik.music.ui.librarySources.filter { it != MusicSourceId.LOCAL }.forEach { source ->
+                                        com.nckik.music.ui.aggregateSources.forEach { source ->
                                             SwitchRow(source.label, source.id in settings.searchSources) { enabled ->
                                                 onUpdate { current -> current.copy(searchSources = if (enabled)
                                                     current.searchSources + source.id else current.searchSources - source.id) }

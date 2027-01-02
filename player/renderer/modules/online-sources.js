@@ -7,6 +7,7 @@ function paintNeNote() {
   const has = S.ne.hasCookie;
   const ok = S.ne.loggedIn;
   S.ne.loggedIn = ok;
+  window.FavoriteAlbums?.neteaseChanged();
   const el = $('#neNote');
   if (el) {
     el.textContent = ok
@@ -130,6 +131,7 @@ async function qrPoll(token) {
     S.ne.loggedIn = true;
     S.ne.hasCookie = true;
     S.ne.nick = r.nickname || '';
+    S.ne.uid = r.uid || r.userId || 0;
     paintNeNote();
     // 登录成功后立刻把当前账号的歌单拉回来；上一个账号的歌单/打开的列表一并作废
     S.ne.view = 'home';
@@ -760,7 +762,7 @@ function mergeBilPageMetadata(t, known) {
   }
 }
 
-async function playBil(t) {
+async function playBil(t, sourceLocked = false) {
   if (!t) return;
   /* 搜索结果里没有 cid，点播放后 cid 会被补进曲目、path 跟着从 bil:BV…:0 变成
    * bil:BV…:<cid>。所以再点同一条时不能只看 path —— 先按 bvid 找回已有曲目，
@@ -787,7 +789,8 @@ async function playBil(t) {
   S.libDirty = true;
   if (fresh) toast(`已加入曲库 · ${t.title}`);
   persistLibrary();
-  await playIndex(i);
+  if (sourceLocked) await playAt(plInsertAfterCurrent(S.tracks[i], true), { ignoreFallback:true });
+  else await playIndex(i);
 }
 
 /* ---------------- 哔哩哔哩登录 ----------------
@@ -1196,7 +1199,7 @@ function neGotoLogin() {
   if (!qrShown()) setTimeout(qrStart, 80);
 }
 
-async function playNet(t) {
+async function playNet(t, sourceLocked = false) {
   const fresh = !S.tracks.some(x => x.path === t.path);
   const i = addTrack(t);
   if (i < 0) return;
@@ -1204,7 +1207,8 @@ async function playNet(t) {
   if (S.srcMode === 'local') renderLibrary();
   persistLibrary();
   if (fresh) toast(`已加入曲库 · ${t.title}`);
-  await playIndex(i);
+  if (sourceLocked) await playAt(plInsertAfterCurrent(S.tracks[i], true), { ignoreFallback:true });
+  else await playIndex(i);
 }
 
 async function openNeLink() {

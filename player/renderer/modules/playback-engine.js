@@ -1641,8 +1641,9 @@ async function playLibRow(libIdx) {
 
 /* 把一首歌插到当前曲之后（列表空则放第一首），返回它在队列里的下标。
  * 已在列表里就不重复插，直接返回已有位置。 */
-function plInsertAfterCurrent(t) {
+function plInsertAfterCurrent(t, sourceLocked = false) {
   const item = plToItem(t);
+  if (sourceLocked) item.sourceLocked = true;
   const list = plItems();
   const at0 = list.findIndex(x => x.id === item.id);
   if (at0 < 0) {

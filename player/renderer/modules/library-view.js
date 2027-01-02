@@ -190,7 +190,7 @@ function clickItemAction(e, track) {
   }
   if (e.target.closest('[data-next]')) {
     e.stopPropagation();
-    plPlayNext(track);
+    plPlayNext(track, track.sourceLocked === true);
     return true;
   }
   return clickFavorite(e, track);
@@ -729,7 +729,33 @@ async function renderPrivateLibrary() {
 
 const localView = { mode: 'songs', detail: '', query: '' };
 
-function localRows(query) {
+function localAlbumGroups(hits, indices) {
+  // 来源或版本有歧义时仍由收藏模块拆桶，保留其完整的分组规则。
+  if (hits.some(t => t.version || t.isPcCopy || t.albumId || t.albumMid || sourceOf(t.path || t.id) !== 'local')) {
+    return window.FavoriteAlbums.groups(hits);
+  }
+  const groups = NckikCore.libraryIndex.groupByAlbums(hits);
+  for (const group of groups) {
+    // 索引已按碟号、曲号排序。仅在平局、缺号或非标准编号时恢复曲库顺序再稳定排序。
+    let disc = 0, number = 0;
+    for (const t of group.tracks) {
+      const d = Number(t.discNumber || 1), n = Number(t.trackNumber);
+      if (!Number.isSafeInteger(d) || d < 1 || !Number.isSafeInteger(n) || n < 1 ||
+          String(d) !== String(t.discNumber || 1) || String(n) !== String(t.trackNumber) ||
+          d < disc || (d === disc && n <= number)) {
+        group.tracks.sort((a,b) => indices.get(a) - indices.get(b));
+        group.tracks = NckikCore.favoriteAlbums.buildAlbumPlaybackPlan(group.tracks).ordered;
+        break;
+      }
+      disc = d;
+      number = n;
+    }
+    group.version = group.tracks[0].version;
+  }
+  return groups;
+}
+
+function localRows(query, navigation) {
   const core = NckikCore.libraryIndex;
   const nav = $('#localViews'), list = $('#libList'), head = $('#localDetail');
   const mode = localView.mode;
@@ -746,9 +772,13 @@ function localRows(query) {
     renderLibrary();
   };
   for (const b of nav.children) b.setAttribute('aria-pressed', String(b.dataset.view === mode));
-  const indices = new Map(S.tracks.map((t, i) => [t, i]));
+  // 只在当前墙与详情之间传递结果。标签写回、曲库刷新等普通重绘一律重建。
+  const cached = mode === 'albums' && navigation?.library === S.tracks &&
+    navigation.positions === S.libPosIndex && navigation.size === S.tracks.length && navigation.query === query;
+  const indices = cached ? navigation.indices : new Map();
+  if (!cached) S.tracks.forEach((t, i) => indices.set(t, i));
   $('#q').placeholder = '歌名 / 歌手 / 专辑 / 文件名 / 拼音首字母';
-  const hits = core.searchLocalTracks(S.tracks, query);
+  const hits = cached ? navigation.hits : core.searchLocalTracks(S.tracks, query);
   let tracks = hits, groups, detail;
   head.replaceChildren();
   list.classList.remove('album-wall');
@@ -762,8 +792,9 @@ function localRows(query) {
   const enter = key => {
     localView.detail = key;
     $('#dLib .dr-body').scrollTop = 0;
-    renderLibrary();
+    renderLibrary(mode === 'albums' ? albumView : undefined);
   };
+  let albumView;
   if (mode === 'smart') {
     button('曲库体检', () => window.Health.open());
     const groups = { top: '常听前 50', added: '近 30 天新增', unplayed: '从未听过', rediscover: '久未听过',
@@ -787,30 +818,57 @@ function localRows(query) {
   }
   if (mode === 'songs') ({ tracks } = core.groupBySongs(hits));
   if (mode === 'hires') tracks = core.filterHiRes(hits);
+  let hasFavorites = false;
   if (mode === 'albums' || mode === 'artists') {
     const albums = mode === 'albums';
-    groups = albums ? core.groupByAlbums(hits) : core.groupByArtists(hits);
+    if (albums) {
+      groups = cached ? navigation.groups : localAlbumGroups(hits, indices);
+      albumView = { library:S.tracks, positions:S.libPosIndex, size:S.tracks.length, query, indices, hits, groups };
+    } else groups = core.groupByArtists(hits);
     const key = g => {
       if (!albums) return g.artist;
       const first = g.tracks[0];
-      const id = first.albumMid || first.albumId;
-      if (id && sourceOf(first.path || first.id) !== 'local') return JSON.stringify([sourceOf(first.path || first.id), id, g.year]);
+      if (first.version || first.isPcCopy || first.albumId || first.albumMid || sourceOf(first.path || first.id) !== 'local') {
+        return JSON.stringify([sourceOf(first.path || first.id),g.album,g.albumArtist,g.year,first.version,first.isPcCopy,first.albumId,first.albumMid]);
+      }
       return JSON.stringify(g.year ? [g.album, g.albumArtist, g.year] : [g.album, g.albumArtist]);
     };
-    detail = groups.find(g => key(g) === localView.detail);
+    detail = localView.detail && groups.find(g => key(g) === localView.detail);
     if (detail) {
       tracks = detail.tracks;
       button('‹ ' + (detail.album || detail.artist), () => enter(''));
-      button(albums ? '播放整张专辑' : '播放全部', () => playGroup(tracks, detail.album || detail.artist));
-      if (albums && tracks[0]?.album?.trim()) button('专辑详情', () => window.PersonalMusic.showAlbum(tracks[0], tracks));
+      if (!albums) button('播放全部', () => playGroup(tracks, detail.artist));
+      else {
+        const track = { ...tracks[0], year:detail.year };
+        const source = sourceOf(track.path || track.id);
+        const host = document.createElement('span');
+        head.append(host);
+        window.FavoriteAlbums.menu(host,track,tracks,source);
+        const play = document.createElement('button');
+        play.className = 'ghost mini';
+        play.textContent = '正在核对曲目…';
+        play.disabled = true;
+        head.append(play);
+        const showPlan = rows => {
+          const plan = NckikCore.favoriteAlbums.buildAlbumPlaybackPlan(rows);
+          play.disabled = !plan.playableCount;
+          play.textContent = plan.skippedCount ? '可播放 ' + plan.playableCount + ' 首（跳过 ' + plan.skippedCount + ' 首不可播）' : '播放整张专辑';
+          play.onclick = () => playGroup(plan.playable,detail.album);
+        };
+        if (source === 'local') window.FavoriteAlbums.checkFiles(tracks).then(showPlan).catch(() => { play.textContent = '无法核对文件'; });
+        else showPlan(tracks);
+        if (track.album?.trim()) button('专辑详情', () => window.PersonalMusic.showAlbum(track, tracks));
+      }
       if (albums) button('扫描专辑响度', () => startLoudnessScan('album', tracks));
       if (albums) button('批量修改专辑标签/封面', () => openTagEditor(tracks, true));
-    } else if (groups.length) {
+    } else if (groups.length || albums) {
       list.classList.toggle('album-wall', albums);
       list.innerHTML = groups.map((g, i) =>
         '<button class="group-tile" data-group="' + i + '">' + thumbHTML(g.album || g.artist, trackArt(g.tracks[0]))
-        + '<span><b>' + esc(g.album || g.artist) + '</b><small>' + (albums ? esc(g.albumArtist) + ' · ' + (g.year ? esc(String(g.year)) + ' · ' : '') : '')
+        + '<span><b>' + esc([g.album || g.artist,g.version].filter(Boolean).join(' · ')) + '</b><small>' + (albums ? esc(g.albumArtist) + ' · ' + (g.year ? esc(String(g.year)) + ' · ' : '') : '')
         + g.trackCount + ' 首' + (g.isHiRes ? ' <em>Hi-Res</em>' : '') + '</small></span></button>').join('');
+      if (albums) hasFavorites = window.FavoriteAlbums.wall(list,query,groups.length);
+      if (!groups.length && !hasFavorites) list.classList.remove('album-wall');
       list.onclick = e => {
         const tile = e.target.closest('[data-group]');
         if (tile) enter(key(groups[+tile.dataset.group]));
@@ -842,7 +900,7 @@ function localRows(query) {
     plReplace(plNormalize(items.map(plToItem)), name, true);
   }
   $('#libCount').textContent = (query ? (mode === 'smart' ? tracks.length : hits.length) + ' / ' + S.tracks.length : tracks.length) + ' 首';
-  if (groups?.length && !detail) {
+  if ((groups?.length || hasFavorites) && !detail) {
     libVirt.active = false;
     fillThumbs(list);
     return null;
@@ -1045,7 +1103,8 @@ async function openTagEditor(items, batch = false, lyricsOnly = false) {
   }
 }
 
-function renderLibrary() {
+function renderLibrary(navigation) {
+  if (window.aggregateSearch?.active) return;
   const local = S.srcMode === 'local';
   $('#localViews').hidden = $('#localDetail').hidden = !local;
   if (!local) {
@@ -1058,7 +1117,7 @@ function renderLibrary() {
   if (S.srcMode === 'bil') { renderBil(); return; }
   if (S.srcMode === 'qqapp' || S.srcMode === 'kugou') { renderUp(S.srcMode); return; }
   const q = ($('#q').value || '').trim().toLowerCase();
-  const filtered = localRows(q);
+  const filtered = localRows(q, navigation);
   if (!filtered) return;
   const list = $('#libList');
   list.onclick = e => {
@@ -1170,7 +1229,7 @@ function setSource(mode, playlistId = '') {
   q.value = '';
   q.placeholder = net ? '搜索网易云：曲名 / 艺人 / 专辑'
     : bilMode ? '搜索哔哩哔哩：标题 / UP 主 / BV 号或链接'
-      : upMode ? '在已读取的歌单里筛选曲目'
+      : upMode ? '搜索单曲 / 专辑 / 歌手'
         : '搜索曲名 / 艺人 / 专辑';
   if (net) {
     updateNeNote();

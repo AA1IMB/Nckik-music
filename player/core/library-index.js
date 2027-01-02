@@ -316,7 +316,7 @@
     return rows.filter(r => r.plays).sort((a,b) => b.plays - a.plays || b.last - a.last).slice(0, 50).map(r => r.t);
   }
 
-  return { smartTracks, INDEX_LETTERS, VIEW_MODES, pinyinInitial, pinyinInitials, isHiResTrack, isLosslessTrack,
+  return { natural, smartTracks, INDEX_LETTERS, VIEW_MODES, pinyinInitial, pinyinInitials, isHiResTrack, isLosslessTrack,
     normalizeFolderPath, groupBySongs, groupByAlbums, groupByArtists, buildFolderTree, filterHiRes,
     searchLocalTracks, buildExportLrc };
 });

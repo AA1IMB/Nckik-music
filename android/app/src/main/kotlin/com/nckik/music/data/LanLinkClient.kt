@@ -144,6 +144,21 @@ object LanLinkClient {
 
     fun fetchInfo(target: LanLinkTarget): LanLinkInfo = decode { json.decodeFromJsonElement(request(target, "/api/info")) }
 
+    internal fun offlineAlbum(target: LanLinkTarget, albumKey: String): LanOfflineAlbumResponse {
+        require(lanKey.matches(albumKey)) { "专辑标识无效，暂时无法核对" }
+        return try {
+            json.decodeFromJsonElement<LanOfflineAlbumResponse>(
+                request(target, "/api/offline-album/${encode(albumKey)}")
+            ).validated(albumKey)
+        } catch (e: AlbumUnavailable) {
+            throw e
+        } catch (_: java.io.IOException) {
+            throw albumError(0)
+        } catch (_: IllegalArgumentException) {
+            throw AlbumUnavailable("INVALID", "电脑清单无效，暂时无法核对")
+        }
+    }
+
     fun fetchLibrary(target: LanLinkTarget, query: String = "", offset: Int = 0, limit: Int = 200): LanLibraryPage =
         decode { json.decodeFromJsonElement(request(target, "/api/library?q=${encode(query)}&offset=$offset&limit=$limit")) }
 
@@ -412,7 +427,7 @@ object LanLinkClient {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
             connection.readTimeout = when {
-                path.startsWith("/api/manifest/") -> 60_000
+                path.startsWith("/api/manifest/") || path.startsWith("/api/offline-album/") -> 60_000
                 path == "/api/collection/delta" -> 25_000
                 path.startsWith("/api/handoff/") -> 18_000
                 else -> 10_000
@@ -430,7 +445,10 @@ object LanLinkClient {
                 connection.setFixedLengthStreamingMode(bytes.size)
                 connection.outputStream.use { it.write(bytes) }
             }
-            when (val status = connection.responseCode) {
+            val status = connection.responseCode
+            if (status !in 200..299 && path.startsWith("/api/offline-album/"))
+                throw albumError(status, connection.getHeaderField("X-Nckik-Offline"))
+            when (status) {
                 in 200..299 -> Unit
                 401, 403 -> {
                     if (path == "/api/collection/delta") throw LanTransferException("请在电脑上允许这台手机同步曲库")

@@ -11,6 +11,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nckik.music.data.*
 import com.nckik.music.sources.*
+import com.nckik.music.ui.SearchEntry
+import com.nckik.music.ui.SearchKind
+import com.nckik.music.ui.directoryRows
 import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.components.*
 import kotlinx.coroutines.*
@@ -102,7 +105,7 @@ internal fun PrivateLibrarySheet(model: MainViewModel, settings: AppSettingsStat
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassChoiceRow("音源", dav, listOf(false to "Navidrome", true to "WebDAV")) { dav = it }
-                key(dav) {
+                key(dav, settings.navidrome, settings.webdav) {
                     if (if (dav) settings.webdav.enabled else settings.navidrome.enabled) {
                         LibraryBrowser(model, settings, dav) { tracks, index ->
                             model.playTrackInQueue(tracks, index)
@@ -165,7 +168,20 @@ private fun LibraryBrowser(model: MainViewModel, settings: AppSettingsState, dav
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (dav || query.isNotBlank()) {
         if (!loading && tracks.isEmpty()) Text(if (dav && index.isEmpty()) "请先扫描曲库" else "没有匹配的歌曲")
-        TrackList(tracks) { play(tracks, it) }
+        var kind by remember(query) { mutableStateOf(SearchKind.SONGS) }
+        if (query.isNotBlank()) GlassChoiceRow("来自当前结果", kind, SearchKind.entries.map { it to it.label }) { kind = it }
+        if (kind == SearchKind.SONGS) TrackList(tracks) { play(tracks, it) }
+        else {
+            var entries by remember(tracks, kind) { mutableStateOf(emptyList<SearchEntry>()) }
+            LaunchedEffect(tracks, kind) {
+                entries = withContext(Dispatchers.Default) {
+                    directoryRows(if (dav) "webdav" else "navidrome", kind, tracks.map { it.copy(sourceLocked = true) })
+                }
+            }
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(entries) { entry -> LibraryRow(entry.name, entry.info) { model.searchBrowse.open(entry) } }
+            }
+        }
     } else {
         fun open(item: OnlinePlaylist, album: Boolean) = task.run {
             val queue = withContext(Dispatchers.IO) {

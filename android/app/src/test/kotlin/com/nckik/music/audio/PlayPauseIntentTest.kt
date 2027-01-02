@@ -1,10 +1,78 @@
 package com.nckik.music.audio
 
+import androidx.media3.common.Player
+import java.lang.reflect.Proxy
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayPauseIntentTest {
+    // 只记录本组测试涉及的播放器调用，模拟底层 stop 本身不会重置播放意图。
+    private class Recorder(var state: Int, var ready: Boolean, val count: Int = 1) {
+        val calls = mutableListOf<String>()
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getPlaybackState" -> state
+                "getPlayWhenReady" -> ready
+                "getMediaItemCount" -> count
+                else -> {
+                    calls += method.name
+                    when (method.name) {
+                        "play" -> ready = true
+                        "pause" -> ready = false
+                        "stop" -> state = Player.STATE_IDLE
+                        "prepare", "seekToDefaultPosition" -> state = Player.STATE_BUFFERING
+                        else -> error("未预期的播放器调用 ${method.name}")
+                    }
+                    null
+                }
+            }
+        } as Player
+    }
+
+    @Test fun activeIntentOnlyAppliesToReadyAndBuffering() {
+        for (state in listOf(Player.STATE_IDLE, Player.STATE_ENDED, Player.STATE_BUFFERING, Player.STATE_READY)) {
+            assertFalse(effectivePlayWhenReady(false, state))
+            assertEquals(state == Player.STATE_BUFFERING || state == Player.STATE_READY,
+                effectivePlayWhenReady(true, state))
+        }
+    }
+
+    @Test fun widgetPreparesOrRewindsWithOnePress() {
+        fun toggle(state: Int, ready: Boolean, count: Int = 1): List<String> {
+            val recorder = Recorder(state, ready, count)
+            recorder.player.toggleWidgetPlayback()
+            return recorder.calls
+        }
+        for (ready in listOf(true, false)) {
+            assertEquals(listOf("prepare", "play"), toggle(Player.STATE_IDLE, ready))
+            assertEquals(listOf("seekToDefaultPosition", "play"), toggle(Player.STATE_ENDED, ready))
+        }
+        for (state in listOf(Player.STATE_BUFFERING, Player.STATE_READY)) {
+            assertEquals(listOf("pause"), toggle(state, true))
+            assertEquals(listOf("play"), toggle(state, false))
+        }
+        assertTrue(toggle(Player.STATE_IDLE, false, 0).isEmpty())
+    }
+
+    @Test fun stopCancelsGapAndFadeBeforeClearingRawIntent() {
+        for (pausing in listOf(false, true)) {
+            val recorder = Recorder(Player.STATE_READY, true)
+            val fade = ManualFadeIntent()
+            if (pausing) fade.beginPause() else fade.beginPlay()
+            recorder.player.stopAndClearIntent(
+                { recorder.calls += "间隙" },
+                { recorder.calls += "淡变"; fade.clear() },
+            )
+            assertEquals(listOf("间隙", "淡变", "pause", "stop"), recorder.calls)
+            assertFalse(recorder.ready)
+            assertFalse(fade.isPendingPause)
+            recorder.player.prepare()
+            assertFalse(fade.effectivePlayWhenReady(recorder.ready))
+        }
+    }
+
     @Test
     fun repeatedPlayPreservesSeekButCanReversePause() {
         val intent = ManualFadeIntent()

@@ -1876,6 +1876,22 @@ body.mini .mini-shell { display: flex; }
 #localDetail .ghost, #tagEditor .ghost, #matchLocal .ghost { width: auto; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #localDetail .folder-row { width: 100%; text-align: left; justify-content: start; height: 38px; }
 .group-tile em { color: var(--acInk, var(--ac)); font-style: normal; font-weight: 650; }
+#artistPanel:not(.album-detail) #albumMenu, #albumMenu:empty { display:none; }
+.album-menu { position:relative; display:inline-flex; }
+.album-menu [role=menu] { position:absolute; z-index:5; top:100%; right:0; min-width:max-content;
+  padding:5px; border:1px solid var(--panelBd); border-radius:10px; background:var(--panel); box-shadow:0 5px 16px #0003; }
+#albumMenu [role=menu], #localDetail .album-menu [role=menu] { right:auto; left:0; }
+.fav-album-head { display:flex; grid-column:1/-1; flex-wrap:wrap; align-items:center; gap:6px; font-size:14px; }
+.fav-album-head small { color:var(--fg2); }
+.fav-album-head div { flex-basis:100%; display:flex; flex-wrap:wrap; gap:4px; }
+.fav-album-head [aria-pressed=true] { background:var(--track); color:var(--acInk,var(--ac)); }
+.album-wall [data-fav-album] small { white-space:normal; overflow-wrap:anywhere; }
+.album-wall button:focus-visible, .album-menu button:focus-visible { outline:2px solid currentColor; }
+.album-undo { position:fixed; z-index:9999; bottom:24px; left:50%; transform:translateX(-50%); background:var(--panel);
+  border:1px solid var(--panelBd); padding:8px 14px; border-radius:12px; box-shadow:0 5px 16px #0003; white-space:nowrap; }
+#artistPanel .album-undo { position:static; transform:none; text-align:center; }
+#artistPanel.album-detail .artist-tools { flex-wrap:wrap; }
+#artistPanel.album-detail #artistCategory { flex-basis:100%; }
 #libList.album-wall { display: grid; grid-template-columns: repeat(auto-fit,minmax(115px,1fr)); gap: 14px 9px; }
 .group-tile { width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px; text-align: left; }
 .group-tile:hover, [data-tags]:hover, #tagMenu button:hover { background: var(--cardHover); color: var(--fg); }
@@ -2345,5 +2361,13 @@ body.low-motion .cover-tilt > .rhy-ring { transition: none; }
 .multi-row { gap:6px; margin:6px 0; }
 .multi-row button:not(:first-child) { flex:none; }
 .multi-row button:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
+.catalog-tabs { display:flex; gap:6px; padding:6px 0; }
+.catalog-tabs button { flex:1; }
+.catalog-tabs [aria-selected="true"] { background:var(--track); color:var(--fg); font-weight:700; }
+#multiResults button:focus-visible, #artistPanel button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+#multiResults .catalog-entry, .catalog-pages button { white-space:normal; overflow-wrap:anywhere; line-height:1.55; }
+#multiResults .row-actions button { opacity:1; }
+.catalog-pages { flex-basis:100%; display:grid; min-width:0; }
+#artistPanel .artist-album { width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere; margin:3px 0; }
 .shared-colors div { flex:1; padding:14px; border-radius:10px; }
 .shared-colors span { display:block; margin-top:8px; padding:10px; border-radius:8px; }

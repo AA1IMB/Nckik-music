@@ -147,8 +147,11 @@ class SourceRegistry(
     internal suspend fun neteaseAlbum(song: OnlineTrack) = netease.albumDetails(song)
     internal suspend fun neteaseArtist(id: Long) = netease.artistDetails(id)
 
-    suspend fun search(source: MusicSourceId, query: String, limit: Int = 20, purpose: String = "play"): SourceResult<List<OnlineTrack>> =
-        get(source)?.search(query, limit, purpose) ?: unsupported()
+    suspend fun search(source: MusicSourceId, query: String, limit: Int = 20, purpose: String = "play", offset: Int = 0, page: Int = 1): SourceResult<List<OnlineTrack>> =
+        get(source)?.search(query, limit, purpose, offset, page) ?: unsupported()
+
+    internal suspend fun searchAlbums(query: String, limit: Int, offset: Int) = netease.searchAlbums(query, limit, offset)
+    internal suspend fun searchArtists(query: String, limit: Int, offset: Int) = netease.searchArtists(query, limit, offset)
 
     suspend fun userPlaylists(source: MusicSourceId): SourceResult<List<OnlinePlaylist>> =
         get(source)?.userPlaylists() ?: unsupported()

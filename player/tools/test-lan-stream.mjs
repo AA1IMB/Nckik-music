@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import fs from 'node:fs/promises';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -224,6 +225,92 @@ test('播放期间自动收紧下载限速，结束串流后恢复用户选择',
   await download.body.cancel();
 });
 
+test('离线专辑仅列授权整曲，复用摘要且不返回不完整清单', async t => {
+  const { server, tracks, json, request, dir } = await setup(t, true);
+  const root = '/api/offline-album/';
+  const seed = tracks[1];
+  Object.assign(seed, { discNumber: 2, trackNumber: 1, year: 2024, albumArtist: '甲' });
+  const first = { ...seed, path: tracks[0].audioFile, discNumber: 1, trackNumber: 7, title: dir };
+  tracks.push(first, ...[...online, 'navidrome:123', 'https://private.invalid/a.wav', 'relative.wav']
+    .map(path => ({ ...seed, path })), { ...seed, path: join(dir, '分轨.wav'), cueFile: '分轨.cue' },
+    { ...seed, path: join(dir, '片段.wav'), endSec: 4 }, { ...seed, path: join(dir, '起点.wav'), startSec: 4 });
+  const { offlineAlbum: key, id } = (await json('/api/library')).items[1];
+  assert.ok((await json('/api/info')).capabilities.includes('offline-album-diff'));
+  const manifest = await json('/api/manifest/' + id);
+  const open = fs.open;
+  let reads = 0;
+  t.mock.method(fs, 'open', async (...args) => {
+    const file = await open(...args);
+    const stream = file.createReadStream.bind(file);
+    file.createReadStream = options => { reads++; return stream(options); };
+    return file;
+  });
+  const page = await json(root + key);
+  assert.equal(reads, 2);
+  assert.deepEqual(page.album, { albumKey: key, album: 'Blue', albumArtist: '甲', year: '2024',
+    total: 2, revision: page.album.revision });
+  assert.match(page.album.revision, /^[a-f0-9]{64}$/);
+  assert.deepEqual(page.items.map(i => [i.title, i.discNumber, i.trackNumber]), [['', 1, 7], ['雨', 2, 1]]);
+  const library = (await json('/api/library')).items;
+  for (const item of page.items) {
+    const expected = library.find(i => i.id === item.id);
+    assert.deepEqual(item, { ...expected, size: item.size, etag: item.etag, sha256: item.sha256 });
+    assert.equal(item.offlineAlbum, key);
+    assert.match(item.etag, /^"[a-f0-9]{64}"$/);
+    const content = item.id === id ? bytes.subarray(8) : bytes;
+    assert.equal(item.size, content.length);
+    assert.equal(item.sha256, createHash('sha256').update(content).digest('hex'));
+  }
+  assert.equal(page.items[1].etag, manifest.etag);
+  assert.deepEqual(await json(root + encodeURIComponent(key)), page);
+  assert.deepEqual(await json(root + key.slice(4)), page);
+  assert.equal(reads, 2);
+  await writeFile(seed.path, '新内容');
+  const updated = await json(root + key);
+  assert.equal(reads, 3);
+  assert.notEqual(updated.album.revision, page.album.revision);
+  for (const field of ['size', 'etag', 'sha256']) assert.notEqual(updated.items[1][field], page.items[1][field]);
+  assert.deepEqual(await json(root + '0'.repeat(24), 404), {
+    ok: false, code: 'ALBUM_NOT_FOUND', error: '未在电脑授权曲库中找到对应专辑，暂时无法核对'
+  });
+  await writeFile(first.path, '');
+  assert.equal((await json(root + key, 503)).code, 'DIR_UNAVAILABLE');
+  await rm(first.path);
+  assert.deepEqual(await json(root + key, 503), {
+    ok: false, code: 'DIR_UNAVAILABLE', error: '电脑目录或文件暂不可用，暂时无法核对'
+  });
+  server.setOffline(false);
+  const denied = await request(root + key);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('x-nckik-offline'), 'disabled');
+  assert.ok(!(await json('/api/info')).capabilities.includes('offline-album-diff'));
+});
+
+test('核对期间版本变化或撤权中止清单', async t => {
+  const { tracks, server, json, request } = await setup(t, true);
+  const url = '/api/offline-album/' + (await json('/api/library')).items[1].offlineAlbum;
+  const open = fs.open;
+  let revoke = false;
+  t.mock.method(fs, 'open', async (...args) => {
+    const file = await open(...args);
+    const stat = file.stat.bind(file);
+    let calls = 0;
+    file.stat = async () => {
+      if (++calls === 2) {
+        if (revoke) server.setOffline(false);
+        else await writeFile(tracks[1].path, '正在更新');
+      }
+      return stat();
+    };
+    return file;
+  });
+  assert.equal((await json(url, 409)).code, 'FILE_CHANGED');
+  revoke = true;
+  const denied = await request(url);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('x-nckik-offline'), 'disabled');
+});
+
 test('加密配对只有一次，重启可重连，撤权只影响指定手机', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'nckik-trust-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -245,7 +332,7 @@ test('加密配对只有一次，重启可重连，撤权只影响指定手机',
     }, res => {
       let data = '';
       res.on('data', chunk => { data += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, ...JSON.parse(data || '{}') }));
+      res.on('end', () => resolve({ status: res.statusCode, offlineHeader: res.headers['x-nckik-offline'], ...JSON.parse(data || '{}') }));
     });
     req.on('error', reject);
     req.end(name ? JSON.stringify(typeof name === "object" ? name : { name }) : undefined);
@@ -292,10 +379,22 @@ test('加密配对只有一次，重启可重连，撤权只影响指定手机',
   assert.equal((await call('/api/offline-playlists', second.token)).status, 403);
   assert.ok((await call('/api/info', first.token)).capabilities.includes('offline'));
   assert.ok(!(await call('/api/info', second.token)).capabilities.includes('offline'));
+  assert.ok((await call('/api/info', first.token)).capabilities.includes('offline-album-diff'));
+  assert.ok(!(await call('/api/info', second.token)).capabilities.includes('offline-album-diff'));
+  const albumUrl = '/api/offline-album/' + '0'.repeat(24);
+  assert.equal((await call(albumUrl, first.token)).status, 404);
+  assert.equal((await call(albumUrl, second.token)).offlineHeader, 'disabled');
   server.allowDevice({ id: status.trustedDevices[0].id, enabled: false });
+  const denied = await call(albumUrl, first.token);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.offlineHeader, 'disabled');
+  assert.ok(!(await call('/api/info', first.token)).capabilities.includes('offline-album-diff'));
   assert.equal((await call('/api/offline-playlists', first.token)).status, 403);
   assert.ok(!(await call('/api/info', first.token)).capabilities.includes('offline'));
   server.revoke(status.trustedDevices[0].id);
+  const revoked = await call(albumUrl, first.token);
+  assert.equal(revoked.status, 403);
+  assert.equal(revoked.offlineHeader, 'disabled');
   assert.equal((await call('/api/library', first.token)).status, 403);
   assert.equal((await call('/api/library', second.token)).status, 200);
   assert.equal((await openTrust()).list().length, 1);

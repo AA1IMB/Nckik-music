@@ -21,9 +21,16 @@ internal fun artworkReferer(host: String): String? = when {
     else -> null
 }
 
+private val qqAlbumPath = Regex("/music/photo_new/T002R300x300M000[0-9A-Za-z]{8,24}\\.jpg")
+
 internal fun artworkUrls(raw: String, maxEdge: Int): List<String> {
     val url = raw.coverUrl() ?: return emptyList()
     val uri = URI(url)
+    // 与桌面端一致，仅替换公共专辑图的尺寸，不改写签名地址。
+    if (uri.host.equals("y.gtimg.cn", true) && uri.rawQuery == null && uri.rawFragment == null &&
+        qqAlbumPath.matches(uri.rawPath)) {
+        return listOf(url, url.replace("T002R300x300", "T002R500x500"))
+    }
     if (!uri.host.matchesDomain("music.126.net") ||
         uri.rawQuery.orEmpty().split('&').any { it.startsWith("param=", true) }) return listOf(url)
     val base = url.substringBefore('#')
@@ -62,7 +69,7 @@ internal object RemoteArtworkLoader {
                 // 缩放参数可能使签名失效，继续尝试原始地址。
             }
         }
-        return if (maxEdge > 360) urls.lastOrNull()?.let(AccountAvatarLoader::cached) else null
+        return if (maxEdge > 360) urls.firstNotNullOfOrNull(AccountAvatarLoader::cached) else null
     }
 
     private suspend fun download(startUrl: String, maxEdge: Int): Bitmap? {

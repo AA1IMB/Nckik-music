@@ -1,0 +1,141 @@
+{
+  "说明": "用单字符索引电脑与手机样本。分类与选择的每个字符代表重复 24 次后的曲目标识，感叹号代表非法输入。",
+  "pc": {
+    "a": {
+      "id": "lan:aaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 10,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ext": "flac",
+      "discNumber": 2,
+      "trackNumber": 1
+    },
+    "b": {
+      "id": "lan:bbbbbbbbbbbbbbbbbbbbbbbb",
+      "size": 20,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "ext": "flac",
+      "discNumber": 0,
+      "trackNumber": 2
+    },
+    "c": {
+      "id": "lan:cccccccccccccccccccccccc",
+      "size": 30,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "ext": "flac",
+      "discNumber": 1,
+      "trackNumber": 1
+    },
+    "d": {
+      "id": "lan:dddddddddddddddddddddddd",
+      "size": 40,
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ext": "flac",
+      "discNumber": 1,
+      "trackNumber": 0
+    },
+    "e": {
+      "id": "lan:eeeeeeeeeeeeeeeeeeeeeeee",
+      "size": 50,
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ext": "flac",
+      "discNumber": 1,
+      "trackNumber": 2
+    }
+  },
+  "phone": {
+    "a": {
+      "id": "pcfile:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:aaaaaaaaaaaaaaaaaaaaaaaa",
+      "fileSize": 10,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "b": {
+      "id": "pcfile:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:bbbbbbbbbbbbbbbbbbbbbbbb",
+      "fileSize": 20,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "c": {
+      "id": "pcfile:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc:cccccccccccccccccccccccc",
+      "fileSize": 30,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "d": {
+      "id": "pcfile:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd:dddddddddddddddddddddddd",
+      "fileSize": 40,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "e": {
+      "id": "pcfile:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:eeeeeeeeeeeeeeeeeeeeeeee",
+      "fileSize": 50,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "m": {
+      "id": "pcfile:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:aaaaaaaaaaaaaaaaaaaaaaaa",
+      "fileSize": 10,
+      "fileExists": false,
+      "ext": " .FLAC "
+    },
+    "x": {
+      "id": "pcfile:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff:bbbbbbbbbbbbbbbbbbbbbbbb",
+      "fileSize": 20,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "y": {
+      "id": "pcfile:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:bbbbbbbbbbbbbbbbbbbbbbbb",
+      "fileSize": 21,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "z": {
+      "id": "pcfile:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:bbbbbbbbbbbbbbbbbbbbbbbb",
+      "fileSize": 20,
+      "fileExists": true,
+      "ext": "wav"
+    },
+    "i": {
+      "id": "ne:123",
+      "fileSize": 10,
+      "fileExists": true,
+      "ext": " .FLAC "
+    },
+    "j": {
+      "id": "pcfile:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc:cccccccccccccccccccccccc",
+      "fileSize": 30,
+      "fileExists": true,
+      "ext": " .FLAC ",
+      "trackNumber": 1,
+      "pcTrackId": "lan:cccccccccccccccccccccccc",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "cases": [
+    {"name":"无变化连查","pc":"ab","phone":"ab","missing":"","added":"","changed":"","phoneOnly":"","unchanged":"ba","select":"ab","selected":"","estimatedBytes":0},
+    {"name":"本机缺失","pc":"a","phone":"m","missing":"a","added":"","changed":"","phoneOnly":"","unchanged":"","select":"a","selected":"a","estimatedBytes":10},
+    {"name":"新增不默认选","pc":"b","phone":"","missing":"","added":"b","changed":"","phoneOnly":"","unchanged":"","select":"","selected":"","estimatedBytes":0},
+    {"name":"内容变化","pc":"b","phone":"x","missing":"","added":"","changed":"b","phoneOnly":"","unchanged":"","select":"b","selected":"b","estimatedBytes":20},
+    {"name":"仅手机保留","pc":"a","phone":"ab","missing":"","added":"","changed":"","phoneOnly":"b","unchanged":"a","select":"b","selected":"","estimatedBytes":0},
+    {"name":"四类混合","pc":"abcd","phone":"mxde","missing":"a","added":"c","changed":"b","phoneOnly":"e","unchanged":"d","select":"edcba","selected":"acb","estimatedBytes":60},
+    {"name":"择优匹配","pc":"ab","phone":"mxyzab","missing":"","added":"","changed":"","phoneOnly":"","unchanged":"ba","select":"ab","selected":"","estimatedBytes":0},
+    {"name":"长度变化","pc":"b","phone":"y","missing":"","added":"","changed":"b","phoneOnly":"","unchanged":"","select":"b","selected":"b","estimatedBytes":20},
+    {"name":"扩展名变化","pc":"b","phone":"z","missing":"","added":"","changed":"b","phoneOnly":"","unchanged":"","select":"b","selected":"b","estimatedBytes":20},
+    {"name":"非法和重复选择","pc":"abc","phone":"mxj","missing":"a","added":"","changed":"b","phoneOnly":"","unchanged":"c","select":"!aaccf","selected":"a","estimatedBytes":10},
+    {"name":"稳定曲序","pc":"abecdab","phone":"i","missing":"","added":"cbeda","changed":"","phoneOnly":"","unchanged":"","select":"ba","selected":"ba","estimatedBytes":30},
+    {"name":"手机曲序","pc":"a","phone":"adj","missing":"","added":"","changed":"","phoneOnly":"cd","unchanged":"a","select":"","selected":"","estimatedBytes":0}
+  ],
+  "checks": [
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":["甲","甲"],"connectedOwner":"甲","pcSupported":true,"pcOnline":true},"expected":{"ok":true}},
+    {"input":{"albumId":"非法","phoneOwners":["甲","甲"],"connectedOwner":"甲","pcSupported":true,"pcOnline":true},"expected":{"ok":false,"code":"UNKNOWN_SOURCE","message":"来源不明或非当前已配对电脑，暂时无法核对"}},
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":[],"connectedOwner":"甲","pcSupported":true,"pcOnline":true},"expected":{"ok":false,"code":"UNKNOWN_SOURCE","message":"来源不明或非当前已配对电脑，暂时无法核对"}},
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":[""],"connectedOwner":"甲","pcSupported":true,"pcOnline":true},"expected":{"ok":false,"code":"UNKNOWN_SOURCE","message":"来源不明或非当前已配对电脑，暂时无法核对"}},
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":["甲","乙"],"connectedOwner":"甲","pcSupported":true,"pcOnline":true},"expected":{"ok":false,"code":"UNKNOWN_SOURCE","message":"来源不明或非当前已配对电脑，暂时无法核对"}},
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":["甲","甲"],"connectedOwner":"","pcSupported":true,"pcOnline":true},"expected":{"ok":false,"code":"UNKNOWN_SOURCE","message":"来源不明或非当前已配对电脑，暂时无法核对"}},
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":["甲","甲"],"connectedOwner":"乙","pcSupported":true,"pcOnline":true},"expected":{"ok":false,"code":"UNKNOWN_SOURCE","message":"来源不明或非当前已配对电脑，暂时无法核对"}},
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":["甲","甲"],"connectedOwner":"甲","pcSupported":false,"pcOnline":false},"expected":{"ok":false,"code":"PC_OFFLINE","message":"电脑离线或暂不可连接，暂时无法核对"}},
+    {"input":{"albumId":"lan:aaaaaaaaaaaaaaaaaaaaaaaa","phoneOwners":["甲","甲"],"connectedOwner":"甲","pcSupported":false,"pcOnline":true},"expected":{"ok":false,"code":"LEGACY_PC","message":"当前电脑版本暂不支持差异检查，请使用原有保存入口"}}
+  ]
+}

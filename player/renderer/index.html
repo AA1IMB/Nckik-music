@@ -234,7 +234,7 @@
 <dialog id="artistPanel" aria-labelledby="artistName">
   <header><span id="artistAvatar" aria-hidden="true"></span><strong id="artistName"></strong>
     <button class="ghost mini" id="artistClose" aria-label="关闭">✕</button></header>
-  <div class="artist-tools"><b id="artistCategory"></b><button class="ghost mini" id="artistPlay">播放全部</button></div>
+  <div class="artist-tools"><b id="artistCategory"></b><span id="albumMenu"></span><button class="ghost mini" id="artistPlay">播放全部</button></div>
   <div id="albumNotice" hidden><span id="albumStatus" role="status"></span>
     <button class="ghost mini" id="albumRetry" hidden>重试</button>
   </div>
@@ -1288,7 +1288,9 @@
 <script src="../core/lyrics.js"></script>
 <script src="../core/replaygain.js"></script>
 <script src="../core/peq.js"></script>
+<script src="../core/search-catalog.js"></script>
 <script src="../core/library-index.js"></script>
+<script src="../core/favorite-albums.js"></script>
 <script src="../core/queue.js"></script>
 <script src="../core/solar.js"></script>
 <script src="../core/palette.js"></script>
@@ -1315,6 +1317,7 @@
 <script src="modules/settings-tools.js"></script>
 <script src="modules/practice.js"></script>
 <script src="modules/health.js"></script>
+<script src="modules/favorite-albums.js"></script>
 <script src="modules/personal-music.js"></script>
 <script src="modules/multi-search.js"></script>
 <script src="app.js"></script>

@@ -585,8 +585,11 @@ group('PEQ 数字频响', () => {
 });
 
 const modules = [
+  ['offline-album-diff', 'offlineAlbumDiff', require('../core/offline-album-diff.js')],
+  ['search-catalog', 'searchCatalog', require('../core/search-catalog.js')],
   ['radio', 'radio', require('../core/radio.js')],
   ['library-index', 'libraryIndex', libraryIndex],
+  ['favorite-albums', 'favoriteAlbums', require('../core/favorite-albums.js')],
   ['loudness', 'loudness', require('../core/loudness.js')],
   ['playback-fade', 'playbackFade', require('../core/playback-fade.js')],
   ['device-profiles', 'deviceProfiles', require('../core/device-profiles.js')],
@@ -622,7 +625,7 @@ group('核心模块边界', () => {
       assert.deepEqual(Object.keys(browser.NckikCore[key]), Object.keys(api));
     });
     check(key + ' 的 CommonJS 边界只允许声明的同目录核心模块', () => {
-      const declared = { theme: [['./palette.js', 'palette']],
+      const declared = { favoriteAlbums: [['./library-index', 'libraryIndex']], theme: [['./palette.js', 'palette']],
         playlistCodec: [['./theme.js', 'theme'], ['./cue.js', 'cue'], ['./peq.js', 'peq'], ['./stats.js', 'stats'], ['./device-profiles.js', 'deviceProfiles']] }[key] || [];
       const dependencies = [];
       const commonJS = createContext({ URL, module: { exports: {} }, require(specifier) {
@@ -680,9 +683,9 @@ function assertGolden(actual, expected, tolerance, path = '结果') {
   }
 }
 
-for (const [file, key, api] of modules.filter(([file]) => !['playlist-codec', 'playback-fade', 'device-profiles'].includes(file))) {
+for (const [file, key, api] of modules.filter(([file]) => !['playlist-codec', 'playback-fade', 'device-profiles', 'favorite-albums', 'offline-album-diff'].includes(file))) {
   group(file + ' 黄金向量', () => {
-    const fixture = JSON.parse(readFileSync(new URL('../core/fixtures/' + file + '.json', import.meta.url), 'utf8'));
+    const fixture = JSON.parse(readFileSync(new URL('../core/fixtures/' + (key === 'searchCatalog' ? 'search-296' : file) + '.json', import.meta.url), 'utf8'));
     eq('向量格式版本', fixture.version, 1);
     for (const vector of fixture.cases) {
       const { name, operation, args, expected, tolerance, error } = vector;
@@ -692,6 +695,16 @@ for (const [file, key, api] of modules.filter(([file]) => !['playlist-codec', 'p
             const core = runtime === 'CommonJS' ? globalThis.NckikCore : browser.NckikCore;
             const actual = audioVector(core, operation, structuredClone(args));
             assertGolden(structuredClone(actual), expected, tolerance);
+            return;
+          }
+          if (key === 'searchCatalog' && operation === 'requests') {
+            const s = implementation.session(), [sources, errors] = args;
+            s.reset('春', sources);
+            sources.forEach((source, i) => s.finish(s.begin(source), [], false, errors[i]));
+            const retry = s.begin(sources[2], 'songs', 'retry');
+            const result = [!!retry, !!s.begin(sources[0]), !!s.page(sources[1]).error, !!s.begin('bilibili')];
+            s.reset();
+            assert.deepEqual([...result, s.finish(retry)], expected);
             return;
           }
           assert.ok(Object.hasOwn(implementation, operation) && typeof implementation[operation] === 'function');

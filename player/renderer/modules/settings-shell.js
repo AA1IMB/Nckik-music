@@ -1227,6 +1227,16 @@ function bind() {
     b.onclick = () => { clearTimeout(qTimer); setSource(b.dataset.qsrc); };
   });
   $$('#segSrc b').forEach(b => {
+    b.tabIndex = 0;
+    b.setAttribute('role', 'button');
+    b.onkeydown = event => {
+      if (!['Enter',' ','ArrowLeft','ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'ArrowLeft') (b.previousElementSibling || b.parentNode.lastElementChild).focus();
+      else if (event.key === 'ArrowRight') (b.nextElementSibling || b.parentNode.firstElementChild).focus();
+      else b.click();
+    };
     b.onclick = () => { clearTimeout(qTimer); setSource(b.dataset.s); };
   });
   $('#btnNeOpen').onclick = openNeLink;
@@ -1513,6 +1523,12 @@ function bind() {
     if (document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape' && playlistPicker.item) { e.preventDefault(); closePlaylistPicker(true); return; }
     if (e.key === 'Escape' && lyricMatch) { e.preventDefault(); finishLyricMatch(); return; }
+    if (e.key === 'Escape' && e.target.closest?.('#dLib') && !e.isComposing) {
+      e.preventDefault();
+      if (libraryDocked) $('#btnLib').focus();
+      else $('#dLib [data-close]').click();
+      return;
+    }
     const tag = e.target && e.target.tagName;
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
       || (e.target && e.target.isContentEditable);

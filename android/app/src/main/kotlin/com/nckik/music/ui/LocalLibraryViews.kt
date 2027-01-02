@@ -18,8 +18,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nckik.music.core.LibraryIndex
 import com.nckik.music.core.LibraryTrack
-import com.nckik.music.data.LocalTrack
-import com.nckik.music.data.indexEntry
+import com.nckik.music.data.*
+import com.nckik.music.core.FavoriteAlbums
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.ui.platform.LocalContext
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.ui.components.*
 import com.nckik.music.ui.sheets.*
@@ -70,6 +72,13 @@ internal fun LocalLibraryViews(
 ) {
     val tokens = LocalNckikTheme.current
     var mode by rememberSaveable { mutableIntStateOf(0) }
+    var favoriteSortBy by rememberSaveable { mutableStateOf("favoritedAt") }
+    var favoriteSourceFilter by rememberSaveable { mutableStateOf("all") }
+    val scopes = remember(state.accounts, state.settings.navidrome, state.settings.webdav) { model.activeFavoriteAlbumScopes() }
+    var selected by remember(scopes) { mutableStateOf<LibraryTrack?>(null) }
+    selected?.let { record ->
+        AlbumSheet(record.albumSeed(), state, model, favoriteRecord = record, onLogin = login) { selected = null }
+    }
     var healthOpen by remember { mutableStateOf(false) }
     if (healthOpen) HealthSheet(state.tracks, model.health) { healthOpen = false }
     var smart by rememberSaveable { mutableStateOf(SmartGroup.Top) }
@@ -137,6 +146,7 @@ internal fun LocalLibraryViews(
                     }
                 }
             }
+            if (mode == 1 && state.favoriteAlbumUndo != null) AlbumUndoBar(model)
             if (mode == 5) {
                 playlists()
             } else {
@@ -160,10 +170,50 @@ internal fun LocalLibraryViews(
                         maxWidth >= 560.dp || screen.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE -> 3
                         else -> 2
                     }
-                    if (currentRows.albums.isNotEmpty()) {
+                    val query = remember(mode, state.favoriteAlbums, scopes, favoriteSortBy, favoriteSourceFilter) {
+                        if (mode != 1) FavoriteAlbums.Query(emptyList(), emptyList()) else
+                            FavoriteAlbums.queryFavorites(state.favoriteAlbums, scopes, favoriteSortBy, favoriteSourceFilter)
+                    }
+                    LaunchedEffect(query.sources, mode, state.loading) {
+                        if (mode == 1 && !state.loading && favoriteSourceFilter !in query.sources) favoriteSourceFilter = "all"
+                    }
+                    val hasFavorites = query.items.isNotEmpty()
+                    if (hasFavorites || currentRows.albums.isNotEmpty()) {
+                        var library by remember(state.tracks) { mutableStateOf<List<LibraryTrack>?>(null) }
+                        LaunchedEffect(state.tracks, query.sources) {
+                            if ("local" in query.sources) library = withContext(Dispatchers.Default) {
+                                state.tracks.map { it.favoriteAlbumEntry() }
+                            }
+                        }
                         val edge = (maxWidth - 12.dp * (columns - 1)) / columns
                         LazyVerticalGrid(GridCells.Fixed(columns), contentPadding = PaddingValues(top = 4.dp, bottom = bottom),
                             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            if (hasFavorites) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("已收藏的专辑", color = tokens.fg, style = MaterialTheme.typography.titleMedium)
+                                        Text("本机保存 · 按当前账号隔离", color = tokens.ctl, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        AlbumChip("收藏时间", favoriteSortBy == "favoritedAt") { favoriteSortBy = "favoritedAt" }
+                                        AlbumChip("名称", favoriteSortBy == "name") { favoriteSortBy = "name" }
+                                        Spacer(Modifier.width(4.dp))
+                                        for (source in listOf("all") + query.sources) {
+                                            AlbumChip(FavoriteAlbums.labels[source] ?: "全部", favoriteSourceFilter == source) {
+                                                favoriteSourceFilter = source
+                                            }
+                                        }
+                                    }
+                                }
+                                items(query.items, key = { "fav:${it["key"]}" }) { record ->
+                                    SavedAlbumCard(record, library, edge) { selected = record }
+                                }
+                                if (currentRows.albums.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Text("本地专辑", color = tokens.fg, style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
                             items(currentRows.albums) { album ->
                                 Box {
                                     val tracks = remember(album) { album.tracks.originals() }
@@ -212,23 +262,81 @@ internal fun LocalLibraryViews(
         }
     }
     adding?.let { AddToPlaylistDialog(it, model, login, onDismiss = { adding = null }) }
-    detail?.let { (title, tracks) ->
-        var albumOpen by remember(tracks) { mutableStateOf(false) }
+    detail?.let { (title, original) ->
+        // 补齐或切换版本后仍在当前弹层，不能继续使用打开时的旧地址。
+        val tracks = remember(original, state.tracks, mode) {
+            val keys = original.filter { it.isPcCopy && !it.albumId.isNullOrBlank() }.map { it.albumId }.toSet()
+            if (mode != 1 || keys.isEmpty()) original
+            else original.filterNot { it.isPcCopy && it.albumId in keys } +
+                state.tracks.filter { it.isPcCopy && it.albumId in keys }
+        }
+        var albumOpen by remember(original) { mutableStateOf(false) }
+        val context = LocalContext.current
+        var plan by remember(tracks) { mutableStateOf<FavoriteAlbums.Plan?>(null) }
+        LaunchedEffect(tracks) {
+            if (mode == 1) plan = withContext(Dispatchers.IO) {
+                FavoriteAlbums.buildAlbumPlaybackPlan(tracks.map { it.checkedAlbumTrack(context).favoriteAlbumEntry() })
+            }
+        }
+        val playable = remember(plan, tracks) { plan?.playable?.originals() ?: tracks }
         UtilitySheet(title, { detail = null }) {
-            PlayAllButton(tracks.size, enabled = true) { model.playAll(tracks); detail = null }
+            PlayAllButton(playable.size, enabled = mode != 1 || plan != null) { model.playAll(playable); detail = null }
+            plan?.takeIf { it.skippedCount > 0 }?.let {
+                Text("可播放 ${it.playableCount} 首（跳过 ${it.skippedCount} 首不可播）")
+            }
             if (mode == 1 && tracks.firstOrNull()?.album?.isNotBlank() == true)
                 GlassTextButton({ albumOpen = true }) { Text("专辑详情") }
             if (mode == 1) GlassTextButton({ model.scanLoudness(tracks) }) { Text("扫描专辑响度") }
             if (mode == 1 && tracks.none { it.isPcCopy }) GlassTextButton({ detail = null; model.editTags(tracks, true) }) { Text("批量编辑专辑标签") }
             LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                itemsIndexed(tracks) { index, track ->
-                    LibraryTrackRow(track, true, onScanGain = { model.scanLoudness(listOf(track)) }, onEdit = { detail = null; model.editTags(listOf(track)) },
-                        onAddToPlaylist = { adding = track }) { model.playTrackInQueue(tracks, index); detail = null }
+                itemsIndexed(plan?.ordered?.originals() ?: tracks) { index, track ->
+                    val position = if (mode == 1) playable.indexOfFirst { it === track } else index
+                    LibraryTrackRow(track, position >= 0 && (mode != 1 || plan != null), onScanGain = { model.scanLoudness(listOf(track)) }, onEdit = { detail = null; model.editTags(listOf(track)) },
+                        onAddToPlaylist = { adding = track }) { model.playTrackInQueue(playable, position); detail = null }
                 }
             }
         }
         if (albumOpen && mode == 1 && tracks.isNotEmpty()) {
-            com.nckik.music.ui.sheets.AlbumSheet(tracks.first(), state, model, tracks) { albumOpen = false }
+            com.nckik.music.ui.sheets.AlbumSheet(tracks.first(), state, model, tracks, onLogin = login) { albumOpen = false }
         }
     }
+}
+
+@Composable
+private fun AlbumChip(label: String, selected: Boolean, click: () -> Unit) {
+    val tokens = LocalNckikTheme.current
+    Box(Modifier.background(if (selected) tokens.ac.copy(alpha = .24f) else tokens.glassCard, tokens.capsuleShape)
+        .clickable(onClick = click).padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) tokens.fg else tokens.ctl,
+            fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Bold else null)
+    }
+}
+
+@Composable
+private fun SavedAlbumCard(record: LibraryTrack, library: List<LibraryTrack>?, edge: Dp, click: () -> Unit) {
+    val context = LocalContext.current
+    val source = record.albumText("source")
+    var resolution by remember(record, library) { mutableStateOf<FavoriteAlbums.Resolution?>(null) }
+    LaunchedEffect(record, library) {
+        if (source == "local" && library != null) resolution = withContext(Dispatchers.IO) {
+            resolveSavedLocalAlbum(context, record, library)
+        }
+    }
+    val refs = record.albumRefs()
+    val status = when {
+        source == "local" -> resolution?.let {
+            when {
+                it.foundCount == 0 -> "未找到原版"
+                edge < 160.dp -> "已找到 ${it.foundCount} 首\n本机可播 ${it.playableCount} 首"
+                else -> "已找到 ${it.foundCount} 首 · 本机可播 ${it.playableCount} 首"
+            }
+        } ?: "正在核对曲目"
+        record["loggedOut"] == true -> "账号已退出"
+        refs.isNotEmpty() -> "已保存 ${refs.size} 首引用"
+        else -> "打开核对曲目"
+    }
+    val info = listOfNotNull(FavoriteAlbums.labels[source], record.albumText("albumArtist"), record.albumText("year"))
+        .filter(String::isNotBlank).joinToString(" · ")
+    LibraryArtworkCard(record.albumTitle(), info, record.albumText("coverUrl").ifBlank { null },
+        record.albumTitle().take(1), edge, resolution?.tracks.orEmpty().originals(), status, click)
 }

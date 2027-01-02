@@ -6,7 +6,14 @@ import kotlinx.serialization.Serializable
 
 internal data class AlbumEntry(val song: OnlineTrack, val disc: Int, val number: Int)
 internal data class AlbumDetails(val entries: List<AlbumEntry>, val total: Int?, val artist: String, val published: Long)
-internal data class ArtistIdentity(val name: String, val id: Long? = null)
+data class ArtistIdentity(val name: String, val id: Long? = null, val mid: String = "")
+
+internal data class CatalogHit(
+    val id: String, val name: String, val artist: String, val published: Long, val year: String,
+    val alias: String, val version: String, val cover: String?, val songs: Int?, val albums: Int?,
+)
+internal data class CatalogPage(val hits: List<CatalogHit>, val hasMore: Boolean, val consumed: Int)
+
 internal data class ArtistDetails(val avatar: String?, val hotSongs: List<OnlineTrack>)
 
 enum class SourceErrorCode { OK, UNAUTHENTICATED, EXPIRED, RATE_LIMITED, NOT_FOUND, UNPLAYABLE, NETWORK, UNSUPPORTED }
@@ -29,6 +36,7 @@ data class OnlineTrack(
     val hash: String? = null,
     val fee: Int? = null,
     val vip: Boolean = false,
+    @kotlinx.serialization.Transient val performers: List<ArtistIdentity> = emptyList(),
 )
 
 @Serializable
@@ -115,7 +123,7 @@ interface SourceProvider {
 
     val source: MusicSourceId
     suspend fun verifyCookie(cookieHeader: String): SourceResult<AccountProfile>
-    suspend fun search(query: String, limit: Int = 20, purpose: String = "play"): SourceResult<List<OnlineTrack>>
+    suspend fun search(query: String, limit: Int = 20, purpose: String = "play", offset: Int = 0, page: Int = 1): SourceResult<List<OnlineTrack>>
     suspend fun userPlaylists(): SourceResult<List<OnlinePlaylist>>
     suspend fun addTrackToPlaylist(playlist: OnlinePlaylist, track: OnlineTrack): SourceResult<String> =
         SourceResult(false, code = SourceErrorCode.UNSUPPORTED, message = "该音源暂不支持添加到账号歌单")

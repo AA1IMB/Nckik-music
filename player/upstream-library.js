@@ -463,6 +463,8 @@ async function kgSearch(cred, keyword, page, overrides = defaultDeps) {
     return {
       id: 'kg:' + String(s.hash || '').toUpperCase(),
       title: cut > 0 ? name.slice(cut + 3) : name,
+      ...(s.album_name || s.albumname || s.AlbumName ? { album: String(s.album_name || s.albumname || s.AlbumName),
+        albumId: String(s.album_id || s.albumid || s.AlbumID || '') } : {}),
       artist: cut > 0 ? name.slice(0, cut) : String(s.singername || ''),
       duration: Number(s.duration || 0),
       vip: Number(s.privilege || 0) > 8
@@ -515,6 +517,8 @@ async function qqSearch(cred, keyword, page, overrides = defaultDeps) {
     title: String(s.title || s.name || ''),
     artist: (s.singer || []).map(x => x.name).filter(Boolean).join('/'),
     duration: Number(s.interval || 0),
+    ...(s.album?.name ? { album: String(s.album.name) } : {}),
+    ...(s.singer?.length ? { performers: s.singer.filter(x => x.name).map(x => ({ name: String(x.name), mid: String(x.mid || '') })) } : {}),
     albumMid: String((s.album && s.album.mid) || ''),
     vip: !!(s.pay && Number(s.pay.pay_play) === 1)
   })).filter(x => x.id.length > 3);

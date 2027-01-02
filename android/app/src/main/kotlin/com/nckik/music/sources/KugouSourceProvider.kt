@@ -43,9 +43,9 @@ class KugouSourceProvider(
         AccountProfile(source.id, true, uid, nickname.ifBlank { "酷狗音乐用户" }, avatar)
     }
 
-    override suspend fun search(query: String, limit: Int, purpose: String) = sourceCall {
+    override suspend fun search(query: String, limit: Int, purpose: String, offset: Int, page: Int) = sourceCall {
         if (query.isBlank() || limit <= 0) return@sourceCall emptyList()
-        val path = "/api/v3/search/song".withQuery("keyword" to query.trim(), "page" to 1,
+        val path = "/api/v3/search/song".withQuery("keyword" to query.trim(), "page" to page.coerceAtLeast(1),
             "pagesize" to limit.coerceAtMost(30), "plat" to 0, "version" to 8000, "showtype" to 1)
         val raw = try {
             http.get("https://mobilecdn.kugou.com$path", SEARCH_HEADERS)

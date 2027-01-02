@@ -1,0 +1,570 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "同名与双碟",
+      "operation": "catalog",
+      "args": [
+        "local",
+        "albums",
+        [
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "discNumber": "2"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "trackNumber": "2/9"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "trackNumber": "1"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2021"
+          },
+          {
+            "album": "春",
+            "artist": "乙",
+            "year": "2020"
+          },
+          {
+            "album": " "
+          }
+        ],
+        false
+      ],
+      "expected": [
+        {
+          "source": "local",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "",
+          "alias": "",
+          "derived": false,
+          "derivedFromTracks": false,
+          "indices": [
+            2,
+            1,
+            0
+          ]
+        },
+        {
+          "source": "local",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2021",
+          "version": "",
+          "alias": "",
+          "derived": false,
+          "derivedFromTracks": false,
+          "indices": [
+            3
+          ]
+        },
+        {
+          "source": "local",
+          "stableId": "",
+          "name": "春",
+          "artist": "乙",
+          "year": "2020",
+          "version": "",
+          "alias": "",
+          "derived": false,
+          "derivedFromTracks": false,
+          "indices": [
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "name": "缺编号版本隔离",
+      "operation": "catalog",
+      "args": [
+        "kugou",
+        "albums",
+        [
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 "
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 Live"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 现场"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 Remastered"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 重制"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 Deluxe"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 Acoustic"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 伴奏"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 Instrumental"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 Demo"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "title": "曲 （演唱会版）"
+          }
+        ],
+        true
+      ],
+      "expected": [
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            0
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "Live",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            1
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "现场",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            2
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "Remastered",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            3
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "重制",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            4
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "Deluxe",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            5
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "Acoustic",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            6
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "伴奏",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            7
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "Instrumental",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            8
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "Demo",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            9
+          ]
+        },
+        {
+          "source": "kugou",
+          "stableId": "",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "（演唱会版）",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            10
+          ]
+        }
+      ]
+    },
+    {
+      "name": "同源专辑编号",
+      "operation": "catalog",
+      "args": [
+        "qq",
+        "albums",
+        [
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "albumMid": "m"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "albumMid": "n",
+            "source": "qqapp"
+          },
+          {
+            "album": "春",
+            "artist": "乙",
+            "year": "2020",
+            "albumMid": "m"
+          },
+          {
+            "album": "春",
+            "artist": "甲",
+            "year": "2020",
+            "source": "local"
+          }
+        ],
+        true
+      ],
+      "expected": [
+        {
+          "source": "qqapp",
+          "stableId": "m",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            0,
+            2
+          ]
+        },
+        {
+          "source": "qqapp",
+          "stableId": "n",
+          "name": "春",
+          "artist": "甲",
+          "year": "2020",
+          "version": "",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "同名歌手与别名",
+      "operation": "catalog",
+      "args": [
+        "qqapp",
+        "artists",
+        [
+          {
+            "performers": [
+              {
+                "name": "甲",
+                "mid": "a",
+                "alias": "A"
+              },
+              {
+                "name": "甲",
+                "mid": "b"
+              }
+            ]
+          },
+          {
+            "artist": "甲/乙"
+          },
+          {
+            "artist": "甲"
+          },
+          {
+            "artist": "未知艺人"
+          }
+        ],
+        true
+      ],
+      "expected": [
+        {
+          "source": "qqapp",
+          "stableId": "a",
+          "name": "甲",
+          "artist": "",
+          "year": "",
+          "version": "",
+          "alias": "A",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            0
+          ]
+        },
+        {
+          "source": "qqapp",
+          "stableId": "b",
+          "name": "甲",
+          "artist": "",
+          "year": "",
+          "version": "",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            0
+          ]
+        },
+        {
+          "source": "qqapp",
+          "stableId": "",
+          "name": "甲",
+          "artist": "",
+          "year": "",
+          "version": "",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            1,
+            2
+          ]
+        },
+        {
+          "source": "qqapp",
+          "stableId": "",
+          "name": "乙",
+          "artist": "",
+          "year": "",
+          "version": "",
+          "alias": "",
+          "derived": true,
+          "derivedFromTracks": true,
+          "indices": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "不把平台名当作专辑",
+      "operation": "catalog",
+      "args": [
+        "bilibili",
+        "albums",
+        [
+          {
+            "album": "哔哩哔哩"
+          }
+        ],
+        true
+      ],
+      "expected": []
+    },
+    {
+      "name": "部分登录与超时独立重试",
+      "operation": "requests",
+      "args": [
+        [
+          "netease",
+          "qqapp",
+          "kugou"
+        ],
+        [
+          "",
+          "请登录",
+          "超时"
+        ]
+      ],
+      "expected": [
+        true,
+        false,
+        true,
+        false,
+        false
+      ]
+    },
+    {
+      "name": "缺编号与艺人不能确认同版",
+      "operation": "catalog",
+      "args": [
+        "local",
+        "albums",
+        [
+          {
+            "album": "春"
+          },
+          {
+            "album": "春"
+          }
+        ],
+        false
+      ],
+      "expected": [
+        {
+          "source": "local",
+          "stableId": "",
+          "name": "春",
+          "artist": "",
+          "year": "",
+          "version": "",
+          "alias": "",
+          "derived": false,
+          "derivedFromTracks": false,
+          "indices": [
+            0
+          ]
+        },
+        {
+          "source": "local",
+          "stableId": "",
+          "name": "春",
+          "artist": "",
+          "year": "",
+          "version": "",
+          "alias": "",
+          "derived": false,
+          "derivedFromTracks": false,
+          "indices": [
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}

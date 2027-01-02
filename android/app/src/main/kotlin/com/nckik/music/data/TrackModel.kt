@@ -79,6 +79,7 @@ data class LocalTrack(
     val offlineOwner: String = "",
     // 多源搜索选定的来源随队列断点恢复。
     val sourceLocked: Boolean = false,
+    @kotlinx.serialization.Transient val performers: List<com.nckik.music.sources.ArtistIdentity> = emptyList(),
     // 仅在当前播放服务内标识同曲的不同位置，不进入备份、曲库文件和接力数据。
     @kotlinx.serialization.Transient val queueEntryId: Long = 0L,
 ) {
@@ -106,7 +107,7 @@ internal val String.isPrivateTrack: Boolean
 fun OnlineTrack.toPlayableTrack(): LocalTrack = LocalTrack(
     id = id, uri = "", title = title, artist = artist, album = album, durationSec = durationSec,
     sourceId = sourceId, coverUrl = coverUrl.takeUnless { id.isPrivateTrack }, bvid = bvid, cid = cid, pageCount = pageCount.coerceAtLeast(1),
-    hash = hash.orEmpty(), isTrial = isTrial, playable = playable, albumId = albumId, fee = fee, vip = vip,
+    hash = hash.orEmpty(), performers = performers, isTrial = isTrial, playable = playable, albumId = albumId, fee = fee, vip = vip,
 )
 
 fun LocalTrack.toOnlineTrack(): OnlineTrack {

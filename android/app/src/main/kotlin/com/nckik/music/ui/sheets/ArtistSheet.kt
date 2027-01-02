@@ -17,6 +17,10 @@ import com.nckik.music.data.toOnlineTrack
 import com.nckik.music.data.toPlayableTrack
 import com.nckik.music.storage.MusicSourceId
 import com.nckik.music.sources.ArtistIdentity
+import com.nckik.music.ui.CatalogRow
+import com.nckik.music.ui.SearchEntry
+import com.nckik.music.ui.SearchKind
+import com.nckik.music.ui.directoryRows
 import com.nckik.music.ui.MainUiState
 import com.nckik.music.ui.MainViewModel
 import com.nckik.music.ui.components.*
@@ -37,12 +41,16 @@ internal fun artistNames(value: String, source: String): List<String> =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewModel, close: () -> Unit) {
+internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewModel, directory: SearchEntry? = null, close: () -> Unit) {
     com.nckik.music.ui.theme.GlassRegion("library") {
         val source = track.toOnlineTrack().sourceId
         val revision = state.accounts.profiles[source]?.updatedAtMs
         var names by remember(track, revision) { mutableStateOf<List<ArtistIdentity>?>(null) }
         LaunchedEffect(track, revision) {
+            if (directory != null) {
+                names = listOf(ArtistIdentity(directory.name, directory.stableId.toLongOrNull()?.takeIf { source == "netease" }))
+                return@LaunchedEffect
+            }
             val resolved = if (source == "netease") withTimeoutOrNull(6000) {
                 vm.sourceRegistry.neteasePerformers(track.id).data
             } else null
@@ -62,8 +70,14 @@ internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewMode
             val details = person.id?.let { id ->
                 withTimeoutOrNull(8000) { vm.sourceRegistry.neteaseArtist(id).data }
             }
-            avatar = details?.avatar
+            avatar = details?.avatar ?: directory?.avatar
             val popular = details?.hotSongs.orEmpty().filter { it.playable && !it.isTrial }.distinctBy { it.id }
+            if (directory != null) {
+                hot = popular.isNotEmpty()
+                songs = (popular.map { it.toPlayableTrack().copy(sourceLocked = true) } + directory.candidates)
+                    .filter { it.albumPlayable() }.distinctBy { it.id }
+                return@LaunchedEffect
+            }
             if (popular.isNotEmpty()) {
                 hot = true
                 songs = popular.map { it.toPlayableTrack() }
@@ -117,7 +131,13 @@ internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewMode
                     }
                 }
                 if (rows.isEmpty()) Text(if (songs == null) "正在加载…" else "暂无可播放的歌曲")
-                DetailSongs(rows, state, vm, close)
+                var albums by remember(rows, directory) { mutableStateOf(emptyList<SearchEntry>()) }
+                LaunchedEffect(rows, directory) {
+                    if (directory != null) albums = withContext(Dispatchers.Default) {
+                        directoryRows(source, SearchKind.ALBUMS, rows)
+                    }
+                }
+                DetailSongs(rows, state, vm, close, albums = albums)
             }
         }
     }
@@ -126,6 +146,7 @@ internal fun ArtistSheet(track: LocalTrack, state: MainUiState, vm: MainViewMode
 @Composable
 internal fun ColumnScope.DetailSongs(
     rows: List<LocalTrack>, state: MainUiState, vm: MainViewModel, close: () -> Unit, album: Boolean = false,
+    albums: List<SearchEntry> = emptyList(),
     header: (@Composable () -> Unit)? = null,
 ) {
     val tokens = LocalNckikTheme.current
@@ -146,6 +167,11 @@ internal fun ColumnScope.DetailSongs(
     val multiDisc = remember(rows, album) { album && rows.any { it.discNumber > 1 } }
     SheetLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (header != null) item { header() }
+        if (albums.isNotEmpty()) {
+            item { Text("专辑 · 来自当前结果", style = MaterialTheme.typography.titleSmall) }
+            items(albums) { entry -> CatalogRow(entry) { vm.searchBrowse.open(entry) } }
+            item { Text("单曲", style = MaterialTheme.typography.titleSmall) }
+        }
         items(rows.size, key = { if (album) "$it:${rows[it].id}" else rows[it].id }) { i ->
             val item = rows[i]
             val favorite = item.id in favoriteIds

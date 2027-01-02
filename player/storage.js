@@ -37,14 +37,17 @@ function readJSON(p, fb, validate) {
 const writeQueues = new Map();
 let writeSeq = 0;
 
-function writeJSON(p, v, pretty = true) {
+function writeJSON(p, v, pretty = true, throwOnError = false) {
   try {
     const tmp = `${p}.tmp`;
     fs.writeFileSync(tmp, pretty ? JSON.stringify(v, null, 2) : JSON.stringify(v));
     fs.renameSync(tmp, p);
     const queue = writeQueues.get(p);
     if (queue) queue.revision++;
-  } catch (e) { console.error('writeJSON', p, e); }
+  } catch (e) {
+    if (throwOnError) throw e;
+    console.error('writeJSON', p, e);
+  }
 }
 
 function writeJSONAsync(p, v, pretty = false) {

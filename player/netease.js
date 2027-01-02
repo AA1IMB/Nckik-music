@@ -305,11 +305,39 @@ function createNeteaseApi(deps = {}) {
     return uniq.map(id => got.get(id)).filter(Boolean);
   }
 
-  async function searchSongs(q, limit = 30, { withDetail = true } = {}) {
+  async function searchCatalog(q, limit, offset, type) {
+    const keyword = String(q || '').trim();
+    if (!keyword) return { items: [], more: false, consumed: 0 };
+    const size = Math.min(100, Math.max(1, Math.trunc(Number(limit)) || 30));
+    const start = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+    const { result = {} } = await getJSON('/api/search/get?s=' + encodeURIComponent(keyword) +
+      '&type=' + type + '&limit=' + size + '&offset=' + start);
+    const albums = type === 10;
+    const rows = result[albums ? 'albums' : 'artists'] || [];
+    const total = Number(result[albums ? 'albumCount' : 'artistCount']);
+    const items = [];
+    for (const row of rows) {
+      const stableId = Number(row?.id), name = deent(row?.name).trim();
+      if (!Number.isSafeInteger(stableId) || stableId <= 0 || !name) continue;
+      const published = Number(row.publishTime);
+      items.push({ source: 'netease', stableId: String(stableId), name, derived: false, derivedFromTracks: false,
+        artist: albums ? deent(row.artist?.name) : '',
+        year: albums && published > 0 && published < 8640000000000000 ? new Date(published + 28800000).getUTCFullYear() : '',
+        alias: Array.isArray(row.alias) ? row.alias.map(v => deent(v)).join(' / ') : '',
+        trackCount: num(albums ? row.size : row.musicSize), albumCount: albums ? 0 : num(row.albumSize) });
+    }
+    return { items, consumed: rows.length, more: rows.length > 0 &&
+      (Number.isFinite(total) ? start + rows.length < total : rows.length === size) };
+  }
+  const searchAlbums = (q, limit, offset) => searchCatalog(q, limit, offset, 10);
+  const searchArtists = (q, limit, offset) => searchCatalog(q, limit, offset, 100);
+
+  async function searchSongs(q, limit = 30, options = {}) {
+    const { withDetail = true, offset = 0 } = typeof options === 'number' ? { offset: options } : options;
     const kw = String(q || '').trim();
     if (!kw) return [];
     const n = Math.min(100, Math.max(1, Number(limit) || 30));
-    const j = await getJSON('/api/search/get?s=' + encodeURIComponent(kw) + '&type=1&limit=' + n + '&offset=0');
+    const j = await getJSON('/api/search/get?s=' + encodeURIComponent(kw) + '&type=1&limit=' + n + '&offset=' + (Number.isSafeInteger(offset) && offset > 0 ? offset : 0));
     const raw = (j.result && j.result.songs) || [];
     const brief = raw.map(s => mapSong(s)).filter(Boolean);
     if (!brief.length || withDetail === false) return brief;
@@ -1069,7 +1097,7 @@ function createNeteaseApi(deps = {}) {
   return {
     NeError,
     setCookie, hasCookie, sessionRevision: () => sessionRevision, addTrackToPlaylist,
-    searchSongs, songDetail, artistDetails, playlistDetail, albumDetail, lyric,
+    searchSongs, searchAlbums, searchArtists, songDetail, artistDetails, playlistDetail, albumDetail, lyric,
     songUrl, invalidateUrl, coverData, clearCoverCache,
     QUALITY, setQuality, getQuality,
     qrCreate, qrPoll, qrSvg, account,

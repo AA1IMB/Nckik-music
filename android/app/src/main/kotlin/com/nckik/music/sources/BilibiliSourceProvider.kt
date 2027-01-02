@@ -62,10 +62,10 @@ class BilibiliSourceProvider(
             if (data.obj("vip").number("status") == 1.0 || data.number("vipStatus") == 1.0) "大会员" else "")
     }
 
-    override suspend fun search(query: String, limit: Int, purpose: String) = sourceCall {
+    override suspend fun search(query: String, limit: Int, purpose: String, offset: Int, page: Int) = sourceCall {
         if (query.isBlank() || limit <= 0) return@sourceCall emptyList()
         val credential = cookie()
-        val params = mapOf("search_type" to "video", "keyword" to query.trim(), "order" to "click", "page" to "1")
+        val params = mapOf("search_type" to "video", "keyword" to query.trim(), "order" to "click", "page" to page.coerceAtLeast(1).toString())
         signedOrPlain("/x/web-interface/wbi/search/type", "/x/web-interface/search/type", params, credential)
             .rows("result").mapNotNull(::video)
             .sortedByDescending { it.artist.trim() == "VV音乐局" }

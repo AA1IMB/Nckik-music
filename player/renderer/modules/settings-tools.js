@@ -788,9 +788,12 @@ function idnOpen(on) {
 
 function idnHide() { if (IDN.open) idnOpen(false); }
 
+let identityRevision = 0;
 async function idnLoad(force) {
+  const revision = ++identityRevision;
   try {
     const r = await window.api.idnGet();
+    if (identityRevision !== revision) return;
     if (!r || !r.ok) throw new Error((r && r.error && r.error.message) || '读取失败');
     S.idn.current = r.current || '';
     S.idn.providers = r.providers || [];
@@ -798,6 +801,7 @@ async function idnLoad(force) {
     if (force) toast('账号信息读取失败：' + ((e && e.message) || e));
     S.idn.providers = S.idn.providers || [];
   }
+  window.FavoriteAlbums?.sync();
   idnPaint();
   if (IDN.open) idnRenderList();
 }
@@ -817,7 +821,7 @@ async function idnSwitch(provider, accountId) {
     toast('切换失败：' + ((r && r.error && r.error.message) || '未知原因'), 3200);
     return;
   }
-  if (r.snapshot) { S.idn.current = r.snapshot.current || provider; S.idn.providers = r.snapshot.providers || []; }
+  if (r.snapshot) { identityRevision++; S.idn.current = r.snapshot.current || provider; S.idn.providers = r.snapshot.providers || []; }
   idnPaint();
   thumbUrl.clear();
   window.PersonalMusic?.accountChanged(provider === 'ne' ? 'net' : provider);
@@ -855,8 +859,10 @@ function idnInit() {
   window.addEventListener('resize', () => { if (IDN.open) idnPlace(); });
   window.api.onIdnChanged ? window.api.onIdnChanged((snap) => {
     if (!snap) return;
+    identityRevision++;
     S.idn.current = snap.current || '';
     S.idn.providers = snap.providers || [];
+    window.FavoriteAlbums?.sync();
     idnPaint();
     if (IDN.open) idnRenderList();
   }) : null;
@@ -1103,6 +1109,7 @@ function bindPrivateSources() {
   auth.onchange = authFields;
   function paint(status, scope = '') {
     privateStatus = status;
+    window.FavoriteAlbums?.sync();
     const { navidrome: n, webdav: w } = status;
     const chip = $('[data-qsrc="private"]');
     chip.hidden = !n.configured && !w.configured;

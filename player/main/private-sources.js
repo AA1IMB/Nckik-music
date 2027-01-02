@@ -48,7 +48,10 @@ function createPrivateSources(ctx) {
   function status() {
     const n = meta.navidrome, w = meta.webdav;
     const common = v => ({ configured: !!v, enabled: !!v && safeStorage.isEncryptionAvailable(),
-      serverUrl: v?.serverUrl || '', username: v?.username || '' });
+      serverUrl: v?.serverUrl || '', username: v?.username || '',
+      // 私有库同名用户可能分属不同服务器，只向收藏模块提供不可逆的作用域标识。
+      accountId: v ? require('node:crypto').createHash('sha256')
+        .update(JSON.stringify([v.serverUrl, v.username, v.rootPath])).digest('hex') : '' });
     return {
       navidrome: { ...common(n), serverVersion: n?.serverVersion || '' },
       webdav: { ...common(w), rootPath: w?.rootPath || '/', authType: w?.authType || 'basic', trackCount: tracks.size }
@@ -87,7 +90,7 @@ function createPrivateSources(ctx) {
   function publicTrack(t) {
     const { id, title, artist, album, source, duration, suffix, bitRate } = t;
     const cover = source === 'webdav' ? t.coverPath && id.slice(3) : t.coverArtId;
-    return { id, path: id, title, artist, album, source, duration, codec: suffix || '', bitrate: (Number(bitRate) || 0) * 1000,
+    return { id, path: id, title, artist, album, source, ...(t.albumId ? { albumId:t.albumId } : {}), duration, codec: suffix || '', bitrate: (Number(bitRate) || 0) * 1000,
       coverUrl: cover ? 'privaudio://' + id.slice(0, 2) + '/' + encodeURIComponent(cover) + '?cover=1' : '' };
   }
   const webdavTracks = () => Array.from(tracks.values(), publicTrack);

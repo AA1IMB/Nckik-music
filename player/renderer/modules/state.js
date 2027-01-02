@@ -627,6 +627,7 @@ window.__accOnAccountChange = (provider, revision) => {
     if (window.api && window.api.accInvalidate) window.api.accInvalidate(provider);
     S.accRev = S.accRev || {};
     S.accRev[provider] = revision;
+    if (window.api?.idnGet) void idnLoad(false);
     if (provider === 'bil' || provider === 'bilibili') bilFavsReset();
   } catch (e) { /* 缓存清理失败不影响主流程 */ }
 };

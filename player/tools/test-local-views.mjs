@@ -5,11 +5,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const require = createRequire(import.meta.url);
-for (const name of ['lyrics', 'queue', 'solar', 'cue', 'palette', 'theme', 'replaygain', 'peq', 'library-index']) require('../core/' + name);
+for (const name of ['lyrics', 'queue', 'solar', 'cue', 'palette', 'theme', 'replaygain', 'peq', 'library-index', 'favorite-albums']) require('../core/' + name);
 
 function element() {
   return {
-    children: [], dataset: {}, classList: { add() { }, toggle() { }, remove() { }, contains: () => false },
+    addEventListener() {}, children: [], dataset: {}, classList: { add() { }, toggle() { }, remove() { }, contains: () => false },
+    get firstChild() { return this.children[0]; },
+    set innerHTML(html) {
+      this.html = html;
+      if (html.includes('aria-haspopup="menu"')) {
+        this.append(element());
+        const pop = element();
+        pop.append(element());
+        this.append(pop);
+      }
+    },
+    get innerHTML() { return this.html; },
     append(el) { this.children.push(el); this.lastChild = el; },
     replaceChildren() { this.children = []; },
     setAttribute() { }, removeAttribute() { }, style: { setProperty(key, v) { this[key] = v; } }
@@ -22,11 +33,11 @@ const get = key => {
 };
 const document = { querySelector: get, querySelectorAll: () => [], createElement: element, body: element() };
 const ctx = createContext({
-  window: { NckikCore: globalThis.NckikCore }, NckikCore: globalThis.NckikCore,
+  window: { addEventListener() {}, api:{ getFavoriteAlbums:async () => ({}), unavailableAlbumFiles:async () => [] }, NckikCore: globalThis.NckikCore }, NckikCore: globalThis.NckikCore,
   Audio: class { }, ResizeObserver: class { observe() { } }, devicePixelRatio: 2, innerWidth: 1100, document, navigator: {}
 });
 const run = code => runInContext(code, ctx);
-for (const name of ['state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'playback-engine']) {
+for (const name of ['state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'favorite-albums', 'playlists', 'playback-engine']) {
   run(readFileSync(new URL('../renderer/modules/' + name + '.js', import.meta.url), 'utf8'));
 }
 const state = run('S');
@@ -60,6 +71,59 @@ test('本地五视图、曲目顺序、目录与搜索过滤', () => {
   assert.ok(get('#localDetail').children.some(el => el.textContent.includes('播放文件夹')));
   assert.equal(rows('hires').length, 1);
 });
+test('本地快速分组与收藏分组的曲序、重复项、版本和年份一致', () => {
+  const original = state.tracks;
+  const seed = { title:'乙', artist:'甲', album:'海', path:'D:/b', trackNumber:2 };
+  try {
+    for (const extra of [{}, { version:'现场' }, { isPcCopy:true }, { albumId:'123' }, { path:'ne:123' }]) {
+      state.tracks = [seed, { ...seed, path:'D:/a', title:'甲' }, seed,
+        { ...seed, trackNumber:'1/4' }, { ...seed, discNumber:2, trackNumber:1 },
+        { ...seed, album:'云', year:2020 }, { ...seed, album:'云', year:2021 },
+        { ...seed, album:'云', year:2021, trackNumber:3 }, { ...seed, ...extra }];
+      const hits = state.tracks.slice().reverse();
+      const expected = ctx.window.FavoriteAlbums.groups(hits);
+      const actual = run('localAlbumGroups')(hits, new Map(state.tracks.map((t,i) => [t,i])));
+      assert.deepEqual(Array.from(actual), Array.from(expected));
+    }
+  } finally { state.tracks = original; }
+});
+
+test('专辑墙往返复用分组，标签写回重绘、曲库增删和查询变化重新分组', () => {
+  const original = state.tracks, view = run('localView'), saved = { ...view };
+  const { renderLibrary, localAlbumGroups, localRows } = ctx;
+  const open = () => get('#libList').onclick({ target:{ closest:() => ({ dataset:{ group:'0' } }) } });
+  const back = () => get('#localDetail').children[0].onclick();
+  let count = 0, query = '';
+  try {
+    state.tracks = [{ ...original[0] }];
+    Object.assign(view, { mode:'albums', detail:'', query });
+    ctx.localAlbumGroups = (...args) => { count++; return localAlbumGroups(...args); };
+    ctx.renderLibrary = navigation => localRows(query, navigation);
+    ctx.renderLibrary();
+    open();
+    back();
+    assert.equal(count, 1);
+    state.tracks[0].album = '海风';
+    ctx.renderLibrary();
+    assert.match(get('#libList').innerHTML, /海风/);
+    assert.equal(count, 2);
+    state.tracks.push(original[2]);
+    open();
+    assert.equal(count, 3);
+    state.tracks.pop();
+    back();
+    assert.equal(count, 4);
+    query = '海风';
+    open();
+    assert.equal(count, 5);
+    assert.equal(view.detail, '');
+  } finally {
+    state.tracks = original;
+    Object.assign(view, saved);
+    Object.assign(ctx, { renderLibrary, localAlbumGroups });
+  }
+});
+
 test('同一专辑艺人的不同年份分别展示，缺失年份不混入已知版本', () => {
   const rows = [2020, 2024, null].map((year, id) => ({ id, album: '海', artist: '甲', year }));
   const groups = run('NckikCore.libraryIndex.groupByAlbums(' + JSON.stringify(rows) + ')');

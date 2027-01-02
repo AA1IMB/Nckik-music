@@ -52,6 +52,12 @@ import com.nckik.music.core.ListeningStats
 import com.nckik.music.core.PlaylistCodec
 import com.nckik.music.core.Lyrics
 import com.nckik.music.core.Theme
+import com.nckik.music.core.FavoriteAlbums
+import com.nckik.music.core.LibraryTrack
+import com.nckik.music.data.activeFavoriteAlbumScopes
+import com.nckik.music.data.withAlbumScopes
+import com.nckik.music.data.withoutAlbum
+import com.nckik.music.data.restoreAlbum
 import com.nckik.music.data.AppPreferencesStore
 import com.nckik.music.data.decodeAndroidBackup
 import com.nckik.music.data.AppSettingsState
@@ -106,6 +112,10 @@ import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import com.nckik.music.data.OfflineMusic
+import com.nckik.music.data.OfflineAlbumCheckResult
+import com.nckik.music.data.LanOfflineAlbumTrack
+import com.nckik.music.data.PendingOfflineReplacement
+import com.nckik.music.data.syncOfflineAlbum
 import com.nckik.music.data.OfflineJournal
 import com.nckik.music.data.offlineIdentity
 import kotlinx.coroutines.ensureActive
@@ -158,6 +168,8 @@ data class MainUiState(
     val scanning: Boolean = false,
     val toast: String? = null,
     val importPreview: String? = null,
+    val favoriteAlbums: FavoriteAlbums.Store = FavoriteAlbums.Store(),
+    val favoriteAlbumUndo: LibraryTrack? = null,
     val accounts: AccountsDisplayState = AccountsDisplayState(),
     val sleepTimer: SleepTimerState = SleepTimerState(),
 )
@@ -279,7 +291,13 @@ class MainViewModel(
         }
     }
 
-    internal suspend fun offlineUsage() = io { OfflineMusic.manage(offlineDir, uiState.value.tracks) }
+    private val pendingOffline = mutableMapOf<String, PendingOfflineReplacement>()
+    private fun protectedCopies() = PlaybackService.queueFlow.value + pendingOffline.values.map { it.newTrack }
+
+    internal suspend fun offlineUsage() = offlineWriter.withLock {
+        val keep = uiState.value.tracks + protectedCopies()
+        io { OfflineMusic.manage(offlineDir, keep) }
+    }
 
     internal suspend fun removeOffline(selection: List<LocalTrack>) = offlineWriter.withLock {
         writes.withLock {
@@ -306,8 +324,10 @@ class MainViewModel(
                     io { store.saveLibraryCache(updated) }
                     mutableState.update { it.copy(tracks = updated) }
                 }
-                io { OfflineMusic.manage(offlineDir, updated + playback.state.value.queue, clearUnused = clean,
-                    removed = removed) } to removed.size
+                val discarded = ids.mapNotNull { pendingOffline.remove(it)?.newTrack }
+                val keep = updated + protectedCopies()
+                io { OfflineMusic.manage(offlineDir, keep, clearUnused = clean,
+                    removed = removed + discarded) } to removed.size
             }
         }
     }
@@ -317,8 +337,14 @@ class MainViewModel(
     }
 
     private suspend fun savePcTrack(owner: String, track: LocalTrack, progress: (Int) -> Unit): LocalTrack = offlineWriter.withLock {
+        val saved = downloadPcTrack(owner, track, progress)
+        mergePcTrack(saved)
+    }
+
+    private suspend fun downloadPcTrack(owner: String, track: LocalTrack, progress: (Int) -> Unit,
+        expected: LanOfflineAlbumTrack? = null): LocalTrack {
         val settings = uiState.value.settings
-        val saved = withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val pc = privateLibrary.target(settings)
             if (pc.offlineIdentity() != owner) throw LanTransferException("请重新连接原电脑", stopBatch = true)
             fun checkPc() {
@@ -327,6 +353,7 @@ class MainViewModel(
                     throw LanTransferException("连接已更改，请继续保存", stopBatch = true)
             }
             val info = LanLinkClient.manifest(pc, track.id)
+            expected?.verify(info)
             val file = try {
                 OfflineMusic.save(offlineDir, info, {
                     ensureActive()
@@ -352,6 +379,8 @@ class MainViewModel(
             val cover = OfflineMusic.attachment(offlineDir, "cover") {
                 LanLinkClient.offlineCover(pc, track.id)
             }
+            ensureActive()
+            checkPc()
             LocalTrack("pcfile:${info.sha256}:${track.id.substringAfter(':')}", localUri(file), track.title, track.artist,
                 track.album, track.durationSec, track.mimeType, file.name, "电脑离线音乐", info.size,
                 albumArtUri = cover?.let(::localUri), sidecarLrcUri = lyrics?.let(::localUri),
@@ -361,6 +390,9 @@ class MainViewModel(
                 albumId = track.albumId, trackNumber = track.trackNumber,
                 codec = info.ext, libraryAddedAt = System.currentTimeMillis(), offlineOwner = pc.pin)
         }
+    }
+
+    private suspend fun mergePcTrack(saved: LocalTrack): LocalTrack =
         writes.withLock {
             val current = uiState.value.tracks
             val existing = current.firstOrNull { it.id == saved.id }
@@ -380,6 +412,66 @@ class MainViewModel(
             }
             merged
         }
+
+    internal suspend fun checkOfflineAlbumDiff(albumTracks: List<LocalTrack>) = io {
+        val pc = runCatching { privateLibrary.target(uiState.value.settings) }.getOrNull()
+        com.nckik.music.data.checkOfflineAlbumDiff(offlineDir, albumTracks, pc)
+    }
+
+    internal suspend fun fillOfflineAlbum(check: OfflineAlbumCheckResult, selected: Set<String>, confirmed: Boolean,
+        progress: (String) -> Unit) = syncOfflineAlbum(check, selected, confirmed) { item, old, n, count ->
+        offlineWriter.withLock {
+            fun report(percent: Int) = progress("$n / $count · ${item.title} · $percent%")
+            report(0)
+            val saved = downloadPcTrack(check.owner, item.playable(), ::report, item)
+            writes.withLock {
+                if (check.owner != uiState.value.settings.lanServer.pin)
+                    throw LanTransferException("请重新连接原电脑", stopBatch = true)
+                val library = uiState.value.tracks
+                if (old != null && old !in library || old == null && library.any {
+                        it.isPcCopy && it.offlineOwner == check.owner && it.id.substringAfterLast(':') == item.id.substringAfter(':')
+                    }) throw LanTransferException("曲库已更新，请重新核对")
+                commitOffline(old, saved)
+            }
+        }
+    }
+
+    private fun activeOfflineId() = PlaybackService.protectedOfflineId() ?:
+        playback.state.value.takeUnless { it.stoppedOrEnded }?.currentTrack?.id
+
+    // 调用方按离线写锁、曲库写锁的顺序持锁。下载和校验期间不改动任何引用。
+    private suspend fun commitOffline(old: LocalTrack?, saved: LocalTrack): Boolean = withContext(NonCancellable) {
+        val before = uiState.value.tracks
+        fun defer(): Boolean {
+            if (old == null || old.id != activeOfflineId()) return false
+            pendingOffline[old.id] = PendingOfflineReplacement(old, saved)
+            return true
+        }
+        if (defer()) return@withContext true
+        val updated = if (old == null) before + saved else before.map { if (it == old) saved else it }.distinctBy { it.id }
+        val (prior, lists) = io { store.saveOfflineChange(before, updated, old, saved) }
+        // 写盘期间可能刚好切回旧歌。此时回退磁盘记录，下一次切歌再提交。
+        var committed = false
+        try {
+            if (defer()) return@withContext true
+            if (old != null) PlaybackService.replaceOfflineItems(old.id, saved)
+            committed = true
+        } finally {
+            if (!committed) io {
+                store.saveLibraryCache(before)
+                if (prior != lists) store.saveUserLists(prior)
+            }
+        }
+        mutableState.update { it.copy(tracks = updated, userLists = lists) }
+        if (old != null) {
+            mutablePlaylistDetail.update { detail ->
+                detail?.copy(tracks = detail.tracks.map { if (it.id == old.id) saved else it })
+            }
+            pendingOffline.remove(old.id)
+            val keep = updated + protectedCopies()
+            io { OfflineMusic.manage(offlineDir, keep, removed = listOf(old)) }
+        }
+        false
     }
 
     private val scans = Channel<Boolean>(Channel.CONFLATED)
@@ -405,6 +497,7 @@ class MainViewModel(
     internal val radio by lazy { RadioSession(this, playback, store, viewModelScope) }
     internal data class AlbumRequest(val track: LocalTrack, val candidates: List<LocalTrack> = emptyList())
     internal val albumRequest = MutableStateFlow<AlbumRequest?>(null)
+    internal val searchBrowse = SearchBrowseState(viewModelScope, { uiState.value.tracks }, fetch = sourceRegistry::onlinePage)
     internal val artistTrack = MutableStateFlow<LocalTrack?>(null)
     internal fun filterStats(tracks: Set<String>, sources: Set<String>) {
         mutableState.update { it.copy(hiddenStatsTracks = tracks, hiddenStatsSources = sources) }
@@ -484,6 +577,44 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
+            playback.state.map { it.currentTrack?.id to it.stoppedOrEnded }.distinctUntilChanged().collect {
+                if (pendingOffline.isEmpty()) return@collect
+                offlineWriter.withLock {
+                    writes.withLock {
+                        for (pending in pendingOffline.values.toList()) {
+                            val library = uiState.value.tracks
+                            if (pending.old !in library) pendingOffline.remove(pending.oldTrackId)
+                            else if (pending.ready(library, activeOfflineId())) {
+                                try {
+                                    if (!commitOffline(pending.old, pending.newTrack))
+                                        notify("已将《${pending.newTrack.title}》切换为新版离线副本")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    notify("切换失败，已保留原副本")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            uiState.map { it.accounts.profiles }.distinctUntilChanged().collect { profiles ->
+                if (searchBrowse.accountsChanged(profiles)) {
+                    albumRequest.value = null
+                    artistTrack.value = null
+                }
+            }
+        }
+        viewModelScope.launch {
+            uiState.map { it.settings.navidrome to it.settings.webdav }.distinctUntilChanged().collect {
+                if (searchBrowse.stack.firstOrNull()?.seed?.sourceId in setOf("navidrome", "webdav")) {
+                    while (searchBrowse.stack.isNotEmpty()) searchBrowse.back()
+                }
+            }
+        }
+        viewModelScope.launch {
             uiState.map { radio.identity(it) }.distinctUntilChanged().collect { radio.settingsChanged() }
         }
         val filter = IntentFilter(UsbUacEngine.ACTION_USB_PERMISSION).apply {
@@ -534,8 +665,10 @@ class MainViewModel(
                     customBackdrop = if (backdrop.value == null) CustomBackdropConfig() else saved.customBackdrop,
                 )
                 if (settings.customBackdrop != saved.customBackdrop) io { store.saveSettings(settings) }
+                val albums = mergeAlbumScopes(io { store.loadFavoriteAlbums() }, accounts, settings)
                 mutableState.update {
-                    it.copy(settings = settings, userLists = lists, listeningStats = stats, tracks = tracks, accounts = accounts, loading = false)
+                    it.copy(settings = settings, userLists = lists, listeningStats = stats, tracks = tracks,
+                        favoriteAlbums = albums, accounts = accounts, loading = false)
                 }
                 playback.applySettings(settings)
                 applyFont(font)
@@ -766,11 +899,8 @@ class MainViewModel(
                 val state = uiState.value
                 if (folders != state.settings.safFolderUris || hasPermission != hasAudioPermission()) return@withLock
                 // 扫描期间可能有新下载，合并时以写锁内的最新曲库为准。
-                val tracks = io {
-                    scannedTracks + state.tracks.filter {
-                        it.id.startsWith("pcfile:") && java.io.File(offlineDir, it.fileName).isFile
-                    }
-                }
+                // 保留缺失记录，供用户在专辑检查中选择补齐。
+                val tracks = scannedTracks + state.tracks.filter { it.isPcCopy }
                 val rebound = io {
                     store.saveLibraryCache(tracks)
                     store.rebindStoredLocalTracks(tracks)
@@ -1176,14 +1306,87 @@ class MainViewModel(
         it.copy(customGatewayUrl = url)
     }
 
+    private var albumUndoTimer: Job? = null
+
+    internal fun activeFavoriteAlbumScopes() = uiState.value.let { activeFavoriteAlbumScopes(it.accounts, it.settings) }
+
+    private suspend fun mergeAlbumScopes(storeBefore: FavoriteAlbums.Store, accounts: AccountsDisplayState,
+                                         settings: AppSettingsState): FavoriteAlbums.Store {
+        val next = storeBefore.withAlbumScopes(activeFavoriteAlbumScopes(accounts, settings))
+        if (next.lastScopes == storeBefore.lastScopes) return storeBefore
+        val updated = next.copy(updatedAt = System.currentTimeMillis())
+        // 收藏文件写入异常不应阻塞登录或曲库启动。
+        try {
+            io { store.saveFavoriteAlbums(updated) }
+        } catch (error: Exception) {
+            reportFailure("专辑收藏账号信息保存失败", error)
+        }
+        return updated
+    }
+
+    private suspend fun applyAlbumAccounts(accounts: AccountsDisplayState, settings: AppSettingsState = uiState.value.settings) {
+        val changed = activeFavoriteAlbumScopes() != activeFavoriteAlbumScopes(accounts, settings)
+        val albums = mergeAlbumScopes(uiState.value.favoriteAlbums, accounts, settings)
+        if (changed) albumUndoTimer?.cancel()
+        mutableState.update { it.copy(accounts = accounts, settings = settings, favoriteAlbums = albums,
+            favoriteAlbumUndo = if (changed) null else it.favoriteAlbumUndo) }
+    }
+
+    private suspend fun commitAlbums(next: FavoriteAlbums.Store, removed: LibraryTrack? = null) {
+        io { store.saveFavoriteAlbums(next) }
+        albumUndoTimer?.cancel()
+        mutableState.update { it.copy(favoriteAlbums = next, favoriteAlbumUndo = removed) }
+        if (removed != null) albumUndoTimer = viewModelScope.launch {
+            delay(12_000)
+            dismissFavoriteAlbumUndo()
+        }
+    }
+
+    internal fun toggleFavoriteAlbum(record: LibraryTrack, onRemoved: Boolean) = operation("专辑收藏保存失败") {
+        val albums = uiState.value.favoriteAlbums
+        val clean = FavoriteAlbums.sanitizeRecord(record) ?: return@operation
+        val key = clean["key"] as String
+        val source = clean["source"] as String
+        val active = activeFavoriteAlbumScopes()
+        val now = System.currentTimeMillis()
+        if (onRemoved) {
+            val old = albums.items.find { it["key"] == key } ?: return@operation
+            if (FavoriteAlbums.visibleForScopes(albums, active).any { it["key"] == key })
+                commitAlbums(albums.withoutAlbum(key, now), old)
+        } else if (clean["accountScope"] == (active[source] ?: "$source:guest") && albums.items.none { it["key"] == key }) {
+            commitAlbums(FavoriteAlbums.upsert(albums, clean, now))
+        }
+    }
+
+    internal fun undoUnfavoriteAlbum() = operation("撤销失败") {
+        val record = uiState.value.favoriteAlbumUndo ?: return@operation
+        commitAlbums(uiState.value.favoriteAlbums.restoreAlbum(record, System.currentTimeMillis()))
+    }
+
+    internal fun dismissFavoriteAlbumUndo() {
+        mutableState.update { it.copy(favoriteAlbumUndo = null) }
+    }
+
+    internal fun rebindFavoriteAlbum(oldKey: String, target: LibraryTrack, onSaved: (LibraryTrack) -> Unit) =
+        operation("关联专辑失败") {
+            val albums = uiState.value.favoriteAlbums
+            val old = FavoriteAlbums.visibleForScopes(albums, activeFavoriteAlbumScopes())
+                .find { it["key"] == oldKey && it["loggedOut"] != true } ?: return@operation
+            val next = FavoriteAlbums.rebindRecord(albums, oldKey, target, System.currentTimeMillis())
+            val key = FavoriteAlbums.albumKey(target + ("accountScope" to old["accountScope"]))
+            val saved = next.items.find { it["key"] == key } ?: return@operation
+            commitAlbums(next)
+            onSaved(saved)
+        }
+
     private fun updateAccounts(transform: (AccountsDisplayState) -> AccountsDisplayState) = operation("保存账号设置失败") {
         val updated = io { store.updateAccountsDisplayState(transform) }
-        mutableState.update { it.copy(accounts = updated) }
+        applyAlbumAccounts(updated)
     }
 
     private suspend fun reloadAccounts() {
         val updated = io { store.loadAccountsDisplayState() }
-        mutableState.update { it.copy(accounts = updated) }
+        applyAlbumAccounts(updated)
     }
 
     fun cyclePlayMode() = updateSettings {
@@ -1511,7 +1714,9 @@ class MainViewModel(
     private suspend fun saveSettings(settings: AppSettingsState) {
         val previous = uiState.value.settings
         io { store.saveSettings(settings) }
-        mutableState.update { it.copy(settings = settings) }
+        if (previous.navidrome != settings.navidrome || previous.webdav != settings.webdav)
+            applyAlbumAccounts(uiState.value.accounts, settings)
+        else mutableState.update { it.copy(settings = settings) }
         applyPlaybackSettings(previous, settings)
     }
 

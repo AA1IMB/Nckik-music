@@ -95,18 +95,62 @@ class NeteaseSourceProvider(
         AccountProfile(source.id, true, uid, profile.text("nickname"), profile.text("avatarUrl").coverUrl().orEmpty())
     }
 
-    override suspend fun search(query: String, limit: Int, purpose: String) = sourceCall {
+    override suspend fun search(query: String, limit: Int, purpose: String, offset: Int, page: Int) = sourceCall {
         if (query.isBlank() || limit <= 0) return@sourceCall emptyList()
         val credential = if (purpose == "lyrics") "" else cookie()
-        val path = "/api/search/get".withQuery("s" to query.trim(), "type" to 1, "limit" to limit.coerceAtMost(100), "offset" to 0)
+        val path = "/api/search/get".withQuery("s" to query.trim(), "type" to 1, "limit" to limit.coerceAtMost(100), "offset" to offset.coerceAtLeast(0))
         val brief = get(path, credential).obj("result").rows("songs").mapNotNull(::track)
         if (purpose == "lyrics" || brief.isEmpty()) return@sourceCall brief
         val full = sourceCall { details(brief.map { it.id.substringAfter(':') }, credential) }.data.orEmpty().associateBy { it.id }
         brief.map { item ->
             full[item.id]?.let { detail ->
-                detail.copy(artist = detail.artist.ifBlank { item.artist }, fee = item.fee ?: detail.fee, vip = item.vip || detail.vip)
+                detail.copy(performers = detail.performers.ifEmpty { item.performers }, artist = detail.artist.ifBlank { item.artist }, fee = item.fee ?: detail.fee, vip = item.vip || detail.vip)
             } ?: item
         }
+    }
+
+    internal suspend fun searchAlbums(query: String, limit: Int, offset: Int) = directory(query, 10, limit, offset)
+    internal suspend fun searchArtists(query: String, limit: Int, offset: Int) = directory(query, 100, limit, offset)
+
+    internal fun directoryPath(query: String, type: Int, limit: Int, offset: Int): String {
+        require(type == 10 || type == 100)
+        require(query.isNotBlank() && limit in 1..100 && offset >= 0)
+        return "/api/search/get".withQuery("s" to query.trim(), "type" to type, "limit" to limit, "offset" to offset)
+    }
+
+    private suspend fun directory(query: String, type: Int, limit: Int, offset: Int) = sourceCall {
+        parseDirectory(get(directoryPath(query, type, limit, offset), cookie()), type, limit, offset)
+    }
+
+    internal fun parseDirectory(response: JsonObject, type: Int, limit: Int, offset: Int): CatalogPage {
+        val result = response.obj("result")
+        val album = type == 10
+        val rows = result.rows(if (album) "albums" else "artists")
+        val hits = rows.mapNotNull { row ->
+            val id = row.text("id").takeIf { value -> value.all { it in '0'..'9' } }
+                ?.toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val name = row.text("name").trim().ifEmpty { return@mapNotNull null }
+            val alias = (row["alias"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
+                (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { value -> value.isString }?.content
+            }?.joinToString(" / ").orEmpty()
+            val published = if (album) row.text("publishTime").toLongOrNull() ?: 0L else 0L
+            val year = if (published > 0) java.time.Instant.ofEpochMilli(published)
+                .atZone(java.time.ZoneOffset.ofHours(8)).year.toString() else ""
+            val artist = if (album) row.rows("artists").map { it.text("name") }.filter { it.isNotBlank() }
+                .joinToString(" / ").ifBlank { row.obj("artist").text("name") } else ""
+            CatalogHit(id.toString(), name, artist, published, year, alias, if (album) row.text("subType") else "",
+                row.text("picUrl", "img1v1Url").coverUrl()?.substringBefore('?')?.substringBefore('#'),
+                row.text(if (album) "size" else "musicSize").toIntOrNull()?.takeIf { it >= 0 },
+                if (album) null else row.text("albumSize").toIntOrNull()?.takeIf { it >= 0 })
+        }
+        val total = result.text(if (album) "albumCount" else "artistCount").toIntOrNull()
+        val more = when {
+            "hasMore" in result -> result.flag("hasMore")
+            "hasMore" in response -> response.flag("hasMore")
+            total != null -> offset + rows.size < total
+            else -> rows.size >= limit
+        }
+        return CatalogPage(hits, rows.isNotEmpty() && more, rows.size)
     }
 
     override suspend fun userPlaylists() = sourceCall {
@@ -370,7 +414,11 @@ class NeteaseSourceProvider(
         return OnlineTrack("ne:$id", source.id, row.text("name"), artists.map { it.text("name") }
             .filter(String::isNotBlank).joinToString("/"), album.text("name"),
             row.number("dt", "duration") / 1000, album.text("picUrl").coverUrl(),
-            albumId = album.text("id").ifBlank { null }, fee = fee, vip = fee == 1 || fee == 4)
+            performers = artists.mapNotNull { artist ->
+                artist.text("name").trim().takeIf { it.isNotEmpty() }?.let {
+                    ArtistIdentity(it, artist.text("id").toLongOrNull()?.takeIf { number -> number > 0 })
+                }
+            }, albumId = album.text("id").ifBlank { null }, fee = fee, vip = fee == 1 || fee == 4)
     }
 
     private fun trackId(track: OnlineTrack): String = numericId(track.id.removePrefix("ne:"))

@@ -256,7 +256,8 @@ fun PlayerStageScreen(
     val overlayVisible = overlay != null || lyricMatch != null
     val artistTrack by viewModel.artistTrack.collectAsState()
     val albumRequest by viewModel.albumRequest.collectAsState()
-    val anyPopupVisible = albumRequest != null || artistTrack != null || overlayVisible || trackMenuOpen || addingTrack != null ||
+    val search = viewModel.searchBrowse
+    val anyPopupVisible = search.stack.isNotEmpty() || albumRequest != null || artistTrack != null || overlayVisible || trackMenuOpen || addingTrack != null ||
         editingTags != null || playlistDetail != null || loginSource != null || state.importPreview != null
     val playerProgress = animateFloatAsState(
         targetValue = if (playerExpanded) 1f else 0f,
@@ -683,8 +684,35 @@ fun PlayerStageScreen(
         }
         else -> Unit
     }
+    if (search.choices.isNotEmpty()) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { search.choices = emptyList() },
+            title = { androidx.compose.material3.Text("选择歌手") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    items(search.choices.size) { i ->
+                        val choice = search.choices[i]
+                        CatalogRow(choice) { search.open(choice) }
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+    // 歌手页保留在专辑页下方，关闭上层时不重建、不补搜。
+    search.stack.forEach { detail ->
+        androidx.compose.runtime.key(detail) {
+            when (detail.kind) {
+                SearchKind.ARTISTS -> com.nckik.music.ui.sheets.ArtistSheet(detail.seed, state, viewModel,
+                    directory = detail, close = search::back)
+                SearchKind.ALBUMS -> com.nckik.music.ui.sheets.AlbumSheet(detail.seed, state, viewModel,
+                    libraryRows = detail.candidates, directory = true, onLogin = openLogin, close = search::back)
+                SearchKind.SONGS -> Unit
+            }
+        }
+    }
     albumRequest?.let { selected ->
-        com.nckik.music.ui.sheets.AlbumSheet(selected.track, state, viewModel, searchRows = selected.candidates) {
+        com.nckik.music.ui.sheets.AlbumSheet(selected.track, state, viewModel, searchRows = selected.candidates, onLogin = openLogin) {
             viewModel.albumRequest.value = null
         }
     }

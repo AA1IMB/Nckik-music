@@ -725,6 +725,32 @@ function createSystemIpc(ctx) {
   }
 
   function registerListsIpc() {
+    const { normalizeStore } = require('../core/favorite-albums');
+    const { favoriteAlbumsPath } = ctx.paths;
+    const saveAlbums = data => {
+      writeJSON(favoriteAlbumsPath, normalizeStore(data), false, true);
+      return true;
+    };
+    ipcMain.handle('favAlbums:get', () => normalizeStore(readJSON(favoriteAlbumsPath, null)));
+    ipcMain.handle('favAlbums:set', (_e, data) => saveAlbums(data));
+    ipcMain.on('favAlbums:set-sync', (e, data) => {
+      try { e.returnValue = saveAlbums(data); }
+      catch { e.returnValue = false; }
+    });
+    // 仅读取专辑内文件的可访问性，不参与曲库清理。
+    ipcMain.handle('favAlbums:unavailable', async (_e, paths) => {
+      const files = [...new Set((Array.isArray(paths) ? paths : []).filter(isLocalAudioPath))];
+      const unavailable = [];
+      await mapLimit(files, 6, async file => {
+        try {
+          const path = isCueTrackPath(file) ? (await resolveCueTrackInfo(file))?.audioFile : file;
+          await fsp.access(path, fs.constants.R_OK);
+          if (!(await fsp.stat(path)).isFile()) unavailable.push(file);
+        } catch { unavailable.push(file); }
+      });
+      return unavailable;
+    });
+
     ipcMain.handle('lists:get', () => {
       const raw = readJSON(userListsPath, null, require('./collection-delta').listsIntact);
       const lists = normalizeUserLists(raw);

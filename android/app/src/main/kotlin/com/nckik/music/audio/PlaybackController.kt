@@ -58,6 +58,7 @@ data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
+    val stoppedOrEnded: Boolean = false,
     val positionSec: Double = 0.0,
     val durationSec: Double = 0.0,
     val lyrics: List<LyricLine> = emptyList(),
@@ -69,6 +70,21 @@ data class PlaybackUiState(
 ) {
     /** 同名歌词与内嵌歌词使用底层音频文件的时间轴。 */
     val lyricPositionSec: Double get() = positionSec + (currentTrack?.startSec ?: 0.0)
+}
+
+// 停止和播完后底层仍可能保留播放请求，缓冲期间则应允许用户直接暂停。
+internal fun effectivePlayWhenReady(playWhenReady: Boolean, playbackState: Int): Boolean =
+    playWhenReady && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED
+
+internal fun Player.playFromCurrentState() {
+    if (mediaItemCount == 0) return
+    if (playbackState == Player.STATE_ENDED) seekToDefaultPosition()
+    if (playbackState == Player.STATE_IDLE) prepare()
+    play()
+}
+
+internal fun Player.toggleWidgetPlayback() {
+    if (effectivePlayWhenReady(playWhenReady, playbackState)) pause() else playFromCurrentState()
 }
 
 // 播放中会话同步可能短暂落后于上一帧。真实跳转和暂停定位不受该阈值限制。
@@ -340,11 +356,7 @@ class PlaybackController(
 
     fun play() {
         pendingQueue = pendingQueue?.copy(play = true)
-        val player = controller ?: return
-        if (player.mediaItemCount == 0) return
-        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        player.play()
+        controller?.playFromCurrentState()
     }
 
     fun pause() {
@@ -599,8 +611,10 @@ class PlaybackController(
             currentTrack = track,
             playMode = player?.let(::playMode) ?: pendingMode ?: previous.playMode,
             isPlaying = player?.isPlaying == true,
-            playWhenReady = player?.playWhenReady == true,
+            playWhenReady = player != null && effectivePlayWhenReady(player.playWhenReady, player.playbackState),
             isBuffering = player?.playbackState == Player.STATE_BUFFERING,
+            stoppedOrEnded = player?.playbackState == Player.STATE_ENDED ||
+                (player?.playbackState == Player.STATE_IDLE && !player.playWhenReady),
             positionSec = positionClock.sample(player?.currentPosition ?: 0L, player?.isPlaying == true, sameTrack),
             seekRevision = positionClock.seekRevision,
             durationSec = player?.duration?.takeIf { it >= 0 }?.div(1000.0) ?: track?.durationSec ?: 0.0,

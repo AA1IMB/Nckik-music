@@ -88,12 +88,15 @@ function offlineItem(id, track) {
     trackNumber: index(track.trackNumber) ? track.trackNumber : 0 };
 }
 
-function albumPage(tracks, key) {
-  const items = [...tracks].filter(([, track]) => canSave(track) && albumKey(track) === key)
+function albumTracks(tracks, key) {
+  return [...tracks].filter(([, track]) => canSave(track) && albumKey(track) === key)
     .sort(([, a], [, b]) => (a.discNumber || 1) - (b.discNumber || 1)
       || (a.trackNumber || Infinity) - (b.trackNumber || Infinity)
-      || a.path.localeCompare(b.path, 'zh-CN', { numeric: true }))
-    .map(([id, track], i) => ({ ...offlineItem(id, track), trackNumber: i + 1 }));
+      || a.path.localeCompare(b.path, 'zh-CN', { numeric: true }));
+}
+
+function albumPage(tracks, key) {
+  const items = albumTracks(tracks, key).map(([id, track], i) => ({ ...offlineItem(id, track), trackNumber: i + 1 }));
   return { ok: true, items, total: items.length, offset: 0, limit: items.length };
 }
 
@@ -138,6 +141,80 @@ async function* paced(source, session, signal) {
   }
 }
 
+const version = s => crypto.createHash('sha256').update([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':')).digest('hex');
+const unavailable = res => respond(res, 503, {
+  ok: false, code: 'DIR_UNAVAILABLE', error: '电脑目录或文件暂不可用，暂时无法核对'
+});
+
+const fileChanged = new Error('文件正在修改');
+
+async function albumDigest(cache, track, allowed) {
+  const file = await fs.promises.open(track.path, 'r');
+  try {
+    if (!allowed()) return;
+    const stat = await file.stat();
+    if (!allowed()) return;
+    if (!stat.isFile() || stat.size <= 0) throw Error('文件不可用');
+    const etag = '"' + version(stat) + '"';
+    const cached = cache.get(track.path);
+    if (cached?.etag === etag) return cached;
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of file.createReadStream({ autoClose: false })) {
+      if (!allowed()) return;
+      hash.update(chunk);
+    }
+    const after = await file.stat();
+    if (!allowed()) return;
+    if (version(after) !== version(stat)) throw fileChanged;
+    const digest = { etag, size: stat.size, sha256: hash.digest('hex') };
+    cache.delete(track.path);
+    if (cache.size >= 2000) cache.delete(cache.keys().next().value);
+    cache.set(track.path, digest);
+    return digest;
+  } finally {
+    await file.close();
+  }
+}
+
+// 会话内一次核对一张专辑，四路读取。任一路失败都不返回部分清单。
+async function offlineAlbum(session, res, tracks, key, authorized) {
+  const rows = albumTracks(tracks, key);
+  if (!rows.length) return respond(res, 404, {
+    ok: false, code: 'ALBUM_NOT_FOUND', error: '未在电脑授权曲库中找到对应专辑，暂时无法核对'
+  });
+  if (session.checkingAlbum) return reject(res, 429, '正在核对其他专辑，请稍后重试');
+  session.checkingAlbum = true;
+  const items = new Array(rows.length);
+  let next = 0, failure;
+  const allowed = () => !failure && authorized();
+  async function worker() {
+    try {
+      while (next < rows.length && allowed()) {
+        const i = next++;
+        const [id, track] = rows[i];
+        const digest = await albumDigest(session.albumDigestCache, track, allowed);
+        if (!allowed() || !digest) return;
+        items[i] = { ...offlineItem(id, track), ...digest };
+      }
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, rows.length) }, worker));
+    if (!authorized()) return;
+    if (failure === fileChanged) return respond(res, 409, {
+      ok: false, code: 'FILE_CHANGED', error: '电脑文件正在修改，请稍后重试'
+    });
+    if (failure) return unavailable(res);
+    const { album, albumArtist, year } = items[0];
+    const revision = crypto.createHash('sha256').update(JSON.stringify(items)).digest('hex');
+    respond(res, 200, { ok: true, album: { albumKey: key, album, albumArtist, year, total: items.length, revision }, items });
+  } finally {
+    session.checkingAlbum = false;
+  }
+}
+
 async function offlineFile(session, req, res, track, valid, manifest) {
   if (!session.details.allowOffline || !canSave(track)) return reject(res, 403, '未允许保存这首歌');
   if (session.saving) return reject(res, 429, '正在传输其他歌曲，请稍后重试');
@@ -147,7 +224,6 @@ async function offlineFile(session, req, res, track, valid, manifest) {
     file = await fs.promises.open(track.path, 'r');
     const stat = await file.stat();
     if (!stat.isFile() || !stat.size) return reject(res, 404, '文件不可用');
-    const version = s => crypto.createHash('sha256').update([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':')).digest('hex');
     const tag = '"' + version(stat) + '"';
     if (!valid()) return;
     session.transfer = {
@@ -565,6 +641,11 @@ function createLanStreamServer({
     const url = new URL('http://localhost' + (req.url.startsWith('/') ? req.url : '/'));
     const bearer = /^Bearer +(.+)$/i.exec(req.headers.authorization || '');
     const { secret } = session;
+    const albumRoute = /^\/api\/offline-album\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(url.pathname);
+    const denyAccess = message => {
+      if (albumRoute) res.setHeader('X-Nckik-Offline', 'disabled');
+      return reject(res, 403, message);
+    };
     const device = session.trust?.identify(bearer?.[1]);
     if (session.trust && req.method === 'POST' && url.pathname === '/api/enroll') {
       if (!secret || Date.now() >= session.expires || !tokenMatches(bearer?.[1], secret)) return reject(res, 403, '请刷新配对码');
@@ -579,19 +660,19 @@ function createLanStreamServer({
       if (!session.authorized.has(req.socket)) req.socket.once('close', () => session.authorized.delete(req.socket));
       session.authorized.set(req.socket, device);
     } else if (session.trust) {
-      return reject(res, 403, '设备未授权');
+      return denyAccess('设备未授权');
     } else if (!tokenMatches(bearer?.[1], secret) && !tokenMatches(url.searchParams.get('token'), secret)) {
       if (++session.errors >= MAX_ERRORS) {
         closeSession(session, res);
         return reject(res, 429, '鉴权失败次数过多，请重新生成配对码');
       }
-      return reject(res, 403, '访问被拒绝');
+      return denyAccess('访问被拒绝');
     }
     session.errors = 0;
     const valid = () => {
       if (session !== active || res.destroyed) return false;
       if (device ? session.trust.identify(bearer[1])?.id === device.id : secret === session.secret) return true;
-      reject(res, 403, '访问被拒绝');
+      denyAccess('访问被拒绝');
       return false;
     };
     const { pathname, searchParams } = url;
@@ -613,7 +694,7 @@ function createLanStreamServer({
     const post = req.method === 'POST' && (colors || command || receive || preview || stats || collection || delta);
     const mediaRoute = /^\/api\/(stream|cover|lyrics|manifest|download|album)\/(?:lan(?::|%3[Aa]))?([a-f0-9]{24})$/.exec(pathname);
     const playlist = /^\/api\/offline-playlists(?:\/([a-f0-9]{24}))?$/.exec(pathname);
-    const read = get && (playlist || ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname));
+    const read = get && (albumRoute || playlist || ['/pair', '/api/info', '/api/library', '/api/remote/state', '/api/handoff/export'].includes(pathname));
     if (!read && !post && !(mediaRoute && (get || (req.method === 'HEAD' && mediaRoute[1] === 'stream')))) {
       return reject(res, 404, '端点不存在');
     }
@@ -661,9 +742,23 @@ function createLanStreamServer({
       if (valid()) respond(res, 200, { ok: true, stats: merged });
       return;
     }
+    const canDownload = () => session.details.allowOffline && (!device || session.trust.identify(bearer[1])?.offline === true);
+    if (albumRoute) {
+      const authorized = () => {
+        if (res.writableEnded || !valid()) return false;
+        if (canDownload()) return true;
+        denyAccess('电脑已关闭保存权限');
+        return false;
+      };
+      if (!authorized()) return;
+      let tracks;
+      try { tracks = await library(session); }
+      catch { if (authorized()) unavailable(res); return; }
+      if (authorized()) return offlineAlbum(session, res, tracks, 'lan:' + albumRoute[1], authorized);
+      return;
+    }
     const tracks = await library(session);
     if (!valid()) return;
-    const canDownload = () => session.details.allowOffline && (!device || session.trust.identify(bearer[1])?.offline === true);
     const offline = canDownload();
     const canList = () => session.details.sharePlaylists && canDownload();
     if (playlist) {
@@ -677,7 +772,7 @@ function createLanStreamServer({
     if (pathname === '/pair' || pathname === '/api/info') {
       const info = {
         ok: true, schema: 'nckik-lan-link', version: 1, appVersion: text(appVersion), deviceName,
-        capabilities: [...(device ? ['theme-v1'] : []), 'stream', 'remote', 'handoff', ...(exportHandoff && getPlayerState ? ['handoff-preview'] : []), ...(offline ? ['offline'] : []), ...(session.details.allowStats ? ['stats'] : []), ...(permitted ? ['collection'] : []), ...(permitted && device && collectionSession ? ['collection-v2'] : [])], trackCount: tracks.size
+        capabilities: [...(device ? ['theme-v1'] : []), 'stream', 'remote', 'handoff', ...(exportHandoff && getPlayerState ? ['handoff-preview'] : []), ...(offline ? ['offline', 'offline-album-diff'] : []), ...(session.details.allowStats ? ['stats'] : []), ...(permitted ? ['collection'] : []), ...(permitted && device && collectionSession ? ['collection-v2'] : [])], trackCount: tracks.size
       };
       const wantsJson = req.headers.accept?.split(',').some(type => type.split(';')[0].trim() === 'application/json');
       if (pathname === '/api/info' || wantsJson) return respond(res, 200, info, { Vary: 'Accept' });
@@ -785,7 +880,7 @@ function createLanStreamServer({
       throw new Error('请选择本机私有 IPv4 网卡');
     }
     stop();
-    const session = active = { sockets: new Set(), authorized: new Map(), errors: 0, streams: 0 };
+    const session = active = { albumDigestCache: new Map(), sockets: new Set(), authorized: new Map(), errors: 0, streams: 0 };
     const checkActive = () => { if (session !== active) throw new Error('会话已取消'); };
     try {
       await library(session);

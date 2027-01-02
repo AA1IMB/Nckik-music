@@ -65,7 +65,6 @@ import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import androidx.media3.session.CommandButton
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionError
@@ -314,7 +313,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var bufferSizes: LowLatencyBufferSizeProvider
     private lateinit var islandPresenter: IslandPresenter
     private lateinit var artworkLoader: TrackArtworkLoader
-    private var currentArtworkUri: Uri? = null
+    private var coverRequest = NotificationCoverRequest<Uri>(null, null)
     private var coverRetry: Job? = null
     private var sessionCover: ByteArray? = null
     private var session: MediaSession? = null
@@ -370,12 +369,7 @@ class PlaybackService : MediaSessionService() {
         val enabled = desktopLyricConfigState.value?.enabled == true
         if (lastButtons == (liked to enabled)) return
         lastButtons = liked to enabled
-        media.setCustomLayout(listOf(
-            CommandButton.Builder(if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
-                .setDisplayName(if (liked) "取消喜欢" else "喜欢").setSessionCommand(heart).build(),
-            CommandButton.Builder(if (enabled) CommandButton.ICON_SUBTITLES_OFF else CommandButton.ICON_SUBTITLES)
-                .setDisplayName(if (enabled) "关闭桌面歌词" else "开启桌面歌词").setSessionCommand(overlay).build(),
-        ))
+        media.setCustomLayout(notificationButtons(liked, enabled, heart, overlay))
     }
 
     private fun refreshCard(metadataChanged: Boolean = false) {
@@ -474,19 +468,23 @@ class PlaybackService : MediaSessionService() {
     private var nextQueueEntryId = 0L
 
     // 加载线程可能早于主线程的队列变更回调打开媒体项。
-    @Volatile private var queuedArtworkTracks: Map<Uri, LocalTrack> = emptyMap()
-    @Volatile private var incomingArtworkTracks: Map<Uri, LocalTrack> = emptyMap()
+    private val artworkTracks = NotificationArtworkTracks<Uri>()
 
     override fun onCreate() {
         super.onCreate()
         // 旧系统的通知模板默认只读 title 和 artist，单独映射展示字段。
-        setMediaNotificationProvider(object : androidx.media3.session.DefaultMediaNotificationProvider(this) {
+        val delegate = object : androidx.media3.session.DefaultMediaNotificationProvider(this) {
             override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? =
                 metadata.displayTitle ?: super.getNotificationContentTitle(metadata)
 
             override fun getNotificationContentText(metadata: MediaMetadata): CharSequence? =
                 metadata.subtitle ?: super.getNotificationContentText(metadata)
-        })
+        }
+        val dismissed = PendingIntent.getService(this, 0,
+            Intent(this, PlaybackService::class.java).setAction(NOTIFICATION_DISMISSED)
+                .putExtra("instance", notificationInstance),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        setMediaNotificationProvider(PlaybackNotificationProvider(delegate, dismissed, ::notificationActive))
         preferences = AppPreferencesStore(applicationContext)
         val savedSettings = preferences.loadSettings()
         settings = savedSettings
@@ -630,9 +628,7 @@ class PlaybackService : MediaSessionService() {
         val openActivity = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        artworkLoader = TrackArtworkLoader(applicationContext, scope) { uri ->
-            incomingArtworkTracks[uri] ?: queuedArtworkTracks[uri]
-        }
+        artworkLoader = TrackArtworkLoader(applicationContext, scope, artworkTracks::get)
         islandPresenter = IslandPresenter(this, controls, openActivity, liveUpdatesOverride ?: savedSettings.liveUpdatesEnabled)
         desktopLyricOverlay = DesktopLyricOverlay(
             context = this,
@@ -672,8 +668,11 @@ class PlaybackService : MediaSessionService() {
                         Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
                         Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
                         Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) checkpoint()
-                syncDesktopPlayback(events.contains(Player.EVENT_MEDIA_METADATA_CHANGED))
+                val metadataChanged = events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)
+                syncDesktopPlayback(metadataChanged)
                 updateArtwork()
+                // Media3 也会缓存原始标签事件参数，当前句由 refreshCard 重新发布。
+                if (metadataChanged && cardLine == null) publishCardMetadata()
                 updateWidget()
                 publishAudioPath()
                 islandPresenter.refresh()
@@ -703,13 +702,13 @@ class PlaybackService : MediaSessionService() {
                 if (items.isEmpty() && resumeRevision.isNotEmpty() && !radioQueue) resumeWrites.trySend(null)
                 radioQueue = queueState.value.any { it.radioItem }
                 resumeRevision = if (items.isEmpty() || radioQueue) "" else java.util.UUID.randomUUID().toString()
-                queuedArtworkTracks = items.associate { item ->
+                artworkTracks.commit(items.associate { item ->
                     checkNotNull(item.mediaMetadata.artworkUri) to checkNotNull(item.localConfiguration?.tag as? LocalTrack)
-                }
-                incomingArtworkTracks = emptyMap()
+                })
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                updateArtwork()
                 if (practice.value.a != null) setLoop()
                 if (sleepBoundaryArmed) {
                     player.pause()
@@ -780,6 +779,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                android.util.Log.d("PlaybackService", "播放意图 $playWhenReady reason=$reason")
                 clearPendingGap()
                 if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) return
                 if (sleepBoundaryArmed) {
@@ -893,7 +893,8 @@ class PlaybackService : MediaSessionService() {
         if (clearPending) fadeIntent.clear()
         fade.resetRamp()
         manualGain = 1.0
-        if (apply) applyVolume()
+        if (!apply) return
+        applyVolume()
         if (wasPendingPause && player.playWhenReady) {
             notifyControlPlayState(player.playWhenReady, player.isPlaying)
         }
@@ -943,12 +944,14 @@ class PlaybackService : MediaSessionService() {
             override fun getMediaMetadata(): MediaMetadata {
                 val original = super.getMediaMetadata()
                 val caption = cardCaption(cardLine, cardOwner, currentTrack()?.id, original.title, original.artist)
-                val cover = sessionCover?.takeIf { currentArtworkUri == player.currentMediaItem?.mediaMetadata?.artworkUri }
-                if (caption == null && cover == null) return original
+                val item = player.currentMediaItem ?: return original
+                val cover = coverRequest.image(item.mediaMetadata.artworkUri, currentTrack()?.queueEntryId,
+                    sessionCover, artworkLoader.placeholder.jpeg)
                 return original.buildUpon().apply {
                     if (caption != null) setTitle(caption.title).setDisplayTitle(caption.title)
                         .setArtist(caption.subtitle).setSubtitle(caption.subtitle)
-                    if (cover != null) setArtworkData(cover, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    setArtworkUri(item.mediaMetadata.artworkUri)
+                    setArtworkData(cover, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }.build()
             }
             override fun addListener(listener: Player.Listener) {
@@ -962,6 +965,13 @@ class PlaybackService : MediaSessionService() {
             override fun getPlayWhenReady(): Boolean = fadeIntent.effectivePlayWhenReady(super.getPlayWhenReady())
             override fun isPlaying(): Boolean = fadeIntent.effectiveIsPlaying(super.isPlaying())
             override fun pause() = manual(true) { player.pause() }
+            override fun stop() {
+                // 淡出被停止打断时，先清除意图再恢复音量，避免向会话短暂回报正在播放。
+                player.stopAndClearIntent(::clearPendingGap) {
+                    resetManual(apply = false, clearPending = true)
+                }
+                applyVolume()
+            }
             override fun setPlayWhenReady(ready: Boolean) {
                 if (ready) play() else pause()
             }
@@ -1010,10 +1020,38 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private val notificationInstance = java.util.UUID.randomUUID().toString()
+    private var lastDismissRefresh: Long? = null
+
+    private fun notificationActive() = notificationActive(controls.isPlaying, controls.playWhenReady,
+        player.playbackState, gapJob != null, player.playerError != null)
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val now = SystemClock.elapsedRealtime()
+        val decision = dismissal(intent?.action, notificationActive(), lastDismissRefresh?.let { now - it < 2000 } == true)
+        if (decision != Dismissal.PassThrough) {
+            // 服务允许外部控制器连接，只处理本实例签发的删除回调。
+            if (intent?.getStringExtra("instance") != notificationInstance) {
+                if (player.mediaItemCount == 0) stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+            android.util.Log.d("PlaybackService", "通知删除 $decision state=${player.playbackState} gap=${gapJob != null}")
+            when (decision) {
+                Dismissal.Refresh -> session?.let {
+                    lastDismissRefresh = now
+                    onUpdateNotification(it, isPlaybackOngoing)
+                }
+                Dismissal.Stop -> {
+                    controls.stop()
+                    stopSelfResult(startId)
+                }
+                else -> Unit
+            }
+            return START_NOT_STICKY
+        }
         when (parseWidgetCommand(intent?.action)) {
             WidgetCommand.Previous -> controls.seekToPrevious()
-            WidgetCommand.TogglePlayPause -> if (controls.playWhenReady) controls.pause() else controls.play()
+            WidgetCommand.TogglePlayPause -> controls.toggleWidgetPlayback()
             WidgetCommand.Next -> controls.seekToNext()
             null -> return super.onStartCommand(intent, flags, startId)
         }
@@ -1026,7 +1064,8 @@ class PlaybackService : MediaSessionService() {
         val snapshot = PlaybackWidgetSnapshot(
             title = track?.title.orEmpty(), artist = track?.artist.orEmpty(), album = track?.album.orEmpty(),
             sourceLabel = if (track == null) "" else if (track.isOnline) "在线" else "本地",
-            isPlaying = player.isPlaying, hasTrack = track != null, cover = widgetCover, backdrop = widgetBackdrop,
+            isPlaying = effectivePlayWhenReady(controls.playWhenReady, player.playbackState),
+            hasTrack = track != null, cover = widgetCover, backdrop = widgetBackdrop,
         )
         if (snapshot == lastWidget) return
         lastWidget = snapshot
@@ -1135,12 +1174,11 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         checkpoint()
-        val active = gapJob != null ||
-            (player.playWhenReady && (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY))
-        if (!active) pauseAllPlayersAndStopSelf()
+        if (!keepPlayback(player.playWhenReady, player.playbackState, gapJob != null)) pauseAllPlayersAndStopSelf()
     }
 
     override fun onDestroy() {
+        android.util.Log.d("PlaybackService", "服务销毁 state=${player.playbackState}")
         checkpoint()
         resumeWrites.close()
         timer.cancel()
@@ -1301,35 +1339,40 @@ class PlaybackService : MediaSessionService() {
 
     private fun updateArtwork() {
         val uri = player.currentMediaItem?.mediaMetadata?.artworkUri
-        if (uri == currentArtworkUri) return
+        val entry = currentTrack()?.queueEntryId
+        if (coverRequest.matches(uri, entry)) return
         coverRetry?.cancel()
-        currentArtworkUri = uri
+        coverRetry = null
+        coverRequest = NotificationCoverRequest(uri, entry)
         sessionCover = artworkLoader.publishCover(null)
         widgetSource = null
         widgetCover = null
         refreshWidgetTexture()
-        islandPresenter.updateArtwork(uri, null)
-        if (uri != null) loadCurrentCover(uri, 0)
+        islandPresenter.updateArtwork(uri, if (entry == null) null else artworkLoader.placeholder.bitmap)
+        publishCardMetadata()
+        if (uri != null) loadCurrentCover(coverRequest, 0)
     }
 
-    private fun loadCurrentCover(uri: Uri, attempt: Int) {
-        val future = artworkLoader.loadBitmap(uri)
+    private fun loadCurrentCover(request: NotificationCoverRequest<Uri>, attempt: Int) {
+        val uri = request.key ?: return
+        fun current() = scope.isActive && request.accepts(coverRequest,
+            player.currentMediaItem?.mediaMetadata?.artworkUri, currentTrack()?.queueEntryId)
+        val future = artworkLoader.loadArtwork(uri)
         future.addListener({
-            if (!scope.isActive || currentArtworkUri != uri ||
-                player.currentMediaItem?.mediaMetadata?.artworkUri != uri) return@addListener
-            val bitmap = runCatching { future.get() }.getOrNull()
-            if (bitmap == null) {
-                if (attempt < 2 && currentTrack()?.let { notificationCoverUrls(it).isNotEmpty() } == true) {
-                    coverRetry = scope.launch {
-                        delay(if (attempt == 0) 1_500L else 5_000L)
-                        if (currentArtworkUri == uri) loadCurrentCover(uri, attempt + 1)
-                    }
+            if (!current()) return@addListener
+            val artwork = runCatching { future.get() }.getOrNull()
+            if (artwork == null) {
+                val remote = currentTrack()?.let { notificationCoverUrls(it).isNotEmpty() } == true
+                val wait = request.retryDelay(attempt, remote) ?: return@addListener
+                coverRetry = scope.launch {
+                    delay(wait)
+                    if (current()) loadCurrentCover(request, attempt + 1)
                 }
                 return@addListener
             }
-            widgetSource = bitmap
-            sessionCover = artworkLoader.publishCover(uri)
-            islandPresenter.updateArtwork(uri, bitmap)
+            widgetSource = artwork.bitmap
+            sessionCover = artworkLoader.publishCover(artwork)
+            islandPresenter.updateArtwork(uri, artwork.bitmap)
             updateWidget()
             refreshWidgetTexture()
             publishCardMetadata()
@@ -1487,15 +1530,16 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             playerCommand: Int,
         ): Int {
+            if (playerCommand == Player.COMMAND_STOP || playerCommand == Player.COMMAND_PLAY_PAUSE) {
+                android.util.Log.d("PlaybackService", "会话指令 $playerCommand state=${player.playbackState}")
+            }
             // 只有外部的播放、重试和切歌命令经过会话。自动跳过直接调用播放器，不能重置本轮记录。
             when (playerCommand) {
                 Player.COMMAND_PREPARE, Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_TO_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> skipGuard.reset()
             }
-            if (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP ||
-                playerCommand == Player.COMMAND_CHANGE_MEDIA_ITEMS || playerCommand == Player.COMMAND_SET_MEDIA_ITEM
-            ) clearPendingGap()
+            if (cancelsPlaybackGap(playerCommand)) clearPendingGap()
             return super.onPlayerCommandRequest(session, controller, playerCommand)
         }
 
@@ -1575,9 +1619,9 @@ class PlaybackService : MediaSessionService() {
                     MediaItem.Builder().setMediaId(track.id).setUri(uri).setTag(track)
                         .setClippingConfiguration(clip.build()).setMediaMetadata(metadata).build()
                 }
-                incomingArtworkTracks = items.associate { item ->
+                artworkTracks.stage(items.associate { item ->
                     checkNotNull(item.mediaMetadata.artworkUri) to checkNotNull(item.localConfiguration?.tag as? LocalTrack)
-                }
+                })
                 synchronized(streamRequests) {
                     for (item in items) {
                         val config = checkNotNull(item.localConfiguration)
@@ -1645,6 +1689,33 @@ class PlaybackService : MediaSessionService() {
         private val queueState = MutableStateFlow<List<LocalTrack>>(emptyList())
         internal val queueFlow = queueState.asStateFlow()
 
+        internal fun protectedOfflineId(): String? {
+            val player = activeService?.player ?: return null
+            return player.currentMediaItem?.mediaId?.takeUnless {
+                player.playbackState == Player.STATE_ENDED ||
+                    (player.playbackState == Player.STATE_IDLE && !player.playWhenReady)
+            }
+        }
+
+        // 直接改服务端的单个媒体项，保留队列位置和正在播放的解码器。
+        internal fun replaceOfflineItems(oldId: String, saved: LocalTrack) {
+            val service = activeService ?: return
+            val player = service.player
+            check(protectedOfflineId() != oldId)
+            for (i in 0 until player.mediaItemCount) {
+                val item = player.getMediaItemAt(i)
+                if (item.mediaId != oldId) continue
+                val prior = item.localConfiguration?.tag as? LocalTrack ?: continue
+                val track = saved.copy(queueEntryId = prior.queueEntryId, radioItem = prior.radioItem)
+                val artwork = TrackArtworkLoader.artworkUri(track)
+                val metadata = item.mediaMetadata.buildUpon().setTitle(track.title).setArtist(track.artist)
+                    .setAlbumTitle(track.album).setArtworkUri(artwork).build()
+                service.artworkTracks.stage(mapOf(artwork to track))
+                player.replaceMediaItem(i, item.buildUpon().setMediaId(track.id).setUri(track.uri)
+                    .setTag(track).setMediaMetadata(metadata).build())
+            }
+        }
+
         internal fun refreshTags(track: LocalTrack) {
             val service = activeService ?: return
             val player = service.player
@@ -1654,7 +1725,7 @@ class PlaybackService : MediaSessionService() {
                 val artwork = TrackArtworkLoader.artworkUri(track)
                 val metadata = item.mediaMetadata.buildUpon().setTitle(track.title)
                     .setArtist(track.artist).setAlbumTitle(track.album).setArtworkUri(artwork).build()
-                service.queuedArtworkTracks = service.queuedArtworkTracks + (artwork to track)
+                service.artworkTracks.stage(mapOf(artwork to track))
                 val entry = item.localConfiguration?.tag as? LocalTrack ?: continue
                 player.replaceMediaItem(i, item.buildUpon().setTag(track.copy(queueEntryId = entry.queueEntryId,
                     radioItem = entry.radioItem)).setMediaMetadata(metadata).build())
@@ -1928,6 +1999,14 @@ class PlaybackService : MediaSessionService() {
     }
 }
 
+// 仅用于明确的停止请求。USB 切换输出时的内部 stop/prepare 必须保留原播放意图。
+internal inline fun Player.stopAndClearIntent(clearGap: () -> Unit, resetTransition: () -> Unit) {
+    clearGap()
+    resetTransition()
+    pause()
+    stop()
+}
+
 // 网络、资源及容器错误属于取流失败。音频设备、系统和渲染器故障仍交给重试条处理。
 internal fun isStreamFailure(code: Int): Boolean = when (code) {
     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
@@ -2005,15 +2084,27 @@ private class TrackArtworkLoader(
     private val scope: CoroutineScope,
     private val trackForUri: (Uri) -> LocalTrack?,
 ) : BitmapLoader {
-    private class Artwork(val bitmap: Bitmap, val jpeg: ByteArray)
+    class Artwork(val bitmap: Bitmap, val jpeg: ByteArray)
+
+    // 系统卡片单独复用占位图，不写入曲目缓存或小组件。
+    val placeholder by lazy {
+        // 系统会把封面横向铺满整张媒体卡片，按真实封面尺寸绘制以免放大模糊。
+        val bitmap = Bitmap.createBitmap(COVER_SIZE, COVER_SIZE, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xff414753.toInt())
+        context.getDrawable(com.nckik.music.R.drawable.ic_stat_music)?.apply {
+            val inset = COVER_SIZE * 5 / 24
+            setBounds(inset, inset, COVER_SIZE - inset, COVER_SIZE - inset)
+            draw(Canvas(bitmap))
+        }
+        Artwork(bitmap, jpeg(bitmap))
+    }
 
     private val cache = LruCache<Uri, Artwork>(16)
-    private val pending = mutableMapOf<Uri, ListenableFuture<Bitmap>>()
+    private val pending = mutableMapOf<Uri, ListenableFuture<Artwork>>()
 
     @Volatile private var publishedCover: Artwork? = null
 
-    fun publishCover(uri: Uri?): ByteArray? {
-        val art = uri?.let { cache.get(it) }
+    fun publishCover(art: Artwork?): ByteArray? {
         publishedCover = art
         return art?.jpeg
     }
@@ -2022,13 +2113,18 @@ private class TrackArtworkLoader(
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
         // 系统歌词每换一句都会发布元数据，复用已解码的同一张封面。
+        if (placeholder.jpeg.contentEquals(data)) return Futures.immediateFuture(placeholder.bitmap)
         val current = publishedCover
         if (current != null && current.jpeg.contentEquals(data)) return Futures.immediateFuture(current.bitmap)
         return submit { decode(data)?.let(::squareCover) ?: throw IOException("无法解码媒体封面") }
     }
 
-    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> = synchronized(pending) {
-        cache.get(uri)?.let { return@synchronized Futures.immediateFuture(it.bitmap) }
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> =
+        Futures.transform(loadArtwork(uri), { it.bitmap }, Runnable::run)
+
+    // 直接交付同一份位图和压缩数据，防止高速切歌时主线程二次查询已被淘汰的缓存。
+    fun loadArtwork(uri: Uri): ListenableFuture<Artwork> = synchronized(pending) {
+        cache.get(uri)?.let { return@synchronized Futures.immediateFuture(it) }
         pending[uri]?.let { return@synchronized Futures.nonCancellationPropagating(it) }
         val track = trackForUri(uri)
         val future = submit {
@@ -2044,16 +2140,15 @@ private class TrackArtworkLoader(
                 }
                 else -> null
             }?.let(::squareCover) ?: throw IOException("无法读取曲目封面")
-            cache.put(uri, Artwork(bitmap, jpeg(bitmap)))
-            bitmap
+            Artwork(bitmap, jpeg(bitmap)).also { cache.put(uri, it) }
         }
         pending[uri] = future
         future.addListener({ synchronized(pending) { pending.remove(uri) } }, Runnable::run)
         Futures.nonCancellationPropagating(future)
     }
 
-    private fun submit(load: suspend () -> Bitmap): ListenableFuture<Bitmap> {
-        val result = SettableFuture.create<Bitmap>()
+    private fun <T : Any> submit(load: suspend () -> T): ListenableFuture<T> {
+        val result = SettableFuture.create<T>()
         scope.launch(Dispatchers.IO) {
             try {
                 if (!result.isCancelled) result.set(load())

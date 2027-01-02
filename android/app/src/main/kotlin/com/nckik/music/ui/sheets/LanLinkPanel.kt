@@ -114,6 +114,8 @@ private fun OfflinePanel(model: MainViewModel, enabled: Boolean) {
     val transfer by model.offlineTransfers.status.collectAsState()
     val canManage = !task.busy && !transfer.busy
     var albums by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf<String?>(null) }
+    checking?.let { OfflineAlbumDiffSheet(model, it) { checking = null } }
     val groups = remember(tracks, albums) {
         if (albums) tracks.groupBy { it.albumId ?: it.id }.values.toList() else tracks.map { listOf(it) }
     }
@@ -142,6 +144,8 @@ private fun OfflinePanel(model: MainViewModel, enabled: Boolean) {
                                 val detail = if (albums) "${group.size} 首" else track.artist
                                 Text("$detail · ${size(bytes)}", style = MaterialTheme.typography.bodySmall, maxLines = 1)
                             }
+                            if (albums && !track.albumId.isNullOrBlank())
+                                GlassTextButton(enabled = canManage, onClick = { checking = track.albumId }) { Text("检查变化") }
                             GlassTextButton(enabled = canManage, onClick = {
                                 selected = group
                                 confirm = true

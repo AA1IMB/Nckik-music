@@ -104,7 +104,7 @@ object LibraryIndex {
 
     // 数字段按有效长度和字典序比较，避免大整数溢出。
     private val parts = Regex("""\d+|\D+""")
-    private fun natural(a: String, b: String): Int {
+    internal fun natural(a: String, b: String): Int {
         val left = parts.findAll(fold(a)).iterator()
         val right = parts.findAll(fold(b)).iterator()
         while (left.hasNext() && right.hasNext()) {

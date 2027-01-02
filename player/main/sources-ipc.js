@@ -343,8 +343,10 @@ function createSourcesIpc(ctx) {
   }
 
   function registerNeteaseIpc() {
-    ipcMain.handle('ne:search', (_e, { q, limit } = {}) =>
-      neCall(async () => ({ tracks: (await sourceRegistry.get('netease').search(q, { limit })).raw })));
+    ipcMain.handle('ne:search', (_e, { q, limit, offset } = {}) =>
+      neCall(async () => ({ tracks: (await sourceRegistry.get('netease').search(q, { limit, offset })).raw })));
+    ipcMain.handle('ne:searchAlbums', (_e, { q, limit, offset } = {}) => neCall(() => ne.searchAlbums(q, limit, offset)));
+    ipcMain.handle('ne:searchArtists', (_e, { q, limit, offset } = {}) => neCall(() => ne.searchArtists(q, limit, offset)));
 
     ipcMain.handle('ne:artist', (_e, id) => neCall(() => ne.artistDetails(id)));
     ipcMain.handle('ne:songs', (_e, ids) =>
@@ -505,10 +507,10 @@ function createSourcesIpc(ctx) {
       return { hasCookie: false, loggedIn: false };
     });
 
-    ipcMain.handle('bil:search', (_e, { q, limit } = {}) =>
+    ipcMain.handle('bil:search', (_e, { q, limit, page = 1 } = {}) =>
       bilCall(async () => {
         const max = Number(limit) > 0 ? Number(limit) : 40;
-        const r = await sourceRegistry.get('bilibili').search(q, { page: 1, limit: max });
+        const r = await sourceRegistry.get('bilibili').search(q, { page, limit: max });
         return { tracks: r.items.map(track => track.raw), total: r.total };
       }));
 

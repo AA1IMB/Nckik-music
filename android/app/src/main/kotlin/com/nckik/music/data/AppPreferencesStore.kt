@@ -1,5 +1,9 @@
 package com.nckik.music.data
 
+import com.nckik.music.core.FavoriteAlbums
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.longOrNull
 import com.nckik.music.core.Peq
 import com.nckik.music.core.PeqConfig
 import android.content.Context
@@ -40,6 +44,37 @@ internal val userListsRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
 /** 读写包含阻塞 I/O，请在后台线程调用。 */
 class AppPreferencesStore internal constructor(private val directory: File) {
     constructor(context: Context) : this(context.filesDir)
+
+    private fun JsonElement.albumValue(): Any? = when (this) {
+        JsonNull -> null
+        is JsonObject -> mapValues { it.value.albumValue() }
+        is JsonArray -> map { it.albumValue() }
+        is JsonPrimitive -> if (isString) content else booleanOrNull ?: longOrNull ?: doubleOrNull
+    }
+
+    private fun albumJson(value: Any?): JsonElement = when (value) {
+        is Map<*, *> -> buildJsonObject { value.forEach { (key, item) -> put(key as String, albumJson(item)) } }
+        is List<*> -> JsonArray(value.map(::albumJson))
+        is Boolean -> JsonPrimitive(value)
+        is Number -> JsonPrimitive(value)
+        is String -> JsonPrimitive(value)
+        else -> JsonNull
+    }
+
+    fun loadFavoriteAlbums(): FavoriteAlbums.Store = synchronized(lock) {
+        FavoriteAlbums.normalizeStore(read(FAVORITE_ALBUMS, JsonObject.serializer())?.albumValue() as? Map<*, *>)
+    }
+
+    fun saveFavoriteAlbums(store: FavoriteAlbums.Store) = synchronized(lock) {
+        val clean = FavoriteAlbums.normalizeStore(mapOf("updatedAt" to store.updatedAt,
+            "lastScopes" to store.lastScopes, "items" to store.items))
+        write(FAVORITE_ALBUMS, JsonObject.serializer(), buildJsonObject {
+            put("version", clean.version)
+            put("updatedAt", clean.updatedAt)
+            put("lastScopes", albumJson(clean.lastScopes))
+            put("items", albumJson(clean.items))
+        })
+    }
 
     fun loadSettings(): AppSettingsState = synchronized(lock) {
         read(SETTINGS, AppSettingsState.serializer())?.normalizedSettings() ?: AppSettingsState(glassScope = "dock")
@@ -266,6 +301,21 @@ class AppPreferencesStore internal constructor(private val directory: File) {
 
     fun loadLibraryCache(): List<LocalTrack> = synchronized(lock) {
         read(LIBRARY, trackListSerializer) ?: emptyList()
+    }
+
+    // 与历史记录、红心写入共用同一把锁，避免用旧快照覆盖并发修改。
+    internal fun saveOfflineChange(before: List<LocalTrack>, updated: List<LocalTrack>,
+        old: LocalTrack?, saved: LocalTrack): Pair<UserLists, UserLists> = synchronized(lock) {
+        val prior = loadListsForSync()
+        val lists = if (old == null) prior else replaceOfflineReferences(prior, old, saved)
+        saveLibraryCache(updated)
+        try {
+            if (lists != prior) saveUserLists(lists)
+        } catch (e: Exception) {
+            saveLibraryCache(before)
+            throw e
+        }
+        prior to lists
     }
 
     fun saveLibraryCache(tracks: List<LocalTrack>) = synchronized(lock) {
@@ -615,6 +665,7 @@ class AppPreferencesStore internal constructor(private val directory: File) {
     private companion object {
         const val SETTINGS = "settings.json"
         const val ACCOUNTS_META = "accounts_meta.json"
+        const val FAVORITE_ALBUMS = "favorite_albums.json"
         const val USER_LISTS = "user_lists.json"
         const val LIBRARY = "library_cache.json"
         const val LISTENING_STATS = "listening_stats.json"

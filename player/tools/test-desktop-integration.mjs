@@ -354,7 +354,7 @@ test('私有曲目进入统一队列，局域网遥控和接力仅分享可传�
   const html = fs.readFileSync(new URL('../renderer/index.html', import.meta.url), 'utf8');
   assert.deepEqual([...html.matchAll(/src="modules\/(.+?)\.js"/g)].map(m => m[1]), [
     'state', 'theme-rhythm', 'lyrics-stage', 'library-view', 'playlists', 'online-sources',
-    'playback-engine', 'stats-view', 'settings-shell', 'collection-review', 'settings-tools', 'practice', 'health', 'personal-music', 'multi-search'
+    'playback-engine', 'stats-view', 'settings-shell', 'collection-review', 'settings-tools', 'practice', 'health', 'favorite-albums', 'personal-music', 'multi-search'
   ]);
   assert.deepEqual([...html.matchAll(/data-sec="(\w+)"/g)].map(m => m[1]),
     ['secTheme', 'secPlay', 'secAudio', 'secLyrics', 'secLibrary', 'secAcc', 'secLink', 'secCache', 'secAbout']);
@@ -575,8 +575,46 @@ function radioContext(extra = {}, localStorage) {
   runInContext(fs.readFileSync(new URL('../renderer/modules/personal-music.js', import.meta.url), 'utf8'), context);
   const app = window.PersonalMusic;
   app.bind();
-  return { app, S, $, calls };
+  return { app, S, $, calls, window };
 }
+
+test('本地专辑先显示列表，核查后才可入队，旧核查不能覆盖新专辑', async () => {
+  const { app, S, $, window } = radioContext();
+  const first = { path:'a', title:'甲', album:'海', artist:'云' }, second = { ...first, path:'b', title:'乙' };
+  S.tracks = [first, second];
+  $('#albumMenu').replaceChildren = () => {};
+  let finish, menus = 0;
+  window.FavoriteAlbums = {
+    menu() { menus++; },
+    checkFiles: () => new Promise(resolve => { finish = resolve; })
+  };
+  await app.showAlbum(first);
+  assert.match($('#artistSongs').innerHTML, /甲.*乙/);
+  assert.equal(menus, 1);
+  $('#albumEnqueue').onclick();
+  assert.equal(S.settings.playlist.length, 1);
+  finish([{ ...first, disabled:true, missing:true }, second]);
+  await new Promise(setImmediate);
+  assert.match($('#albumStatus').textContent, /可播放 1 首（跳过 1 首不可播）/);
+  assert.match($('#artistSongs').innerHTML, /不可播放/);
+  assert.equal(menus, 1);
+  $('#albumEnqueue').onclick();
+  assert.deepEqual(Array.from(S.settings.playlist, t => t.id), ['原队列', 'b']);
+  await app.showAlbum(first);
+  const stale = finish;
+  await app.showAlbum(second);
+  finish(S.tracks);
+  await new Promise(setImmediate);
+  stale([{ ...first, missing:true }]);
+  await new Promise(setImmediate);
+  assert.equal($('#artistPlay').inert, false);
+  assert.match($('#albumStatus').textContent, /可播放 2 首/);
+  window.FavoriteAlbums.checkFiles = async () => { throw Error('读取失败'); };
+  await app.showAlbum(first);
+  await new Promise(setImmediate);
+  assert.equal($('#artistPlay').hidden, true);
+  assert.match($('#albumStatus').textContent, /2 首不可播放/);
+});
 
 test('独立启动开关默认续听，关闭时静默恢复且手动电台仍可用', async () => {
   for (const enabled of [false, true]) {

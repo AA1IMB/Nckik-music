@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "cases": [
+    {"name":"同编号不同年份及副本仍独立","operation":"query","args":[{"items":[{"album":"甲","albumId":"A","year":2020},{"album":"甲","albumId":"A","year":2022},{"album":"甲","albumId":"A","year":2022,"isPcCopy":true}]},{},"name","local"],"expected":["甲:ready","甲:ready","甲:ready"]},
+    {"name":"稳定编号回退","operation":"key","args":[{"source":"qq","accountId":"A","albumId":"0","albumMid":"M","album":"甲","version":" Live "}],"expected":"stable|qqapp|qqapp:A|M|live"},
+    {"name":"电脑副本","operation":"key","args":[{"album":" A  B ","artist":"C","year":2020,"isPcCopy":true}],"expected":"meta|local|local|pc|a b|c|2020|"},
+    {"name":"不支持的来源","operation":"key","args":[{"album":"甲","source":"bilibili"}],"expected":""},
+    {"name":"安全封面","operation":"cover","args":[{"album":"甲","coverUrl":"https://img.example.org/x.jpg"}],"expected":"https://img.example.org/x.jpg"},
+    {"name":"带鉴权的封面","operation":"cover","args":[{"album":"甲","coverUrl":"https://example.org/x.jpg?token=123"}],"expected":""},
+    {"name":"退出保留与自然排序","operation":"query","args":[{"lastScopes":{"netease":"netease:A"},"items":[{"album":"A10","source":"netease","accountId":"A"},{"album":"A2"},{"album":"隐藏","source":"netease","accountId":"B"},{"album":"Z","source":"netease"}]},{},"name","all"],"expected":["A2:ready","A10:loggedOut","Z:loggedOut"]},
+    {"name":"切换账号与来源筛选","operation":"query","args":[{"items":[{"album":"A","source":"qq","accountId":"A"},{"album":"B","source":"qq","accountId":"B"},{"album":"本地"},{"album":"访客","source":"qq","favoritedAt":12}]},{"qqapp":"qqapp:B"},"favoritedAt","qqapp"],"expected":["访客:ready","B:ready"]},
+    {"name":"双碟重复和禁播","operation":"plan","args":[[{"id":"b","discNumber":2},{"id":"x","trackNumber":"2/12"},{"id":"a","trackNumber":1},{"id":"x","trackNumber":2},{"id":"z","disabled":true}]],"expected":["a","x","x","b"]},
+    {"name":"原版丢失禁止替换","operation":"resolve","args":[{"album":"甲","year":"2020","trackRefs":[{"id":"x"}]},[{"album":"甲","year":"2022","id":"x"}]],"expected":[0,0,0,1]},
+    {"name":"文件标签缺失仍有原始引用","operation":"resolve","args":[{"album":"甲","trackRefs":[{"id":"a"}]},[{"id":"a"},{"id":"b"}]],"expected":[1,1,0,0]},
+    {"name":"同名原版与电脑副本隔离","operation":"resolve","args":[{"album":"甲"},[{"album":"甲","isPcCopy":true,"id":"b"}]],"expected":[0,0,0,1]},
+    {"name":"已找到与可播放","operation":"resolve","args":[{"album":"甲"},[{"album":"甲","id":"a"},{"album":"甲","id":"b","playable":false}]],"expected":[2,1,1,0]}
+  ]
+}

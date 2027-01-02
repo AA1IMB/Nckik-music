@@ -41,6 +41,7 @@ function tracks(songs = []) {
   return songs.filter(song => song?.id != null).map(song => ({
     source: 'navidrome', id: 'nd:' + song.id, key: 'nd:' + song.id,
     title: song.title || '', artist: song.artist || '', album: song.album || '',
+    ...(song.albumId ? { albumId: String(song.albumId) } : {}),
     duration: Number(song.duration) || 0, coverArtId: song.coverArt || '', coverUrl: '',
     bitRate: Number(song.bitRate) || 0, suffix: song.suffix || '',
     contentType: song.contentType || '', playable: true

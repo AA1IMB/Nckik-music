@@ -153,7 +153,7 @@ window.PersonalMusic = (() => {
   const artistKey = t => (t.artist || '').trim().toLowerCase();
   const titleKey = t => JSON.stringify([t.title, t.artist || '', t.album || '', Math.round(t.durationSec || t.duration || 0)]);
   const statKey = t => sourceOf(idOf(t)) === 'local' ? titleKey(t) : idOf(t);
-  const usable = t => t && idOf(t) && !t.isTrial && !t.trial && t.playable !== false && !t.disabled;
+  const usable = t => t && idOf(t) && !t.isTrial && !t.trial && t.playable !== false && !t.disabled && !t.missing && t.available !== false;
   // 旧版只有电台自启开关。新总开关未写入时沿用原选择。
   const autoplay = () => (S.settings.startupAutoplay ?? S.settings.radioEnabled) === true;
 
@@ -617,7 +617,70 @@ window.PersonalMusic = (() => {
     return [];
   }
 
-  async function showArtist(track, selected) {
+
+  // 搜索详情只消费当前来源的候选或已核对编号的热门歌曲。
+  async function showCatalogArtist(track, person, candidates) {
+    const panel = $('#artistPanel'), songs = $('#artistSongs'), play = $('#artistPlay');
+    const provider = track.catalogSource, token = ++artistRevision;
+    const avatar = $('#artistAvatar'), back = $('#artistBack');
+    function header() {
+      panel.classList.remove('album-detail');
+      panel.oncancel = null;
+      back.onclick = () => panel.close();
+      $('#albumActions').hidden = $('#albumNotice').hidden = play.hidden = true;
+      $('#artistName').textContent = person.name;
+      $('#artistCategory').textContent = '';
+      avatar.style.backgroundImage = '';
+      avatar.textContent = [...person.name][0] || '♪';
+      play.textContent = '播放全部';
+      songs.onclick = null;
+    }
+    header();
+    songs.textContent = '正在加载…';
+    if (!panel.open) panel.showModal();
+    let rows = candidates;
+    if (provider === 'netease') {
+      let deadline;
+      const detail = await Promise.race([window.api.neArtist(Number(person.id)),
+        new Promise(resolve => { deadline = setTimeout(() => resolve(null), 12000); })
+      ]).catch(() => null).finally(() => clearTimeout(deadline));
+      if (!panel.open || token !== artistRevision) return;
+      if (!detail?.ok) {
+        songs.textContent = '歌手详情加载失败';
+        $('#albumNotice').hidden = $('#albumRetry').hidden = false;
+        $('#albumStatus').textContent = '未能取得热门歌曲';
+        $('#albumRetry').onclick = () => showCatalogArtist(track, person, candidates);
+        return;
+      }
+      rows = detail.tracks || [];
+    }
+    rows = rows.filter(t => sourceOf(idOf(t)) === provider);
+    const albums = window.NckikCore.searchCatalog.catalog(provider, 'albums', rows, provider !== 'local');
+    function restoreArtist() {
+      header();
+      $('#artistCategory').textContent = provider === 'netease' ? '热门歌曲 · 专辑来自当前结果' :
+        provider === 'local' ? '本地歌曲' : '来自当前结果';
+      renderSongs(panel, songs, play, rows.filter(usable), false, true, albums, index => {
+        const entry = albums[index], top = songs.scrollTop;
+        const tracks = entry.indices.map(i => rows[i]);
+        function backToArtist() {
+          artistRevision++;
+          restoreArtist();
+          songs.scrollTop = top;
+          songs.querySelector('[data-album-index="' + index + '"]').focus({ preventScroll:true });
+        }
+        void showAlbum({ ...tracks[0], sourceLocked:true, catalogSource:provider, version:entry.version }, tracks);
+        back.onclick = backToArtist;
+        panel.oncancel = event => { event.preventDefault(); backToArtist(); };
+        back.focus({ preventScroll:true });
+      });
+    }
+    restoreArtist();
+    songs.scrollTop = 0;
+  }
+
+  async function showArtist(track, selected, candidates) {
+    if (track?.catalogSource) return showCatalogArtist(track, selected, candidates);
     if (!track?.artist) return;
     const provider = sourceOf(idOf(track));
     let people = track.performers;
@@ -689,7 +752,7 @@ window.PersonalMusic = (() => {
 
   const discOf = t => Math.max(1, parseInt(t.discNumber, 10) || 1);
   function albumNumber(t) {
-    const n = Number(String(t.trackNumber || t.trackNo || '').split('/')[0]);
+    const n = Number(String(t.trackNumber || t.trackNo || '').trim().match(/^\d+/)?.[0]);
     return Number.isInteger(n) && n > 0 ? n : Infinity;
   }
   function albumOrder(a, b) {
@@ -697,6 +760,11 @@ window.PersonalMusic = (() => {
   }
 
   function albumCandidates(track, provider, results) {
+    if (provider === 'local' && window.NckikCore?.favoriteAlbums) {
+      const rows = S.tracks.filter(t => sourceOf(idOf(t)) === 'local');
+      if (track.path && !rows.some(t => t.path === track.path)) rows.push(track);
+      return window.NckikCore.favoriteAlbums.resolveLocalAlbum({ ...track, source:'local', trackRefs:[track] }, rows).tracks;
+    }
     const key = t => String(t.albumMid || t.albumId || '').trim();
     const artist = t => String(t.albumArtist || t.artist || '').trim().toLowerCase();
     const found = new Map();
@@ -728,7 +796,7 @@ window.PersonalMusic = (() => {
       const result = await window.api.neAlbum(id);
       if (!result?.ok || result.id !== id || !result.tracks?.length) return null;
       // 只对搜索结果去重，专辑接口中的重复位置要保留。
-      return { rows: result.tracks.slice().sort(albumOrder), total: result.total,
+      return { rows: result.tracks.slice().sort(albumOrder), albumId:id, total: result.total,
         artist: result.artist, date: result.published > 0 && result.published < 8640000000000000
           ? new Date(result.published + 28800000).toISOString().slice(0, 10) : '' };
     }
@@ -736,12 +804,14 @@ window.PersonalMusic = (() => {
     return remote.length ? { rows: albumCandidates(track, provider, [...remote, ...groupTracks]) } : null;
   }
 
-  async function showAlbum(track, libraryRows, groupTracks = []) {
+  async function showAlbum(track, libraryRows, groupTracks = [], favorite = null) {
     if (!track?.album?.trim()) return;
     const panel = $('#artistPanel'), songs = $('#artistSongs'), play = $('#artistPlay');
-    const provider = sourceOf(idOf(track)), token = ++artistRevision;
+    const provider = track.catalogSource || sourceOf(idOf(track)), token = ++artistRevision;
     panel.classList?.add('album-detail');
-    $('#artistName').textContent = track.album;
+    const favorites = window.FavoriteAlbums;
+    if (favorites) $('#albumMenu').replaceChildren();
+    $('#artistName').textContent = [track.album, track.version].filter(Boolean).join(' · ');
     const avatar = $('#artistAvatar');
     avatar.textContent = '♪';
     avatar.style.backgroundImage = '';
@@ -765,15 +835,28 @@ window.PersonalMusic = (() => {
     songs.onclick = null;
     if (!panel.open) panel.showModal();
     const retry = $('#albumRetry'), notice = $('#albumNotice');
-    const online = ['netease', 'qqapp', 'kugou', 'bilibili'].includes(provider);
-    let page = { rows: libraryRows && !online ? libraryRows.slice().sort(albumOrder) : albumCandidates(track, provider, groupTracks) };
+    const online = !favorite && (track.catalogSource ? provider === 'netease' && !!Number(track.albumId) :
+      ['netease', 'qqapp', 'kugou', 'bilibili'].includes(provider));
+    let page = { rows: libraryRows && (!online || track.catalogSource) ? libraryRows.slice() : albumCandidates(track, provider, groupTracks) };
     async function refresh() {
       retry.hidden = true;
-      notice.hidden = !online;
+      retry.textContent = '重试';
+      notice.hidden = !online && !favorite;
       $('#albumStatus').textContent = '正在核对专辑曲目…';
       play.hidden = $('#albumActions').hidden = true;
       let failed = false;
-      if (online) {
+      if (favorites) await favorites.ready;
+      if (favorite) {
+        let timer;
+        try {
+          page = await Promise.race([favorites.load(favorite), new Promise((_,reject) => {
+            timer = setTimeout(() => reject(Error('连接超时')),12000);
+          })]);
+        } catch {
+          page = { retry:true, message:provider === 'local' ? '目录权限失效或本地文件不可用' : '来源暂时离线或无法连接，已保留本机记录' };
+        } finally { clearTimeout(timer); }
+        if (!page.rows?.length) page.rows = favorite.trackRefs.map(t => ({ ...t, disabled:true }));
+      } else if (online) {
         let timeout;
         try {
           const next = await Promise.race([readAlbum(track, provider, groupTracks),
@@ -784,31 +867,68 @@ window.PersonalMusic = (() => {
         finally { clearTimeout(timeout); }
       }
       if (!panel.open || token !== artistRevision) return;
-      const { rows, total } = page;
-      const available = rows.filter(usable);
+      const checking = !favorite && provider === 'local' && !!favorites;
+      const rows = drawAlbum(failed, checking);
+      const album = page.albumId ? { ...track, albumId:page.albumId, year:track.year || page.date?.slice(0,4) } : track;
+      favorites?.menu($('#albumMenu'),album,rows,provider,favorite);
+      if (checking) void verifyFiles();
+    }
+    async function verifyFiles() {
+      let checked;
+      try { checked = await favorites.checkFiles(page.rows); }
+      catch { checked = page.rows.map(t => ({ ...t, disabled:true, missing:true })); }
+      if (!panel.open || token !== artistRevision) return;
+      if (checked.some(t => t.missing)) {
+        page.rows = checked;
+        drawAlbum(false, false);
+      } else {
+        play.inert = songs.inert = $('#albumActions').inert = false;
+      }
+    }
+    function drawAlbum(failed, checking) {
+      const { total } = page;
+      const plan = window.NckikCore?.favoriteAlbums?.buildAlbumPlaybackPlan(page.rows,usable);
+      const rows = plan?.ordered || page.rows.slice().sort(albumOrder);
+      const available = plan?.playable || rows.filter(usable);
       const missing = total > rows.length;
       const partial = !total || missing || available.length < rows.length;
       const seconds = Math.floor(available.reduce((sum, t) => sum + Number(t.durationSec || t.duration || 0), 0));
       $('#artistCategory').textContent = [page.artist || track.albumArtist || track.artist, page.date || track.year,
-        total ? '已载入 ' + rows.length + ' / ' + total + ' 首' : '已找到 ' + rows.length + ' 首',
+        favorite && !available.length ? '已保存 ' + favorite.trackRefs.length + ' 首引用' : total ? '已载入 ' + rows.length + ' / ' + total + ' 首' : '已找到 ' + rows.length + ' 首',
         seconds > 0 && Math.floor(seconds / 60) + '分' + seconds % 60 + '秒'].filter(Boolean).join(' · ');
-      const notes = [failed ? '未能更新专辑，已保留现有曲目' : missing && '部分曲目尚未载入',
-        available.length < rows.length && (rows.length - available.length) + ' 首不可播放',
-        partial && available.length && '可播放 ' + available.length + ' 首'].filter(Boolean);
+      const skipped = rows.length - available.length;
+      const hint = '可播放 ' + available.length + ' 首（跳过 ' + skipped + ' 首不可播）';
+      const notes = [page.message, !favorite && track.catalogSource && !online && provider !== 'local' && '来自当前结果',
+        failed ? (rows.length ? '未能更新专辑，已保留现有曲目' : '未能加载专辑') : missing && '部分曲目尚未载入',
+        skipped && (favorites && available.length ? hint : skipped + ' 首不可播放'),
+        partial && !skipped && available.length && '可播放 ' + available.length + ' 首'].filter(Boolean);
       notice.hidden = !notes.length;
       $('#albumStatus').textContent = notes.join(' · ');
-      retry.hidden = !failed && !missing;
-      play.textContent = partial ? '播放 ' + available.length + ' 首' : '播放全部';
+      retry.hidden = !failed && !missing && !page.retry && !page.login;
+      if (page.login) {
+        retry.textContent = '去登录';
+        retry.onclick = () => {
+          panel.close();
+          if (provider === 'netease') neGotoLogin();
+          else openDrawer($('#dSet'), 'secAcc');
+        };
+      }
+      play.textContent = skipped && favorites ? hint : partial ? '播放 ' + available.length + ' 首' : '播放全部';
       $('#albumEnqueue').textContent = partial ? '加入队列（' + available.length + ' 首）' : '加入队列';
       renderSongs(panel, songs, play, rows, true, track.sourceLocked === true);
+      // 先展示列表和收藏菜单，文件核查完成前禁止播放和入队。
+      if (checking) play.inert = songs.inert = $('#albumActions').inert = true;
+      if (favorite) favorites.candidates(songs,favorite,page.candidates);
+      return rows;
     }
     retry.onclick = refresh;
     await refresh();
   }
 
-  function renderSongs(panel, songs, play, entries, album = false, locked = false) {
+  function renderSongs(panel, songs, play, entries, album = false, locked = false, albums = [], openAlbum) {
+    play.inert = songs.inert = $('#albumActions').inert = false;
     const queueItem = t => locked ? { ...plToItem(t), sourceLocked:true } : plToItem(t);
-    if (!entries.length) { songs.textContent = '暂无可播放的歌曲'; return; }
+    if (!entries.length && !albums.length) { songs.textContent = '暂无可播放的歌曲'; return; }
     const rows = album ? entries.filter(usable) : entries;
     const multiDisc = album && entries.some(t => discOf(t) > 1);
     const start = (index, list = rows) => {
@@ -822,10 +942,11 @@ window.PersonalMusic = (() => {
       void playAt(index, { ignoreFallback: locked });
     };
     play.hidden = !rows.length;
-    play.onclick = () => start(0);
+    play.onclick = () => { if (!play.inert) start(0); };
     if (album) {
       $('#albumActions').hidden = !rows.length;
       $('#albumShuffle').onclick = () => {
+        if (play.inert) return;
         const list = rows.slice();
         for (let i = list.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
@@ -834,6 +955,7 @@ window.PersonalMusic = (() => {
         start(0, list);
       };
       $('#albumEnqueue').onclick = () => {
+        if (play.inert) return;
         const current = plItems(), queued = new Map();
         for (const t of current) queued.set(t.id, (queued.get(t.id) || 0) + 1);
         const added = rows.map(queueItem).filter(t => {
@@ -849,7 +971,10 @@ window.PersonalMusic = (() => {
     }
     function draw() {
       let position = 0;
-      songs.innerHTML = entries.map((t,index) => {
+      const links = albums.map((entry, i) => '<button class="ghost artist-album" data-album-index="' + i + '">' +
+        esc(['专辑', entry.name, entry.artist, entry.year, entry.version, entry.stableId && '编号 ' + entry.stableId]
+          .filter(Boolean).join(' · ')) + '</button>').join('');
+      songs.innerHTML = links + entries.map((t,index) => {
         const disc = discOf(t);
         const heading = multiDisc && (!index || disc !== discOf(entries[index - 1]))
           ? '<h3 class="album-disc">第 ' + disc + ' 碟</h3>' : '';
@@ -872,6 +997,9 @@ window.PersonalMusic = (() => {
     }
     draw();
     songs.onclick = e => {
+      if (songs.inert) return;
+      const link = openAlbum && e.target.closest('[data-album-index]');
+      if (link) return openAlbum(Number(link.dataset.albumIndex));
       const button = e.target.closest('[data-operation]');
       if (!button) return;
       const index = Number(button.closest('[data-track]').dataset.track);
@@ -983,7 +1111,19 @@ window.PersonalMusic = (() => {
       else { bootReady = false; void fill(true); }
     };
     $('#artistClose').onclick = () => $('#artistPanel').close();
-    $('#artistPanel').onclose = () => { if (!$('#artistPanel').open) artistRevision++; };
+    $('#artistPanel').onclose = () => {
+      if (!$('#artistPanel').open) {
+        $('#artistPanel').oncancel = null;
+        artistRevision++;
+      }
+    };
+    $('#artistPanel').onkeydown = event => {
+      if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      const buttons = [...$('#artistPanel').querySelectorAll('button:not(:disabled)')].filter(el => el.offsetWidth);
+      const step = event.key === 'ArrowUp' ? -1 : 1;
+      event.preventDefault();
+      buttons[(buttons.indexOf(event.target) + step + buttons.length) % buttons.length]?.focus();
+    };
     $('#npA').onclick = e => {
       const target = e.target.closest('[data-detail]');
       if (target?.dataset.detail === 'album') void showAlbum(curTrack());
@@ -992,6 +1132,7 @@ window.PersonalMusic = (() => {
   }
 
   function accountChanged(provider) {
+    window.FavoriteAlbums?.sync();
     window.aggregateSearch?.accountChanged?.(provider);
     if (!provider || provider === 'net') unavailable.clear();
     artistRevision++;
